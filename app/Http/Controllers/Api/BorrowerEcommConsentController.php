@@ -45,13 +45,14 @@ class BorrowerEcommConsentController extends Controller
     #[OA\Put(
         path: '/api/borrowers/{borrower}/ecomm-consent',
         summary: 'Record a member\'s consent to electronic notices, given or withdrawn, at the branch',
-        description: 'Needs borrowers:update and the member\'s branch. `consent` true records the member\'s consent to the published text, naming its `version` (422 unless current, while no text is published, or for a former member or a portal account turned off); false records its withdrawal, always. 422 when the member has no portal account. Audited with the staff member and the channel (at the branch); the member is told in the portal. Recording the choice already recorded writes nothing.',
+        description: 'Needs borrowers:update and the member\'s branch. `consent` true records the member\'s consent to the published text, naming its `version` and `read_with_member: true` (the staff member read it with them), 422 unless current, while no text is published, for a former member, or unless the portal account is active and owes no new terms (checked again under the lock); false records its withdrawal, always. 422 when the member has no portal account. Audited with the staff member and the channel (at the branch); the member is told in the portal. Recording the choice already recorded writes nothing.',
         tags: ['Borrowers'],
         security: [['sanctum' => []]],
         parameters: [new OA\Parameter(name: 'borrower', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
         requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(required: ['consent'], properties: [
             new OA\Property(property: 'consent', type: 'boolean'),
             new OA\Property(property: 'version', type: 'string', description: 'Required with consent true'),
+            new OA\Property(property: 'read_with_member', type: 'boolean', description: 'Required (true) with consent true'),
         ])),
         responses: [new OA\Response(response: 200, description: 'The consent'), new OA\Response(response: 404, description: 'Not found'), new OA\Response(response: 422, description: 'In words')],
     )]
@@ -69,12 +70,7 @@ class BorrowerEcommConsentController extends Controller
         $version = null;
 
         if ($give) {
-            $refusal = match (true) {
-                ! $this->consent->hasText() => 'There is no consent text to agree to yet. Publish one in Settings → Member Portal first.',
-                in_array($borrower->status, Borrower::FORMER_MEMBER_STATUSES, true) => 'A former member can\'t give consent.',
-                $portalUser->status === PortalUser::STATUS_DISABLED => 'This member\'s portal access is turned off, so a consent can\'t be recorded.',
-                default => null,
-            };
+            $refusal = $this->consent->branchRefusal($portalUser);
 
             if ($refusal !== null) {
                 throw ValidationException::withMessages(['consent' => [$refusal]]);
@@ -82,12 +78,16 @@ class BorrowerEcommConsentController extends Controller
 
             $version = (string) $this->terms->current()?->version;
             $request->validate(
-                ['version' => ['required', 'string', Rule::in([$version])]],
-                ['version.required' => 'Read the current consent text with the member first.', 'version.in' => "Read the current consent text (version {$version}) with the member first."],
+                ['version' => ['required', 'string', Rule::in([$version])], 'read_with_member' => ['accepted']],
+                [
+                    'version.required' => 'Read the current consent text with the member first.',
+                    'version.in' => "Read the current consent text (version {$version}) with the member first.",
+                    'read_with_member.accepted' => 'Confirm you read the consent text with the member and they agree.',
+                ],
             );
         }
 
-        $this->consent->change($portalUser, $give, $version, EcommConsent::CHANNEL_BRANCH, $request->user());
+        $this->consent->change($portalUser, $give, $version, EcommConsent::CHANNEL_BRANCH, $request->user(), $give ? ['read_with_member' => true] : []);
 
         return response()->json([
             'success' => true,
@@ -107,10 +107,7 @@ class BorrowerEcommConsentController extends Controller
             'has_portal_account' => $portalUser !== null,
             'ecomm_consent' => $portalUser?->acceptsElectronicNotices() ?? false,
             'consented_at' => $portalUser?->ecomm_consent_at,
-            'can_give' => $portalUser !== null
-                && $text !== null
-                && ! in_array($borrower->status, Borrower::FORMER_MEMBER_STATUSES, true)
-                && $portalUser->status !== PortalUser::STATUS_DISABLED,
+            'can_give' => $portalUser !== null && $this->consent->branchRefusal($portalUser) === null,
             'consent' => $text,
         ];
     }
