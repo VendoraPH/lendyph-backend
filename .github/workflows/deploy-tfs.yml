@@ -82,10 +82,11 @@ jobs:
           # Only paths in the remote command; the value is read from stdin by cat.
           remote="set -eu; umask 077; d=\"\$HOME/.lendyph-proxy-secret\"; mkdir -p \"\$d\"; chmod 700 \"\$d\"; f=\"\$d/tfs-backend-production\"; cat > \"\$f.tmp\"; if [ ! -s \"\$f.tmp\" ]; then rm -f \"\$f.tmp\"; exit 1; fi; chmod 600 \"\$f.tmp\"; mv -f \"\$f.tmp\" \"\$f\"; echo 'proxy secret delivered'"
           # The allowed sources: IPv4 or IPv6 literals, comma-separated, on one
-          # line. Unset is delivered as empty (any source, with a warning); a
-          # malformed list is not delivered at all.
+          # line. Production never accepts the secret from any source: unset or
+          # malformed, the secret is not delivered at all.
           if [ -z "${PROXY_SOURCES:-}" ]; then
-            echo "::warning title=Proxy sources missing::PROXY_SOURCES_PRODUCTION is not set; the API accepts the secret from any source."
+            echo "::warning title=Proxy secret not delivered::PROXY_SOURCES_PRODUCTION is not set, and production never accepts the proxy secret from any source; the box keeps its last secret and sources, if any."
+            exit 1
           elif ! printf '%s' "$PROXY_SOURCES" | python3 -I -c 'import ipaddress, sys; v = sys.stdin.read(); sys.exit(1) if ("\n" in v or "\r" in v) else [ipaddress.ip_address(p.strip()) for p in v.split(",")]' 2>/dev/null; then
             echo "::warning title=Proxy secret not delivered::PROXY_SOURCES_PRODUCTION must be IPv4 or IPv6 addresses, comma-separated, on one line; the box keeps its last secret and sources, if any."
             exit 1
@@ -102,7 +103,7 @@ jobs:
           done
           exit 1
 
-      # Linda's AI key for production (Arvin, 2026-11-29): the repository secret
+      # Linda's AI key for production (Arvin, 2026-11-29): the environment secret (`production`)
       # LINDA_ANTHROPIC_API_KEY_PRODUCTION, delivered as staging's is: over this SSH session's
       # STDIN into a 0600 file in the deploy user's home, never in a command line or a log. The
       # deploy step exports it before deploy.sh, so config:cache bakes it in. No secret means
@@ -165,7 +166,7 @@ jobs:
           exit 1
       - name: Deploy to VPS via SSH
         id: deploy
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         # github.sha and github.ref_name reach the box through the action's
         # envs: input rather than being interpolated into the script text, so
         # the remote shell receives them as real variables and there is no
@@ -408,7 +409,7 @@ jobs:
       - name: Deploy to VPS via SSH (retry on transient failure)
         if: failure()
         id: deploy_retry
-        uses: appleboy/ssh-action@v1
+        uses: appleboy/ssh-action@0ff4204d59e8e51228ff73bce53f80d53301dee2 # v1.2.5
         # github.sha and github.ref_name reach the box through the action's
         # envs: input rather than being interpolated into the script text, so
         # the remote shell receives them as real variables and there is no
