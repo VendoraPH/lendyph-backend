@@ -44,7 +44,7 @@ Route::prefix('portal')->name('portal.')->group(function () {
             Route::post('/logout', [PortalAuthController::class, 'logout'])->name('logout');
             Route::get('/me', [PortalAuthController::class, 'me'])->name('me');
             Route::post('/terms/accept', [PortalAuthController::class, 'acceptTerms'])->middleware('throttle:portal-writes')->name('terms');
-            Route::post('/ecomm-consent', [PortalAuthController::class, 'ecommConsent'])->middleware('throttle:portal-writes')->name('ecomm-consent');
+            Route::post('/ecomm-consent', [PortalAuthController::class, 'ecommConsent'])->middleware('throttle:portal-consent')->name('ecomm-consent');
             Route::post('/password/change', [PortalAuthController::class, 'changePassword'])->middleware('throttle:portal-security')->name('password');
         });
 

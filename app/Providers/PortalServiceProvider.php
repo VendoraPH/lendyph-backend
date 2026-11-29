@@ -76,6 +76,10 @@ class PortalServiceProvider extends ServiceProvider
         // stolen session spending the daily write budget can't block them.
         RateLimiter::for('portal-security', fn (Request $request) => Limit::perMinute(20)->by('portal:security:'.self::portalUserKey($request))->response($tooMany));
 
+        // The e-communication consent: per minute only, with no daily cap, so a
+        // spent daily write budget never stops a member withdrawing it.
+        RateLimiter::for('portal-consent', fn (Request $request) => Limit::perMinute(10)->by('portal:consent:'.self::portalUserKey($request))->response($tooMany));
+
         RateLimiter::for('portal-pdf', fn (Request $request) => Limit::perMinute(10)->by('portal:pdf:'.self::portalUserKey($request))->response($tooMany));
 
         RateLimiter::for('portal-writes', fn (Request $request) => [

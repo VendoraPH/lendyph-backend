@@ -79,16 +79,33 @@ it('lists every class that sends SMS or email to people, with why it is outside 
     expect($senders)->toEqualCanonicalizing(array_keys($outsideTheConsent));
 });
 
-it('keeps portal notices in the portal and sends no mail', function () use ($phpFiles, $code) {
+it('keeps every notification in the app, sends no mail and opens no other outside connection', function () use ($phpFiles, $code) {
+    // Every notification class stays in the database (in-app); none has an SMS,
+    // mail or broadcast channel.
+    foreach ($phpFiles('app/Notifications') as $path) {
+        expect(preg_match_all("/function\\s+via\\b[^{]*\\{\\s*return\\s+\\['database'\\];\\s*\\}/", $code($path)))->toBe(1, $path);
+        expect(preg_match('/\\b(?:toMail|toVonage|toNexmo|toSms|toBroadcast|toSlack)\\s*\\(/', $code($path)))->toBe(0, $path);
+    }
+
     $notice = new PortalNotice('security', 'Title', 'Body', null);
     expect($notice->via(new PortalUser))->toBe(['database']);
 
     $mail = [];
+    $http = [];
     foreach ($phpFiles('app') as $path) {
-        if (preg_match('/\bMail::|Facades\\\\Mail\b|\bMailable\b|toMail\s*\(/', $code($path)) === 1) {
+        $source = $code($path);
+
+        if (preg_match('/\\bMail::|Facades\\\\Mail\\b|\\bMailable\\b|Contracts\\\\Mail\\\\|toMail\\s*\\(/', $source) === 1) {
             $mail[] = $path;
+        }
+
+        if (preg_match('/\\bHttp::|Facades\\\\Http\\b|\\bGuzzleHttp\\\\|\\bcurl_init\\s*\\(|\\bfsockopen\\s*\\(|\\bstream_socket_client\\s*\\(/', $source) === 1) {
+            $http[] = $path;
         }
     }
 
     expect($mail)->toBe([]);
+    // Linda's model driver (the question only) and the virus scanner's socket
+    // to the server's own ClamAV daemon. Neither messages a member.
+    expect($http)->toBe(['app/Services/Linda/Model/AnthropicModel.php', 'app/Services/LoanOrigination/Files/ClamAvScanner.php']);
 });

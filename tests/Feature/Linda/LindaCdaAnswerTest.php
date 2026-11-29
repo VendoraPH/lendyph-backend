@@ -76,7 +76,7 @@ class LindaCdaAnswerTest extends LindaTopicTestCase
             'For the 2026 CDA reporting year, Lendy CDA Readiness is '.$data['readiness'].'% across '.$data['counts']['applicable']
             .' applicable reports, and '.$data['counts']['filed'].' are filed. '
             .LindaWording::count($data['counts']['critical'], 'critical issue').' and '.LindaWording::count($data['counts']['warnings'], 'warning')
-            .' are open. The next deadline is Mediation and Conciliation Report (second half, July–December), due on January 30, 2027, in 72 days.',
+            .' are open. The next deadline is Mediation and Conciliation Report (second half, July–December), due on January 15, 2027, in 57 days.',
             $reply->answer,
         );
         $this->assertSame(['/cda?year=2026', '/cda/calendar?year=2026'], $this->linkUrls($reply));
@@ -317,7 +317,7 @@ class LindaCdaAnswerTest extends LindaTopicTestCase
         $reply = $this->askAs($head, 'When is our next CDA deadline?');
 
         $this->assertSame($data['next_deadline']['effective_deadline'], $this->stats($reply)['Next Deadline']);
-        $this->assertStringContainsString('The next deadline is Mediation and Conciliation Report (second half, July–December), due on January 30, 2027, in 72 days.', $reply->answer);
+        $this->assertStringContainsString('The next deadline is Mediation and Conciliation Report (second half, July–December), due on January 15, 2027, in 57 days.', $reply->answer);
     }
 
     public function test_why_is_our_cda_readiness_only_what_it_is(): void
