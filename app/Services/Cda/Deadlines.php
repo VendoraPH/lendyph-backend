@@ -15,8 +15,10 @@ use Illuminate\Support\Carbon;
  * - Annual reports are due `annual_deadline_days` (120) after Dec 31:
  *   CY2026 → 2027-04-30, and Apr 29 after a leap February (CY2027 →
  *   2028-04-29). Staff use an extension for holidays.
- * - Mediation H1 and H2 are due `mediation_deadline_days` (30) after the
- *   half's end: Jun 30 + 30 = Jul 30, Dec 31 + 30 = Jan 30.
+ * - Mediation H1 and H2 are due `mediation_deadline_days` (15) after the
+ *   half's end: Jun 30 + 15 = Jul 15, Dec 31 + 15 = Jan 15 ("within fifteen
+ *   (15) days after the end of every semester", CDA MC No. 2013-20 §15 and the
+ *   Revised IRR of RA 9520, Rule 7 §4.3.3(d)).
  * - A report's effective deadline is its override, else (annual reports
  *   only) the period's extension, else its default.
  * - `days_remaining` counts Manila calendar days from today (negative once

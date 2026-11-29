@@ -106,7 +106,7 @@ class CdaProfileAndSettingsTest extends TestCase
     {
         $this->getJson('/api/cda/settings')->assertOk()
             ->assertJsonPath('data.annual_deadline_days', 120)
-            ->assertJsonPath('data.mediation_deadline_days', 30)
+            ->assertJsonPath('data.mediation_deadline_days', 15)
             ->assertJsonPath('data.reminder_days', [30, 15, 7, 3]);
 
         $this->putJson('/api/cda/settings', ['annual_deadline_days' => 0])->assertUnprocessable()->assertJsonValidationErrors('annual_deadline_days');

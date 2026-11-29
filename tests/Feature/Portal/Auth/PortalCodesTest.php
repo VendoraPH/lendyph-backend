@@ -166,6 +166,22 @@ class PortalCodesTest extends TestCase
         $this->portalJson('POST', '/api/portal/auth/login', ['member_number' => $number, 'password' => 'Brand-new-pass-42'])->assertOk();
     }
 
+    /** The optional consent starts opted out: an activation that doesn't tick it, or sends false, records none. */
+    public function test_an_activation_without_the_tick_starts_opted_out(): void
+    {
+        foreach ([[], ['ecomm_consent' => false]] as $extra) {
+            $member = $this->newMember();
+            $step = (string) $this->verify($member, (string) $this->invite($member)->json('data.code'))->json('data.step_token');
+
+            $this->complete($step, $extra)->assertOk();
+
+            $portalUser = PortalUser::where('borrower_id', $member->id)->firstOrFail();
+            $this->assertNull($portalUser->ecomm_consent_at);
+            $this->assertFalse($portalUser->acceptsElectronicNotices());
+            $this->assertArrayNotHasKey('ecomm_consent', AuditLog::query()->where('action', 'portal_activated')->where('portal_user_id', $portalUser->id)->firstOrFail()->new_values);
+        }
+    }
+
     /**
      * Issuing and verifying lock the portal account, then its codes; so
      * does redeeming, so a concurrent issue and redeem can't deadlock.

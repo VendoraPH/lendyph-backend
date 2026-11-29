@@ -311,6 +311,29 @@ class FeeFormulaExpressionTest extends TestCase
         $this->assertSame(['principal_amount' => '10000.00', 'loan_amount' => '10000.00', 'interest_rate' => '3.0000', 'interest_rate_frequency' => 'daily', 'loan_term' => '1', 'term_in_days' => '30'], $item['formula_inputs']);
     }
 
+    /** The owner's formula exactly as written, with the letter x, on the release and the check (owner pack, 2026-11-29). */
+    public function test_the_owners_formula_with_x_charges_the_same_as_with_times(): void
+    {
+        $product = $this->freeProduct(['term' => 30, 'term_unit' => 'days', 'frequency' => 'daily', 'interest_rate_frequency' => 'daily']);
+        $this->postJson('/api/fees', ['name' => 'Owner Formula', 'type' => 'formula', 'formula_expression' => 'Loan Amount / Term in Days x 3%', 'applicable_product_ids' => [$product->id]])
+            ->assertCreated()
+            ->assertJsonPath('data.formula_expression', 'Loan Amount / Term in Days x 3%');
+        $loan = $this->approvedLoan($product, 10000);
+
+        $item = $this->getJson("/api/loans/{$loan->id}/release-preview")->assertOk()->json('data.deductions.0');
+        $this->assertEquals(10.0, $item['amount']);
+        $this->assertSame('10.000000', $item['raw_amount']);
+
+        $sample = ['principal_amount' => '50000.00', 'interest_rate' => '2.5', 'interest_rate_frequency' => 'daily', 'term' => 181, 'term_unit' => 'days'];
+        $times = $this->postJson('/api/fees/formula-check', [...$sample, 'formula_expression' => 'Loan Amount × Term in Days ÷ Term in Days × 3%'])->assertOk()->json('data');
+        foreach (['Loan Amount x Term in Days / Term in Days X 3%', 'Loan Amount * Term in Days / Term in Days * 3%'] as $formula) {
+            $check = $this->postJson('/api/fees/formula-check', [...$sample, 'formula_expression' => $formula])->assertOk()->json('data');
+            $this->assertSame($times['raw_amount'], $check['raw_amount'], $formula);
+            $this->assertSame($times['amount'], $check['amount'], $formula);
+        }
+        $this->assertSame('1500.00', $times['amount']);
+    }
+
     public function test_the_form_preview_passes_the_rate_it_is_given(): void
     {
         $product = $this->freeProduct();

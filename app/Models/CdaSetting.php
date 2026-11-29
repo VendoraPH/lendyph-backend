@@ -11,7 +11,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
 /**
  * The CDA settings, one row (seeded by 2026_11_11_100100): annual reports
  * are due `annual_deadline_days` after Dec 31, mediation reports
- * `mediation_deadline_days` after each half; reminders go out
+ * `mediation_deadline_days` (15, MC No. 2013-20 §15) after each half; reminders go out
  * `reminder_days` before a deadline; `required_trainings` maps an officer
  * position to the training keys it needs; `asset_class_thresholds` holds the
  * upper total-asset bound of micro, small and medium (in pesos, two-decimal
@@ -30,7 +30,7 @@ class CdaSetting extends Model
 
     public const DEFAULTS = [
         'annual_deadline_days' => 120,
-        'mediation_deadline_days' => 30,
+        'mediation_deadline_days' => 15,
         'reminder_days' => [30, 15, 7, 3],
         'required_trainings' => [],
         'asset_class_thresholds' => ['micro' => '3000000.00', 'small' => '15000000.00', 'medium' => '100000000.00'],

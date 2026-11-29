@@ -60,10 +60,10 @@ class CdaPeriodsTest extends TestCase
         );
 
         $byKey = $rows->keyBy(fn (array $row) => $row['report_type'].':'.$row['part']);
-        $this->assertSame('2026-07-30', $byKey['mediation:h1']['default_due_on']);
-        $this->assertSame('2027-01-30', $byKey['mediation:h2']['default_due_on']);
+        $this->assertSame('2026-07-15', $byKey['mediation:h1']['default_due_on']);
+        $this->assertSame('2027-01-15', $byKey['mediation:h2']['default_due_on']);
         $this->assertSame('2027-04-30', $byKey['capr:annual']['effective_deadline']);
-        $this->assertSame(-264, $byKey['mediation:h1']['days_remaining']);
+        $this->assertSame(-279, $byKey['mediation:h1']['days_remaining']);
         $this->assertSame('First half (January–June)', $byKey['mediation:h1']['title_part']);
         $this->assertSame('Annual Benefits Report (ABR)', $byKey['abr:annual']['title']);
         $this->assertNotNull($byKey['capr:annual']['template']['id']);
@@ -103,8 +103,8 @@ class CdaPeriodsTest extends TestCase
 
         $this->assertSame('2027-04-30', $deadlines->annual(2026, $settings));
         $this->assertSame('2028-04-29', $deadlines->annual(2027, $settings));
-        $this->assertSame('2026-07-30', $deadlines->forInstance(2026, 'mediation', 'h1', $settings));
-        $this->assertSame('2027-01-30', $deadlines->forInstance(2026, 'mediation', 'h2', $settings));
+        $this->assertSame('2026-07-15', $deadlines->forInstance(2026, 'mediation', 'h1', $settings));
+        $this->assertSame('2027-01-15', $deadlines->forInstance(2026, 'mediation', 'h2', $settings));
 
         $this->postJson('/api/cda/periods', ['year' => 2027])->assertCreated()->assertJsonPath('data.default_deadline', '2028-04-29');
     }
@@ -129,7 +129,7 @@ class CdaPeriodsTest extends TestCase
 
         $rows = collect($this->getJson('/api/cda/periods/2026')->assertOk()->json('data.reports'))->keyBy('id');
         $this->assertSame('2027-05-31', $rows[$capr->id]['effective_deadline']);
-        $this->assertSame('2026-07-30', $rows[$h1->id]['effective_deadline'], 'The period extension covers the annual reports only.');
+        $this->assertSame('2026-07-15', $rows[$h1->id]['effective_deadline'], 'The period extension covers the annual reports only.');
 
         $this->patchJson("/api/cda/reports/{$capr->id}/deadline", ['override_on' => '2027-06-15', 'reference' => 'Letter 15'])
             ->assertOk()
