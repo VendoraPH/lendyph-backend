@@ -352,7 +352,8 @@ class CdaReviewFixesTest extends TestCase
         $issues = $this->save($report, [['field_key' => 'employment.total_assets', 'value' => '1000.00']], $this->cdaStaff())->assertOk()->json('data.issues');
 
         $message = collect($issues)->firstWhere('rule_id', 'assets_match_fs')['message'];
-        $this->assertSame('Total assets (1000.00) doesn\'t match the Audited Financial Statements.', $message);
+        $this->assertSame('Total assets (₱1,000.00) doesn\'t match the Audited Financial Statements.', $message);
         $this->assertStringNotContainsString('987654', json_encode($report->refresh()->issues));
+        $this->assertStringNotContainsString('987,654', json_encode($report->refresh()->issues));
     }
 }
