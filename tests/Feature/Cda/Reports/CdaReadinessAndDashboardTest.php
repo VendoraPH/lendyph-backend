@@ -116,7 +116,7 @@ class CdaReadinessAndDashboardTest extends TestCase
         $this->assertTrue($issueTypes->contains('capr'));
         $this->assertFalse($issueTypes->contains('financial_statements'));
         $this->assertSame('mediation', $data['next_deadline']['report_type']);
-        $this->assertSame('2027-01-30', $data['next_deadline']['effective_deadline']);
+        $this->assertSame('2027-01-15', $data['next_deadline']['effective_deadline']);
 
         $auditor = $this->userWith(['branches:view_all', CdaAccess::VIEW, CdaAccess::VIEW_AUDIT, CdaAccess::VIEW_MEDIATION, CdaAccess::VIEW_TAX]);
         $issueTypes = collect($this->actingAs($auditor)->getJson('/api/cda/periods/2026/dashboard')->json('data.issues'))->pluck('report_type')->unique();
@@ -124,7 +124,7 @@ class CdaReadinessAndDashboardTest extends TestCase
 
         $calendar = $this->getJson('/api/cda/periods/2026/calendar')->assertOk()->json('data');
         $this->assertCount(11, $calendar);
-        $this->assertSame(['2026-07-30', '2027-01-30'], collect($calendar)->where('report_type', 'mediation')->pluck('effective_deadline')->sort()->values()->all());
+        $this->assertSame(['2026-07-15', '2027-01-15'], collect($calendar)->where('report_type', 'mediation')->pluck('effective_deadline')->sort()->values()->all());
         $this->assertSame(collect($calendar)->pluck('effective_deadline')->sort()->values()->all(), collect($calendar)->pluck('effective_deadline')->all());
 
         $this->getJson('/api/cda/periods/2031/dashboard')->assertNotFound();

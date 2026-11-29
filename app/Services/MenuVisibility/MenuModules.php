@@ -162,7 +162,7 @@ final class MenuModules
             'label' => 'Member Portal',
             'pages' => ['/member-portal', '/settings/member-portal'],
             'parent' => null,
-            'blocks' => ['portal-admin', 'portal'],
+            'blocks' => ['portal-admin', 'portal', 'borrowers/*/ecomm-consent'],
         ],
         'amla' => [
             'label' => 'AMLA Compliance',

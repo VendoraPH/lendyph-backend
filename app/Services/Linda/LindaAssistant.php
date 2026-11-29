@@ -108,7 +108,24 @@ final class LindaAssistant
             'branch_scope' => $this->branchAccess->for($user),
         ]);
 
+        // "What can you do?": the help list, answered here. Never in reply to
+        // "Which member?", where a word like "Tabang" is a surname.
+        if ($history->pendingLookup === null && LindaMatcher::asksWhatLindaCanDo($question)) {
+            $log->source = LindaQuestion::SOURCE_MATCHER;
+
+            return $this->finish($log, $started, new LindaReply(LindaIntent::HowTo->value, LindaWording::capabilities($this->visibility->hidden()), 'answered', answerFunction: 'LindaHelp'));
+        }
+
         $match = LindaMatcher::match($question, $history->previousIntent);
+
+        // A follow-up that only changes an open question's period or branch
+        // ("how about last month?"): the earlier question's text is never kept
+        // or sent to the model, so it is asked again in full.
+        if ($match !== null && $match->followUp && $match->intent === LindaIntent::OpenQuestion) {
+            $log->fill(['source' => LindaQuestion::SOURCE_MATCHER, 'intent' => LindaIntent::OpenQuestion->value]);
+
+            return $this->finish($log, $started, new LindaReply(LindaIntent::OpenQuestion->value, LindaWording::askOpenQuestionAgain($this->visibility->hidden()), 'not_yet', answerFunction: 'LindaFollowUp'));
+        }
 
         if ($match !== null) {
             $log->source = LindaQuestion::SOURCE_MATCHER;
@@ -501,6 +518,13 @@ final class LindaAssistant
         }
 
         [$period, $branchName] = LindaFollowUp::carry($intent, $period, $understanding->branchName, $understanding->followUp, $history->earlier, $user);
+
+        // A follow-up on an open question: the writer never sees the earlier
+        // question's text, so it can't answer it again for another period or
+        // branch; it is asked again in full.
+        if ($intent === LindaIntent::OpenQuestion && $understanding->followUp && $history->previousIntent === LindaIntent::OpenQuestion) {
+            return $this->finish($log, $started, new LindaReply(LindaIntent::OpenQuestion->value, LindaWording::askOpenQuestionAgain($this->visibility->hidden()), 'not_yet', answerFunction: 'LindaFollowUp'));
+        }
 
         if ($intent === LindaIntent::OpenQuestion) {
             return LindaIntent::openQuestionsOn()

@@ -13,10 +13,14 @@ use Brick\Math\Exception\MathException;
  * ## Grammar
  *
  *     expression := term (("+" | "-" | "−") term)*
- *     term       := unary (("*" | "×" | "/" | "÷") unary)*
+ *     term       := unary (("*" | "×" | "x" | "X" | "/" | "÷") unary)*
  *     unary      := ("-" | "−") unary | postfix
  *     postfix    := primary "%"?          (÷ 100: 2.5% = 0.025)
  *     primary    := number | variable | "(" expression ")"
+ *
+ * A standalone `x` or `X` (a word of its own) is times, as the owner wrote
+ * "Loan Amount / Term in Days x %" (owner pack, 2026-11-29): only how the
+ * formula is read changes, never how a formula works out.
  *
  * Numbers are ASCII digits with an optional decimal part (`12`, `2.5`).
  * Variables ({@see self::VARIABLES}) match case-insensitively, with any run
@@ -189,7 +193,7 @@ final class FeeExpression
             if (preg_match('/\G[0-9]+(?:\.[0-9]+)?/u', $source, $match, 0, $offset) === 1) {
                 $tokens[] = ['type' => 'number', 'value' => $match[0], 'text' => $match[0]];
             } elseif (preg_match('/\G[A-Za-z]+(?:\s+[A-Za-z]+)*/u', $source, $match, 0, $offset) === 1) {
-                $tokens[] = self::variableToken($match[0]);
+                array_push($tokens, ...self::wordTokens($match[0]));
             } elseif (preg_match('/\G[+\-−*×\/÷%()]/u', $source, $match, 0, $offset) === 1) {
                 $tokens[] = self::symbolToken($match[0], $depth);
             } else {
@@ -205,6 +209,41 @@ final class FeeExpression
 
         if ($depth > 0) {
             throw FeeExpressionException::invalid('A bracket is opened and never closed.');
+        }
+
+        return $tokens;
+    }
+
+    /**
+     * A run of words: the variables in it, with a standalone "x" or "X"
+     * between them read as times, as × and * are ("Term in Days x 3%"). No
+     * variable name has a word "x", so none reads differently, and an x inside
+     * a word ("Max", "xx") stays part of that word.
+     *
+     * @return list<array{type: string, value: string, text: string}>
+     */
+    private static function wordTokens(string $run): array
+    {
+        $tokens = [];
+        $name = [];
+
+        foreach (preg_split('/\s+/u', $run) ?: [] as $word) {
+            if ($word !== 'x' && $word !== 'X') {
+                $name[] = $word;
+
+                continue;
+            }
+
+            if ($name !== []) {
+                $tokens[] = self::variableToken(implode(' ', $name));
+                $name = [];
+            }
+
+            $tokens[] = ['type' => 'operator', 'value' => '*', 'text' => $word];
+        }
+
+        if ($name !== []) {
+            $tokens[] = self::variableToken(implode(' ', $name));
         }
 
         return $tokens;

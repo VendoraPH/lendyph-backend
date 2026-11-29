@@ -87,6 +87,8 @@ it('answers 404 for a hidden module\'s prefix and as before once it is shown', f
     'credit-scoring' => ['credit_scoring', fn () => ['GET', '/api/credit-scoring/settings', 'staff']],
     'cda' => ['cda', fn () => ['GET', '/api/cda/periods', 'staff']],
     'portal-admin' => ['member_portal', fn () => ['GET', '/api/portal-admin/settings', 'staff']],
+    'borrowers/*/ecomm-consent' => ['member_portal', fn () => ['GET', '/api/borrowers/'.Borrower::factory()->create()->id.'/ecomm-consent', 'staff']],
+    'PUT borrowers/*/ecomm-consent' => ['member_portal', fn () => ['PUT', '/api/borrowers/'.Borrower::factory()->create()->id.'/ecomm-consent', 'staff', ['consent' => false]]],
     'portal (public)' => ['member_portal', fn () => ['GET', '/api/portal/config', 'none']],
     'portal (member)' => ['member_portal', fn () => ['GET', '/api/portal/dashboard', 'member']],
     'amla' => ['amla', fn () => ['GET', '/api/amla/status', 'staff']],

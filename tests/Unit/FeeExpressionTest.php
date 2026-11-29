@@ -63,6 +63,77 @@ class FeeExpressionTest extends TestCase
         $this->assertSame('9.00', FeeAmount::forExpression(FeeExpression::parse('−1 + Loan Amount / Term in Days * 3%'), $inputs)->amount);
     }
 
+    /**
+     * The owner's formula as written, "Loan Amount / Term in Days x %": a
+     * standalone x or X is times (owner pack, 2026-11-29). A parsing change
+     * only: it reads to the same tree, so it works out to the same amount.
+     */
+    public function test_a_standalone_x_is_times_and_gives_the_same_amount_as_a_star(): void
+    {
+        $inputs = $this->inputs('50000.00', months: BigRational::of(6), days: 181);
+        $star = FeeAmount::forExpression(FeeExpression::parse('Loan Amount / Term in Days * 3%'), $inputs);
+
+        foreach ([
+            'Loan Amount / Term in Days x 3%',
+            'Loan Amount / Term in Days X 3%',
+            'Loan Amount ÷ Term in Days x 3%',
+            'loan amount/term in days x3%',
+            '(Loan Amount / Term in Days)x(3%)',
+            "Loan Amount / Term in Days\u{00A0}x\u{00A0}3%",
+        ] as $source) {
+            $x = FeeAmount::forExpression(FeeExpression::parse($source), $inputs);
+            $this->assertSame($star->rawAmount, $x->rawAmount, $source);
+            $this->assertSame($star->amount, $x->amount, $source);
+        }
+
+        $this->assertSame('8.29', $star->amount);
+        $this->assertSame(['Loan Amount', 'Term in Days'], FeeExpression::parse('Loan Amount / Term in Days x 3%')->variables());
+        $this->assertSame('Loan Amount / Term in Days x 3%', FeeExpression::parse('Loan Amount / Term in Days x 3%')->source());
+
+        // Between two names, and more than once in a run of words.
+        $this->assertSame(
+            FeeAmount::forExpression(FeeExpression::parse('Loan Amount * Interest Rate% * Loan Term'), $inputs)->amount,
+            FeeAmount::forExpression(FeeExpression::parse('Loan Amount x Interest Rate% X Loan Term'), $inputs)->amount,
+        );
+        $this->assertSame(
+            FeeAmount::forExpression(FeeExpression::parse('3% * Loan Amount / Term in Days'), $inputs)->amount,
+            FeeAmount::forExpression(FeeExpression::parse('3% x Loan Amount / Term in Days'), $inputs)->amount,
+        );
+        $this->assertSame('1500.00', FeeAmount::forExpression(FeeExpression::parse('2 x 1.5 x Loan Amount / 100'), $this->inputs('50000.00'))->amount);
+    }
+
+    public function test_x_never_touches_a_variable_name_and_needs_its_operands(): void
+    {
+        // No variable name has a word "x", so none is read differently.
+        foreach (FeeExpression::VARIABLES as $name) {
+            $this->assertNotContains('x', array_map('strtolower', preg_split('/\s+/', $name)), $name);
+        }
+
+        // x inside a word is no operator: still an unknown name.
+        $this->assertSame(self::VARIABLE_LIST." 'Loan Amountx' isn't one.", $this->refusal('Loan Amountx 3%'));
+        $this->assertSame(self::VARIABLE_LIST." 'xLoan Amount' isn't one.", $this->refusal('xLoan Amount'));
+        $this->assertSame(self::VARIABLE_LIST." 'Max' isn't one.", $this->refusal('Loan Amount * Max'));
+        $this->assertSame(self::VARIABLE_LIST." 'Loan Amount xx' isn't one.", $this->refusal('Loan Amount xx 3%'));
+
+        // Like *, x needs something on each side.
+        $this->assertSame('Something is missing after "x": a number, a variable or a bracket.', $this->refusal('Loan Amount x'));
+        $this->assertSame('Something is missing before "x": a number, a variable or a bracket.', $this->refusal('x Loan Amount'));
+        $this->assertSame($this->refusal('Loan Amount * * 2'), $this->refusal('Loan Amount * x 2'));
+    }
+
+    public function test_formulas_without_x_parse_and_work_out_as_before(): void
+    {
+        $inputs = $this->inputs();
+
+        foreach ([
+            '(Principal Amount * 2.5%) / 365' => '6.85',
+            'Loan Amount / Term in Days * 3%' => '8.22',
+            '−1 + Loan Amount ÷ Term in Days × 3%' => '7.22',
+        ] as $source => $amount) {
+            $this->assertSame($amount, FeeAmount::forExpression(FeeExpression::parse($source), $inputs)->amount, $source);
+        }
+    }
+
     public function test_precedence_brackets_unary_minus_and_percent(): void
     {
         $inputs = $this->inputs('1000.00');

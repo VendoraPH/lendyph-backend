@@ -22,6 +22,8 @@ final class LindaLinks
         'daily_collection' => ['label' => 'Open Daily Collection Report', 'url' => '/reports/daily_collection', 'needs' => ['reports:view']],
         'disbursement_report' => ['label' => 'Open Disbursement Summary', 'url' => '/reports/disbursement_report', 'needs' => ['reports:view']],
         'portfolio_summary' => ['label' => 'Open Portfolio Summary', 'url' => '/reports/portfolio_summary', 'needs' => ['reports:view']],
+        'portfolio_by_product' => ['label' => 'Open Loan Portfolio by Product', 'url' => '/reports/portfolio_by_product', 'needs' => ['reports:view']],
+        'reports' => ['label' => 'Open Reports', 'url' => '/reports', 'needs' => ['reports:view']],
         'past_due_loans' => ['label' => 'Open Past Due Loans', 'url' => '/loans/past-due', 'needs' => ['loans:view', 'reports:view']],
         'active_loans' => ['label' => 'Open Active Loans', 'url' => '/loans?tab=active', 'needs' => ['loans:view']],
         'income_report' => ['label' => 'Open Income Report', 'url' => '/reports/income_report', 'needs' => ['reports:view']],
@@ -75,27 +77,30 @@ final class LindaLinks
 
     /**
      * The reports whose page reads `?from=&to=`: the dated reports. The
-     * Portfolio Summary is as of today and has no date controls.
+     * Portfolio Summary is as of today and has no date controls; Loan
+     * Portfolio by Product's dates are release dates.
      */
     private const DATED_REPORTS = [
         'daily_collection', 'disbursement_report', 'income_report', 'collection_efficiency', 'performance', 'repayments_list',
-        'member_report',
+        'member_report', 'portfolio_by_product',
     ];
 
     /** The reports whose page reads `?branch=`. */
     private const BRANCH_REPORTS = [
         'daily_collection', 'disbursement_report', 'portfolio_summary', 'income_report', 'collection_efficiency', 'performance', 'repayments_list',
-        'member_report',
+        'member_report', 'portfolio_by_product',
     ];
 
     /**
-     * The report an intent Linda can't answer yet is about, when there is one.
+     * The page for each topic that still answers "not yet" (NotYetAnswer),
+     * by the menu's title. Every other topic has its own answer and its own
+     * links. An open question Linda couldn't write (or while open questions
+     * are off) has no one report, so it links the Reports catalog.
      *
      * @var array<string, string>
      */
     private const NOT_YET_PAGES = [
-        'income_summary' => 'income_report',
-        'portfolio_summary' => 'portfolio_summary',
+        'open_question' => 'reports',
     ];
 
     /**

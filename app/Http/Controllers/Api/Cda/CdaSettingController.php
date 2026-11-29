@@ -42,7 +42,7 @@ class CdaSettingController extends Controller
         security: [['sanctum' => []]],
         requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(properties: [
             new OA\Property(property: 'annual_deadline_days', type: 'integer', example: 120),
-            new OA\Property(property: 'mediation_deadline_days', type: 'integer', example: 30),
+            new OA\Property(property: 'mediation_deadline_days', type: 'integer', example: 15),
             new OA\Property(property: 'reminder_days', type: 'array', items: new OA\Items(type: 'integer'), example: [30, 15, 7, 3]),
             new OA\Property(property: 'required_trainings', type: 'object', example: ['chairperson' => ['fundamentals_of_cooperatives']]),
             new OA\Property(property: 'asset_class_thresholds', type: 'object', example: ['micro' => '3000000.00', 'small' => '15000000.00', 'medium' => '100000000.00']),

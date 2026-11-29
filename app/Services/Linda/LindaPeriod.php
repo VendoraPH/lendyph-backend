@@ -13,16 +13,18 @@ use InvalidArgumentException;
  *
  * Also the parser that finds one in a question. It reads named periods in
  * English, Tagalog and Bisaya/Cebuano, month names (the latest one that has started; the
- * current month runs to today), single dates, and date ranges with or without
- * a year. A future end is cut back to today. A period that hasn't started,
- * an impossible date and a span over 10 years are refused.
+ * current month runs to today), calendar quarters (Q1 to Q4 and their
+ * ordinals, with or without a year, read the same way), single dates, and
+ * date ranges with or without a year. A future end is cut back to today. A
+ * period that hasn't started, an impossible date and a span over 10 years
+ * are refused.
  *
  * Every "today" is the Manila date (`config('app.timezone')`), never UTC's.
  */
 final class LindaPeriod
 {
     /** The named periods, in the order the plan lists them. */
-    public const KEYS = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'this_quarter', 'this_year'];
+    public const KEYS = ['today', 'yesterday', 'this_week', 'last_week', 'this_month', 'last_month', 'this_quarter', 'last_quarter', 'this_year'];
 
     /** The longest span asked about, in years. */
     public const MAX_YEARS = 10;
@@ -66,6 +68,10 @@ final class LindaPeriod
             'sa niaging bulan', 'sa miaging bulan', 'niadtong niaging bulan', 'niaging bulan', 'miaging bulan', 'niaging month', 'miaging month',
         ],
         'this_quarter' => ['this quarter', 'quarter to date', 'ngayong quarter', 'karong quarter', 'kining quarter'],
+        'last_quarter' => [
+            'last quarter', 'previous quarter', 'noong nakaraang quarter', 'nakaraang quarter', 'noong isang quarter',
+            'sa niaging quarter', 'sa miaging quarter', 'niadtong niaging quarter', 'niaging quarter', 'miaging quarter',
+        ],
         'this_year' => [
             'this year', 'year to date', 'ytd', 'ngayong taong ito', 'ngayong taon', 'ngayong year',
             'karong tuiga', 'karong tuig', 'karon nga tuig', 'kining tuiga', 'niining tuiga', 'karong year',
@@ -93,6 +99,30 @@ final class LindaPeriod
         'october' => 10, 'oct' => 10, 'oktubre' => 10, 'oktobre' => 10,
         'november' => 11, 'nov' => 11, 'nobyembre' => 11, 'nobiyembre' => 11,
         'december' => 12, 'dec' => 12, 'disyembre' => 12, 'disiyembre' => 12,
+    ];
+
+    /**
+     * Ordinal words for a quarter, in cleaned text: English, Tagalog and
+     * Bisaya. "Huling" and "katapusang" quarter are the year's last (Q4); the
+     * quarter before this one is "last quarter" (self::NAMED_PHRASES).
+     *
+     * @var array<string, int>
+     */
+    private const QUARTER_ORDINALS = [
+        'first' => 1, '1st' => 1, 'unang' => 1, 'una nga' => 1, 'una na' => 1,
+        'second' => 2, '2nd' => 2, 'ikalawang' => 2, 'ikalawa na' => 2, 'ikaduhang' => 2, 'ikaduha nga' => 2,
+        'third' => 3, '3rd' => 3, 'ikatlong' => 3, 'ikatlo na' => 3, 'ikatulong' => 3, 'ikatulo nga' => 3,
+        'fourth' => 4, '4th' => 4, 'ikaapat na' => 4, 'ikaapat nga' => 4, 'ikaupat nga' => 4, 'ikaupat na' => 4,
+        'huling' => 4, 'katapusang' => 4, 'katapusan nga' => 4,
+    ];
+
+    /**
+     * Words that only ever name a period, never a branch: the matcher never
+     * reads them as part of a branch's name (LindaMatcher::takeBranch()).
+     */
+    private const PERIOD_WORDS = [
+        'day', 'days', 'week', 'weeks', 'month', 'months', 'quarter', 'quarters', 'quarterly', 'year', 'years', 'ytd',
+        'araw', 'linggo', 'buwan', 'taon', 'adlaw', 'semana', 'simana', 'bulan', 'tuig',
     ];
 
     private function __construct(
@@ -134,6 +164,10 @@ final class LindaPeriod
             'this_month' => [$today->startOfMonth(), $today],
             'last_month' => [$today->subMonthNoOverflow()->startOfMonth(), $today->subMonthNoOverflow()->endOfMonth()->startOfDay()],
             'this_quarter' => [$today->startOfQuarter(), $today],
+            'last_quarter' => [
+                $today->startOfQuarter()->subMonthsNoOverflow(3),
+                $today->startOfQuarter()->subDay(),
+            ],
             'this_year' => [$today->startOfYear(), $today],
             default => throw new InvalidArgumentException("Unknown Linda period [{$key}]."),
         };
@@ -228,6 +262,18 @@ final class LindaPeriod
     }
 
     /**
+     * Whether a cleaned word can only be part of a period: a period noun
+     * ("quarter", "buwan"), a month name, a quarter ("q3") or a year
+     * ("2026"). "May" is left out, as in self::MONTHS.
+     */
+    public static function isPeriodWord(string $word): bool
+    {
+        return in_array($word, self::PERIOD_WORDS, true)
+            || isset(self::MONTHS[$word])
+            || preg_match('/^(?:q\d+|\d{4})$/', $word) === 1;
+    }
+
+    /**
      * Each pattern with the function that turns its named groups into a
      * period. The first pattern found anywhere in the question wins, so
      * ranges come before single dates, and dates before bare month names.
@@ -250,6 +296,17 @@ final class LindaPeriod
             self::monthNumber($g['m1'] ?? $g['m2']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null,
             self::monthNumber($g['m2'] ?? $g['m1']), (int) $g['d2'], isset($g['y2']) ? (int) $g['y2'] : null,
         ));
+
+        // A quarter: "q3", "q3 2026", "2026 q3", "quarter 3", "third quarter
+        // of 2026", "ikatlong quarter ng 2026", "ikatulong quarter sa 2026".
+        $ordinals = self::QUARTER_ORDINALS;
+        uksort($ordinals, fn (string $a, string $b) => strlen($b) <=> strlen($a));
+        $ordinal = implode('|', array_map(fn (string $word) => preg_quote($word, '/'), array_keys($ordinals)));
+        $ofYear = "(?:\s+(?:of\s+|ng\s+|sa\s+|in\s+)?(?:(?:the\s+)?year\s+|taong\s+|tuig\s+)?(?<y>{$year}))?";
+        $quarter = fn (array $g): self|string => self::quarter(
+            (int) ($g['qa'] ?? $g['qb'] ?? $g['qc'] ?? $ordinals[$g['ord']]),
+            isset($g['y0']) || isset($g['y']) ? (int) ($g['y0'] ?? $g['y']) : null,
+        );
 
         $named = [];
         foreach (self::NAMED_PHRASES as $key => $phrases) {
@@ -287,6 +344,10 @@ final class LindaPeriod
             [
                 $edge("(?<m1>{$month})\s+(?<y1>{$year})"),
                 fn (array $g): self|string => self::month(self::monthNumber($g['m1']), (int) $g['y1']),
+            ],
+            [
+                $edge("{$on}(?:(?<y0>{$year})\s+q(?<qa>[1-4])|(?:the\s+)?(?:q(?<qb>[1-4])|quarter\s+(?<qc>[1-4])|(?<ord>{$ordinal})\s+quarter){$ofYear})"),
+                $quarter,
             ],
             [
                 $edge('(?<named>'.implode('|', array_map(fn (string $phrase) => preg_quote($phrase, '/'), array_keys($named))).')'),
@@ -373,6 +434,19 @@ final class LindaPeriod
         $from = self::date($year ?? self::latestStartedYear($month, 1), $month, 1);
 
         return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->endOfMonth());
+    }
+
+    /**
+     * A calendar quarter (1 to 4: January to March, …, October to December).
+     * Without a year it is the latest one that has started, and the current
+     * quarter runs to today.
+     */
+    private static function quarter(int $quarter, ?int $year): self|string
+    {
+        $firstMonth = ($quarter - 1) * 3 + 1;
+        $from = self::date($year ?? self::latestStartedYear($firstMonth, 1), $firstMonth, 1);
+
+        return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->addMonthsNoOverflow(2)->endOfMonth());
     }
 
     /**

@@ -142,7 +142,8 @@ class LindaOpenQuestionsTest extends LindaAnswersTestCase
 
         $reply = $this->chat($this->asker(), self::OPEN);
 
-        $this->assertSame(LindaWording::notYet(), $reply['answer']);
+        $this->assertSame(LindaWording::notYetWithReport(), $reply['answer']);
+        $this->assertSame([['label' => 'Open Reports', 'url' => '/reports']], $reply['links']);
         $this->assertSame('fell_back', LindaQuestion::query()->latest('id')->firstOrFail()->open_answer);
     }
 
@@ -153,7 +154,7 @@ class LindaOpenQuestionsTest extends LindaAnswersTestCase
 
             $reply = $this->chat($this->asker(), self::OPEN);
 
-            $this->assertSame(LindaWording::notYet(), $reply['answer'], $extra);
+            $this->assertSame(LindaWording::notYetWithReport(), $reply['answer'], $extra);
             $this->assertSame('fell_back', LindaQuestion::query()->latest('id')->firstOrFail()->open_answer, $extra);
         }
     }
@@ -222,7 +223,7 @@ class LindaOpenQuestionsTest extends LindaAnswersTestCase
         // CDA alone, with a branch named: nothing to write from, so it falls back.
         $reply = $this->chat($head, 'Why is our CDA readiness like this overall in Far branch?');
         $this->assertCount(2, $this->fake->writeRequests);
-        $this->assertSame(LindaWording::notYet(), $reply['answer']);
+        $this->assertSame(LindaWording::notYetWithReport(), $reply['answer']);
     }
 
     public function test_the_second_cap_check_counts_the_first_calls_cost(): void
@@ -239,7 +240,7 @@ class LindaOpenQuestionsTest extends LindaAnswersTestCase
 
         $this->assertCount(1, $this->fake->requests);
         $this->assertSame([], $this->fake->writeRequests);
-        $this->assertSame(LindaWording::notYet(), $reply['answer']);
+        $this->assertSame(LindaWording::notYetWithReport(), $reply['answer']);
         $this->assertSame('fell_back', LindaQuestion::query()->latest('id')->firstOrFail()->open_answer);
     }
 
@@ -296,7 +297,7 @@ class LindaOpenQuestionsTest extends LindaAnswersTestCase
         $log = LindaQuestion::query()->latest('id')->firstOrFail();
         $classifier = LindaPrices::cost(new LindaUsage('claude-haiku-5-5', FakeModel::INPUT_TOKENS, FakeModel::OUTPUT_TOKENS));
 
-        $this->assertSame(LindaWording::notYet(), $reply['answer']);
+        $this->assertSame(LindaWording::notYetWithReport(), $reply['answer']);
         $this->assertSame([], $this->fake->writeRequests);
         $this->assertSame('fell_back', $log->open_answer);
         $this->assertSame(FakeModel::INPUT_TOKENS, $log->input_tokens);

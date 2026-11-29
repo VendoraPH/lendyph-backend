@@ -64,6 +64,8 @@ final class LindaWording
         ['expenses', 'accounting'],
         ['savings', 'savings'],
         ['share capital', 'share_capital'],
+        ['credit scoring', 'credit_scoring'],
+        ['payment reminders', 'loans.reminders'],
         ['CDA', 'cda'],
         ['branch and officer performance', 'reports'],
     ];
@@ -236,9 +238,60 @@ final class LindaWording
         };
     }
 
-    public static function unsupported(): string
+    /**
+     * The refusal for a question outside the cooperative's figures, followed
+     * by what Linda can do (self::helpsWith()), so a refusal always says it.
+     *
+     * @param  list<string>  $hidden
+     */
+    public static function unsupported(array $hidden = []): string
     {
-        return 'Sorry, I can only answer questions about your cooperative\'s lending figures, like collections, payments, disbursements, active loans, overdue payments, members, loans and receipts.';
+        return 'Sorry, I can only answer questions about your cooperative\'s own figures and pages. '.self::helpsWith($hidden);
+    }
+
+    /**
+     * The help list: every topic Linda answers, her lookups and finding a
+     * page, never naming a module hidden in Menu Visibility. "I can help with
+     * collections, …, a member, a loan or a receipt, and finding a page."
+     *
+     * @param  list<string>  $hidden
+     */
+    public static function helpsWith(array $hidden = []): string
+    {
+        $topics = array_column(array_filter(self::HELPS_WITH, fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
+        $lookups = array_column(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)), 0);
+
+        return 'I can help with '
+            .self::listed([...$topics, ...($lookups === [] ? [] : [self::listed($lookups, ' or ')]), 'finding a page'], ', and ').'.';
+    }
+
+    /**
+     * The answer to "What can you do?": the help list, and how to narrow a
+     * question.
+     *
+     * @param  list<string>  $hidden
+     */
+    public static function capabilities(array $hidden = []): string
+    {
+        return self::helpsWith($hidden).' You can also name a period ("last month", "Q3") or one of your branches.';
+    }
+
+    /**
+     * A follow-up that changes only the period or the branch of an open
+     * question: Linda keeps no earlier question's text and never sends it to
+     * the model, so she asks for the whole question again. Its example names
+     * collections and releases, so it is left out while either is hidden.
+     *
+     * @param  list<string>  $hidden
+     */
+    public static function askOpenQuestionAgain(array $hidden = []): string
+    {
+        $example = in_array('payments', $hidden, true) || in_array('loans', $hidden, true)
+            ? '.'
+            : ', like "Why are our collections lower than our releases last month?"';
+
+        return 'I don\'t keep the words of your earlier question, so I can\'t change its period or branch. '
+            .'Please ask the whole question again with the new period or branch'.$example;
     }
 
     /**
@@ -249,11 +302,7 @@ final class LindaWording
      */
     public static function notYet(array $hidden = []): string
     {
-        $topics = array_column(array_filter(self::HELPS_WITH, fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
-        $lookups = array_column(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)), 0);
-
-        return 'I can\'t answer that yet. I can help with '
-            .self::listed([...$topics, ...($lookups === [] ? [] : [self::listed($lookups, ' or ')]), 'finding a page'], ', and ').'.';
+        return 'I can\'t answer that yet. '.self::helpsWith($hidden);
     }
 
     /** @param  list<string>  $hidden */
