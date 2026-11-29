@@ -58,7 +58,7 @@ final class NamedChecks
             'accounting.year_closed' => AccountingSource::yearClosed($year) ? null
                 : "The {$year} accounting year isn't closed yet, so the figures from the books are provisional. Close the year in Accounting first.",
             'fs.balanced' => $this->sheet($context, $periodEnd)['is_balanced'] ? null
-                : 'The balance sheet as of '.self::day($periodEnd).' doesn\'t balance: assets differ from liabilities and equity by '.Rational::fromCentavos((int) $this->sheet($context, $periodEnd)['difference'])->abs()->toFixed(2).'.',
+                : 'The balance sheet as of '.self::day($periodEnd).' doesn\'t balance: assets differ from liabilities and equity by '.Money::format(abs((int) $this->sheet($context, $periodEnd)['difference'])).'.',
             'fs.tb_matches_fs' => $this->trialBalanceMatches($context, $periodEnd),
             'members.missing_field' => $this->membersMissing($params, $context),
             'officers.training_incomplete' => $this->trainingIncomplete($context),
@@ -86,7 +86,7 @@ final class NamedChecks
         $trial = $this->trialBalance->build($asOf);
 
         if (! $trial['is_balanced']) {
-            return 'The trial balance as of '.self::day($asOf).' doesn\'t balance: debits and credits differ by '.Rational::fromCentavos(abs((int) $trial['difference']))->toFixed(2).'.';
+            return 'The trial balance as of '.self::day($asOf).' doesn\'t balance: debits and credits differ by '.Money::format(abs((int) $trial['difference'])).'.';
         }
 
         $sheet = $this->sheet($context, $asOf);

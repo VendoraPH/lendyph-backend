@@ -273,7 +273,7 @@ class LindaCdaAnswerTest extends LindaTopicTestCase
         $this->assertSame($register->pluck('name')->sort()->values()->all(), collect($rows)->pluck('title')->sort()->values()->all());
         $this->assertSame(['Chairperson', 'Treasurer'], array_column($rows, 'subtitle'));
         $this->assertSame([['label' => 'Missing', 'value' => 'Governance', 'format' => 'text']], $rows[0]['fields']);
-        $this->assertSame([['label' => 'Missing', 'value' => 'Basic Accounting', 'format' => 'text']], $rows[1]['fields']);
+        $this->assertSame([['label' => 'Missing', 'value' => 'Basic accounting', 'format' => 'text']], $rows[1]['fields']);
         $this->assertSame([$member->id], $reply->memberIds);
         $this->assertSame(
             'As of today, November 19, 2026, 2 of 3 officers serving now haven\'t completed the trainings their position requires. They are listed below with what is missing.',

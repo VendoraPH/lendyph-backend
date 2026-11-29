@@ -4,6 +4,7 @@ namespace App\Services\Cda\Reports;
 
 use App\Models\CdaDocument;
 use App\Models\CdaReport;
+use App\Services\Accounting\Money;
 use App\Services\Cda\Deadlines;
 use App\Services\Cda\Registers\DocumentCategories;
 use App\Services\Cda\ReportTypes;
@@ -371,8 +372,8 @@ final class ReportValidator
         try {
             return match ($rule['type']) {
                 'required' => FieldValue::filled($value) ? null : "{$label} is required.",
-                'min' => $this->bound($value, $rule['value'], fn (int $c) => $c >= 0) ? null : "{$label} must be at least {$rule['value']}.",
-                'max' => $this->bound($value, $rule['value'], fn (int $c) => $c <= 0) ? null : "{$label} must be at most {$rule['value']}.",
+                'min' => $this->bound($value, $rule['value'], fn (int $c) => $c >= 0) ? null : sprintf('%s must be at least %s.', $label, self::figure(Rational::of($rule['value']), $field)),
+                'max' => $this->bound($value, $rule['value'], fn (int $c) => $c <= 0) ? null : sprintf('%s must be at most %s.', $label, self::figure(Rational::of($rule['value']), $field)),
                 'max_length' => ! FieldValue::filled($value) || mb_strlen((string) $value) <= (int) $rule['value'] ? null : "{$label} takes up to {$rule['value']} characters.",
                 'one_of' => ! FieldValue::filled($value) || in_array($value, (array) $rule['values'], true) ? null : "{$label} must be one of ".implode(', ', (array) $rule['values']).'.',
                 'pattern' => $this->matchesPattern($value, (string) $rule['pattern']) ? null : "{$label} isn't a valid ".self::PATTERN_WORDS[$rule['pattern']].'.',
@@ -453,8 +454,9 @@ final class ReportValidator
 
     private function compare(array $rule, ReportDefinition $definition, array $values, SourceContext $context): ?string
     {
-        [$left, $leftLabel, $leftHidden] = $this->operand($rule['left'], $definition, $values, $context);
-        [$right, $rightLabel, $rightHidden] = $this->operand($rule['right'], $definition, $values, $context);
+        [$left, $leftLabel, $leftHidden, $leftField] = $this->operand($rule['left'], $definition, $values, $context);
+        [$right, $rightLabel, $rightHidden, $rightField] = $this->operand($rule['right'], $definition, $values, $context);
+        $unit = $leftField ?? $rightField;
 
         if ($left === null || $right === null) {
             return null;
@@ -477,30 +479,31 @@ final class ReportValidator
         }
 
         if ($leftHidden !== null || $rightHidden !== null) {
-            $leftWords = $leftHidden === null ? sprintf('%s (%s)', $leftLabel, $left->toFixed(2)) : "The figure in the {$leftHidden}";
-            $rightWords = $rightHidden === null ? sprintf('%s (%s)', $rightLabel, $right->toFixed(2)) : "the {$rightHidden}";
+            $leftWords = $leftHidden === null ? sprintf('%s (%s)', $leftLabel, self::figure($left, $unit)) : "The figure in the {$leftHidden}";
+            $rightWords = $rightHidden === null ? sprintf('%s (%s)', $rightLabel, self::figure($right, $unit)) : "the {$rightHidden}";
 
             return $op === 'eq'
                 ? "{$leftWords} doesn't match {$rightWords}."
                 : sprintf('%s should %s %s.', $leftWords, self::OP_WORDS[$op], $rightHidden === null ? $rightWords : "the figure in the {$rightHidden}");
         }
 
-        return sprintf('%s (%s) should %s %s (%s).', $leftLabel, $left->toFixed(2), self::OP_WORDS[$op], $rightLabel, $right->toFixed(2));
+        return sprintf('%s (%s) should %s %s (%s).', $leftLabel, self::figure($left, $unit), self::OP_WORDS[$op], $rightLabel, self::figure($right, $unit));
     }
 
-    /** @return array{0: Rational|null, 1: string} */
     /**
      * An operand's figure, its label, and, when it is another report's figure
      * of a restricted type (mediation, audit, tax), that report's title: the
      * message then names the report but never shows its figure, since the
-     * issue is read by people without that report's view permission.
+     * issue is read by people without that report's view permission. Last,
+     * what the figure is (`type`, and `decimals` for a number) when known: a
+     * field's own, or a source's unit; the message writes it that way.
      *
-     * @return array{0: Rational|null, 1: string, 2: string|null}
+     * @return array{0: Rational|null, 1: string, 2: string|null, 3: array<string, mixed>|null}
      */
     private function operand(mixed $operand, ReportDefinition $definition, array $values, SourceContext $context): array
     {
         if (is_int($operand) || is_float($operand)) {
-            return [Rational::of($operand), (string) $operand, null];
+            return [Rational::of($operand), (string) $operand, null, null];
         }
 
         if (is_string($operand) && str_starts_with($operand, 'report:')) {
@@ -508,13 +511,13 @@ final class ReportValidator
             $type = Str::before($target, '.');
             $result = $this->sources->resolve('report.field', ['type' => $type, 'field' => Str::after($target, '.')], $context);
 
-            return [CalcEngine::number(is_array($result->value) ? null : $result->value), $result->label, self::restrictedTitle($type)];
+            return [CalcEngine::number(is_array($result->value) ? null : $result->value), $result->label, self::restrictedTitle($type), self::unitOf($result->unit)];
         }
 
         if (is_string($operand) && str_starts_with($operand, 'source:')) {
             $result = $this->sources->resolve(substr($operand, 7), [], $context);
 
-            return [CalcEngine::number(is_array($result->value) ? null : $result->value), $result->label, null];
+            return [CalcEngine::number(is_array($result->value) ? null : $result->value), $result->label, null, self::unitOf($result->unit)];
         }
 
         if (is_array($operand) && isset($operand['source'])) {
@@ -523,16 +526,16 @@ final class ReportValidator
             $result = $this->sources->resolve($key, $params, $context);
             $hidden = $key === 'report.field' && is_string($params['type'] ?? null) ? self::restrictedTitle($params['type']) : null;
 
-            return [CalcEngine::number(is_array($result->value) ? null : $result->value), $result->label, $hidden];
+            return [CalcEngine::number(is_array($result->value) ? null : $result->value), $result->label, $hidden, self::unitOf($result->unit)];
         }
 
         if (is_array($operand)) {
-            return [$this->calc->evaluate($operand, $this->valueOf($definition, $values)), 'the calculated figure', null];
+            return [$this->calc->evaluate($operand, $this->valueOf($definition, $values)), 'the calculated figure', null, null];
         }
 
         $key = is_string($operand) ? $definition->resolve($operand) : null;
 
-        return $key === null ? [null, '', null] : [CalcEngine::number($values[$key] ?? null), self::label($definition->field($key)), null];
+        return $key === null ? [null, '', null, null] : [CalcEngine::number($values[$key] ?? null), self::label($definition->field($key)), null, $definition->field($key)];
     }
 
     /** A restricted report type's title, else null. */
@@ -563,7 +566,9 @@ final class ReportValidator
             return null;
         }
 
-        return sprintf('%s add up to %s, not %s (%s).', implode(' and ', $labels), self::plain($sum), self::label($definition->field($totalKey)), self::plain($total));
+        $totalField = $definition->field($totalKey);
+
+        return sprintf('%s add up to %s, not %s (%s).', implode(' and ', $labels), self::figure($sum, $totalField), self::label($totalField), self::figure($total, $totalField));
     }
 
     private function valueOf(ReportDefinition $definition, array $values): \Closure
@@ -606,9 +611,46 @@ final class ReportValidator
         return $field === null ? '' : (string) ($field['label'] ?? Str::headline((string) $field['key']));
     }
 
-    private static function plain(Rational $value): string
+    /**
+     * A figure in a message, written as its field shows it: money as ₱ with
+     * two decimals and separators (₱9,500.00, -₱400.00), a percent with two
+     * decimals and a % sign, a number with separators and the field's
+     * decimals. A figure of no known kind reads as a plain number.
+     *
+     * @param  array<string, mixed>|null  $field
+     */
+    private static function figure(Rational $value, ?array $field): string
     {
-        return $value->round(0)->equals($value) ? (string) $value->toInt() : $value->toFixed(2);
+        return match ($field['type'] ?? null) {
+            'money' => Money::format($value->toCentavos()),
+            'percent' => $value->toFixed(2).'%',
+            'number' => self::grouped($value->toFixed(max(0, (int) ($field['decimals'] ?? 0)))),
+            default => self::grouped($value->round(0)->equals($value) ? (string) $value->toInt() : $value->toFixed(2)),
+        };
+    }
+
+    /** "12345.5" → "12,345.5": thousands separators, the decimals kept. */
+    private static function grouped(string $number): string
+    {
+        $negative = str_starts_with($number, '-');
+        [$whole, $fraction] = array_pad(explode('.', ltrim($number, '-'), 2), 2, '');
+
+        return ($negative ? '-' : '').number_format((int) $whole, 0, '.', ',').($fraction === '' ? '' : '.'.$fraction);
+    }
+
+    /**
+     * A source's unit as a field kind, for figure().
+     *
+     * @return array{type: string}|null
+     */
+    private static function unitOf(string $unit): ?array
+    {
+        return match ($unit) {
+            'money' => ['type' => 'money'],
+            'percent' => ['type' => 'percent'],
+            'count' => ['type' => 'number'],
+            default => null,
+        };
     }
 
     /** A report's type and part in words, for messages. */

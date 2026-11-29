@@ -82,10 +82,15 @@ final class TrainingCompliance
         ];
     }
 
-    /** A requirement key in words: "basic_accounting" → "Basic Accounting". */
+    /**
+     * A requirement key in words, as the Officers page and Settings › CDA
+     * show it: "governance_and_management" → "Governance and management".
+     * The keys are set in CDA settings, so they have no fixed words; only the
+     * first letter is a capital.
+     */
     public static function keyInWords(string $key): string
     {
-        return ucwords(str_replace(['_', '-'], ' ', $key));
+        return ucfirst(trim((string) preg_replace('/\s+/', ' ', str_replace(['_', '-'], ' ', $key))));
     }
 
     private function isCompleted(CdaOfficerTraining $training): bool

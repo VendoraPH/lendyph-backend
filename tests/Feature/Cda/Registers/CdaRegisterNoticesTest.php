@@ -101,7 +101,7 @@ class CdaRegisterNoticesTest extends TestCase
 
         $this->assertSame([RegisterNotices::TRAINING_INCOMPLETE], $this->received()[$this->preparer->id]);
         $body = json_decode((string) DB::table('notifications')->where('notifiable_id', $this->preparer->id)->value('data'), true);
-        $this->assertSame('Ana Reyes (Treasurer) has not completed the required training: Basic Accounting.', $body['body']);
+        $this->assertSame('Ana Reyes (Treasurer) has not completed the required training: Basic accounting.', $body['body']);
         $this->assertSame('/cda/officers', $body['url']);
         $this->assertSame('2026', CdaNoticeSent::query()->where('subject_id', $treasurer->id)->value('dedupe_key'));
     }

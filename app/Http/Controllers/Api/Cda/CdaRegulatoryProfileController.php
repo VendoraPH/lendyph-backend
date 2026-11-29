@@ -5,13 +5,17 @@ namespace App\Http\Controllers\Api\Cda;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Cda\UpdateCdaRegulatoryProfileRequest;
 use App\Models\CdaRegulatoryProfile;
+use App\Models\CdaReport;
+use App\Models\User;
 use App\Services\Cda\Applicability;
 use App\Services\Cda\CdaAccess;
 use App\Services\Cda\RegulatoryProfileView;
+use App\Services\Cda\Reports\ReportEngine;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use OpenApi\Attributes as OA;
+use Throwable;
 
 /**
  * The cooperative's regulatory profile (CDA design §1, §3): CDA's own fields
@@ -40,7 +44,7 @@ class CdaRegulatoryProfileController extends Controller
     #[OA\Put(
         path: '/api/cda/regulatory-profile',
         summary: 'Save the regulatory profile',
-        description: 'Needs `cda:settings` and `branches:view_all`. Partial. `cte_status` is none, valid, pending or expired; `cooperative_category` primary, secondary, tertiary, federation or union; `asset_class` micro, small, medium or large (setting one makes `asset_class_source` manual, clearing it computed). A CTE change updates whether ATIR and ABR apply to reports still in draft. Audited.',
+        description: 'Needs `cda:settings` and `branches:view_all`. Partial. `cte_status` is none, valid, pending or expired; `cooperative_category` primary, secondary, tertiary, federation or union; `asset_class` micro, small, medium or large (setting one makes `asset_class_source` manual, clearing it computed). A CTE change updates whether ATIR and ABR apply to reports still in draft, and refreshes the figures and readiness of those that apply, as the `refresh` action does. Audited.',
         tags: ['CDA'],
         security: [['sanctum' => []]],
         requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(properties: [
@@ -52,9 +56,10 @@ class CdaRegulatoryProfileController extends Controller
         ])),
         responses: [new OA\Response(response: 200, description: 'The saved profile'), new OA\Response(response: 403, description: 'Missing cda:settings or branches:view_all'), new OA\Response(response: 422, description: 'A value outside its list, in words')],
     )]
-    public function update(UpdateCdaRegulatoryProfileRequest $request, Applicability $applicability): JsonResponse
+    public function update(UpdateCdaRegulatoryProfileRequest $request, Applicability $applicability, ReportEngine $engine): JsonResponse
     {
-        $profile = DB::transaction(function () use ($request, $applicability): CdaRegulatoryProfile {
+        $refresh = [];
+        $profile = DB::transaction(function () use ($request, $applicability, &$refresh): CdaRegulatoryProfile {
             $profile = CdaRegulatoryProfile::query()->whereKey(CdaRegulatoryProfile::current()->id)->lockForUpdate()->firstOrFail();
             $changes = $request->validated();
 
@@ -72,12 +77,34 @@ class CdaRegulatoryProfileController extends Controller
             $profile->forceFill(['updated_by' => $request->user()->id])->save();
 
             if ($cteChanged) {
-                $applicability->syncDrafts($profile);
+                $refresh = $applicability->syncDrafts($profile);
             }
 
             return $profile;
         });
 
+        $this->refreshReports($refresh, $engine, $request->user());
+
         return response()->json(['success' => true, 'message' => 'Regulatory profile saved.', 'data' => $this->view->present($profile->refresh())]);
+    }
+
+    /**
+     * The drafts a CTE change made apply (ATIR, ABR), refreshed as the
+     * `refresh` action does (ReportEngine::refresh(): idempotent, one audit
+     * row when figures changed), one transaction each after the profile has
+     * committed. A refresh that fails is logged and left for the `refresh`
+     * action or the nightly run; the profile stays saved.
+     *
+     * @param  list<int>  $reportIds
+     */
+    private function refreshReports(array $reportIds, ReportEngine $engine, User $user): void
+    {
+        foreach (CdaReport::query()->whereKey($reportIds)->orderBy('id')->get() as $report) {
+            try {
+                $engine->refresh($report, $user);
+            } catch (Throwable $e) {
+                report($e);
+            }
+        }
     }
 }

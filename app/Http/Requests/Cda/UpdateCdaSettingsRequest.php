@@ -9,7 +9,9 @@ use Closure;
 /**
  * PUT /cda/settings, partial: deadline days, reminder days (distinct, 1 to
  * 120), the trainings each officer position needs (position → training
- * keys), and the asset size bounds (micro < small < medium, in pesos).
+ * keys, each listed once within its position; one training may be required
+ * of several positions), and the asset size bounds (micro < small < medium,
+ * in pesos).
  */
 class UpdateCdaSettingsRequest extends CdaFormRequest
 {
@@ -37,8 +39,14 @@ class UpdateCdaSettingsRequest extends CdaFormRequest
                     }
                 }
             }],
-            'required_trainings.*' => ['array', 'list', 'max:20'],
-            'required_trainings.*.*' => ['string', 'regex:/^[a-z][a-z0-9_]{0,79}$/', 'distinct'],
+            'required_trainings.*' => ['array', 'list', 'max:20', function (string $attribute, mixed $value, Closure $fail): void {
+                $keys = array_filter((array) $value, 'is_string');
+
+                if (count($keys) !== count(array_unique($keys))) {
+                    $fail('Each training is listed once for a position.');
+                }
+            }],
+            'required_trainings.*.*' => ['string', 'regex:/^[a-z][a-z0-9_]{0,79}$/'],
             'asset_class_thresholds' => ['sometimes', 'array:micro,small,medium', 'required_array_keys:micro,small,medium', function (string $attribute, mixed $value, Closure $fail): void {
                 $micro = (float) ($value['micro'] ?? 0);
                 $small = (float) ($value['small'] ?? 0);
