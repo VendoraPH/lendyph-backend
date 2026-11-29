@@ -398,8 +398,10 @@ class LindaRound2AnswersTest extends LindaAnswersTestCase
             }
         }
 
-        // Round 3: shorter than round 2's, and naming the new topics.
-        $this->assertLessThan(283, mb_strlen(LindaWording::notYet()));
+        // Round 3: shorter than round 2's, and naming the new topics. The Final
+        // QA adds credit scoring and payment reminders, which Linda answers too.
+        $this->assertLessThan(320, mb_strlen(LindaWording::notYet()));
+        $this->assertStringContainsString('credit scoring, payment reminders', LindaWording::notYet());
         foreach ([LindaWording::notYet(), $this->answerer()->unmatched()->answer] as $text) {
             foreach (['members', 'the portfolio', 'income', 'expenses', 'savings', 'share capital', 'CDA', 'page'] as $phrase) {
                 $this->assertStringContainsString($phrase, $text);

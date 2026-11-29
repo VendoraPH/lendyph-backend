@@ -64,6 +64,8 @@ final class LindaWording
         ['expenses', 'accounting'],
         ['savings', 'savings'],
         ['share capital', 'share_capital'],
+        ['credit scoring', 'credit_scoring'],
+        ['payment reminders', 'loans.reminders'],
         ['CDA', 'cda'],
         ['branch and officer performance', 'reports'],
     ];

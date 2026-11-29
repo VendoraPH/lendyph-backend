@@ -2,6 +2,8 @@
 
 namespace App\Services\Linda;
 
+use Normalizer;
+
 /**
  * The one cleanup every Linda question goes through before it is matched:
  * trimmed, lower case, single spaces, and no punctuation except the ₱ sign.
@@ -39,6 +41,18 @@ final class LindaText
         $text = str_replace([self::DATE_DASH, self::DECIMAL_POINT], ['-', '.'], $text);
 
         return trim(preg_replace('/\s+/u', ' ', $text) ?? '');
+    }
+
+    /**
+     * Text with its accents folded and compatibility forms read as plain
+     * letters ("Parañaque" → "Paranaque", full-width "ＭＡＩＮ" → "MAIN"),
+     * for comparing names only. Unchanged when it can't be decomposed.
+     */
+    public static function fold(#[\SensitiveParameter] string $text): string
+    {
+        $decomposed = mb_check_encoding($text, 'UTF-8') ? Normalizer::normalize($text, Normalizer::FORM_KD) : false;
+
+        return is_string($decomposed) ? (preg_replace('/\p{Mn}/u', '', $decomposed) ?? $text) : $text;
     }
 
     /**

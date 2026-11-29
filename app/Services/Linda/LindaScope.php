@@ -10,10 +10,12 @@ use App\Services\BranchAccess;
  * Which branches a Linda answer reads: the user's own (BranchAccess::for(),
  * null for every branch), or one of them when the question names it.
  *
- * A named branch is matched only among the branches the user can see,
- * ignoring case, spaces and a trailing "branch": an exact match first, then
- * a name that starts with it, when only one does. A branch the user can't
- * see is never matched, so it reads exactly like one that doesn't exist.
+ * A named branch is matched only among the branches the user can see, with
+ * both sides read the same way (self::normalise()): case, accents, hyphens
+ * and dashes, dots, apostrophes, spaces and a trailing "branch" ignored. An
+ * exact match first, then a name that starts with it, when only one does.
+ * A branch the user can't see is never matched, so it reads exactly like
+ * one that doesn't exist.
  */
 final class LindaScope
 {
@@ -75,11 +77,11 @@ final class LindaScope
 
     /**
      * The one branch the user can see whose name appears in a question as
-     * whole words (case and spacing ignored, a trailing "Branch" optional),
-     * as the name to resolve() with, or null when none or several do. A
-     * branch the user can't see is never looked for, so it is never found.
-     * For a question only the model understood, whose branch the matcher
-     * never read.
+     * whole words (case, accents, punctuation and spacing ignored, a trailing
+     * "Branch" optional), as the name to resolve() with, or null when none or
+     * several do. A branch the user can't see is never looked for, so it is
+     * never found. For a question only the model understood, whose branch the
+     * matcher never read.
      */
     public static function visibleBranchIn(User $user, #[\SensitiveParameter] string $text): ?string
     {
@@ -89,7 +91,7 @@ final class LindaScope
             return null;
         }
 
-        $clean = LindaText::clean($text);
+        $clean = LindaText::clean(LindaText::fold($text));
         $found = [];
 
         $names = Branch::query()
@@ -97,7 +99,7 @@ final class LindaScope
             ->pluck('name');
 
         foreach ($names as $name) {
-            $words = LindaText::words(LindaText::clean((string) $name));
+            $words = LindaText::words(LindaText::clean(LindaText::fold((string) $name)));
 
             if ($words !== [] && end($words) === 'branch') {
                 array_pop($words);
@@ -161,10 +163,16 @@ final class LindaScope
         return count($branchIds) === 1 && $onlyBranch !== null ? $onlyBranch : 'all your branches';
     }
 
-    /** "  Far   Branch " → "far" */
+    /**
+     * A branch name as it is compared, the stored name and the typed one read
+     * alike: the question's own cleanup (LindaText::clean()) with accents
+     * folded, then without spaces or a trailing "branch". "  Far   Branch " →
+     * "far"; "Tawi-tawi", "tawi tawi", "Tawi–Tawi" and "TAWI-TAWI" →
+     * "tawitawi"; "Sta. Cruz" → "stacruz"; "Parañaque" → "paranaque".
+     */
     private static function normalise(string $name): string
     {
-        $squeezed = (string) preg_replace('/\s+/u', '', mb_strtolower($name));
+        $squeezed = str_replace(' ', '', LindaText::clean(LindaText::fold($name)));
 
         return (string) preg_replace('/branch$/u', '', $squeezed);
     }
