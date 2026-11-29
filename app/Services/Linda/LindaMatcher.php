@@ -428,11 +428,9 @@ final class LindaMatcher
         // "Linda" is her name only beside a question of two words or more, so a
         // member called "Linda Tabang" is never read as "help".
         $unnamed = array_values(array_diff($words, ['linda']));
-        if (count($unnamed) >= 2) {
-            $words = $unnamed;
-        }
 
-        return $words !== [] && in_array(implode(' ', $words), self::CAPABILITY_QUESTIONS, true);
+        return ($words !== [] && in_array(implode(' ', $words), self::CAPABILITY_QUESTIONS, true))
+            || (count($unnamed) >= 2 && in_array(implode(' ', $unnamed), self::CAPABILITY_QUESTIONS, true));
     }
 
     /**

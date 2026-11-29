@@ -81,7 +81,9 @@ class LindaHelpAndOpenFollowUpTest extends LindaAnswersTestCase
             $this->assertFalse(LindaMatcher::asksWhatLindaCanDo($question), $question);
         }
 
-        $this->assertTrue(LindaMatcher::asksWhatLindaCanDo('Linda, what can you do?'));
+        foreach (['Linda, what can you do?', 'What can Linda do?', 'What does Linda do?'] as $question) {
+            $this->assertTrue(LindaMatcher::asksWhatLindaCanDo($question), $question);
+        }
     }
 
     public function test_a_reply_to_which_member_is_never_read_as_help(): void
