@@ -167,6 +167,8 @@ final class LindaMatcher
      * @var array<string, list<string>>
      */
     private const TOPIC_WORDS = [
+        // "Show me the portfolio by product": the Loan Portfolio by Product report.
+        'portfolio_summary' => ['product', 'products', 'produkto', 'produktos', 'per', 'each', 'kada', 'matag', 'bawat', 'breakdown'],
         'savings_summary' => [
             'hold', 'held', 'holding', 'net', 'growth', 'grow', 'grew', 'grown', 'increase', 'increased', 'decrease',
             'decreased', 'movement', 'movements', 'change', 'performing', 'doing', 'mature', 'matures', 'matured',
@@ -683,10 +685,18 @@ final class LindaMatcher
         return [$words, array_map(fn (string $intent) => LindaIntent::from($intent), array_keys($intents))];
     }
 
-    /** A word that can be part of a branch's name: one the matcher doesn't otherwise know. */
+    /**
+     * A word that can be part of a branch's name: one the matcher doesn't
+     * otherwise know, and never a period's word ("in Q3 2026", "sa quarter"),
+     * so a period Linda can't read is never repeated back as a branch.
+     */
     private static function isNameWord(string $word): bool
     {
         if (in_array($word, self::FILLERS, true) || in_array($word, self::BRANCH_WORDS, true) || in_array($word, self::RANKING_WORDS, true)) {
+            return false;
+        }
+
+        if (LindaPeriod::isPeriodWord($word)) {
             return false;
         }
 

@@ -446,10 +446,11 @@ class LindaAnswererTest extends LindaAnswersTestCase
 
     public function test_an_intent_linda_cant_answer_yet_links_to_its_report_when_the_user_can_open_it(): void
     {
-        $reports = $this->answerer()->notYet(LindaIntent::IncomeSummary, $this->branchUser());
+        // Final QA: only an open question still answers "not yet"; it links the Reports catalog.
+        $reports = $this->answerer()->notYet(LindaIntent::OpenQuestion, $this->branchUser());
         $this->assertSame('not_yet', $reports->outcome);
-        $this->assertSame('income_summary', $reports->intent);
-        $this->assertSame([['label' => 'Open Income Report', 'url' => '/reports/income_report']], $reports->links);
+        $this->assertSame('open_question', $reports->intent);
+        $this->assertSame([['label' => 'Open Reports', 'url' => '/reports']], $reports->links);
         $this->assertSame([], $reports->blocks);
 
         $month = $this->thisMonth();
@@ -459,7 +460,7 @@ class LindaAnswererTest extends LindaAnswersTestCase
         );
         $this->assertSame(['/reports/portfolio_summary'], $this->linkUrls($this->answerer()->answer($this->branchUser(), LindaIntent::PortfolioSummary, null, null)));
 
-        $noReports = $this->answerer()->notYet(LindaIntent::IncomeSummary, $this->branchUser(['loans:view']));
+        $noReports = $this->answerer()->notYet(LindaIntent::OpenQuestion, $this->branchUser(['loans:view']));
         $this->assertSame('not_yet', $noReports->outcome);
         $this->assertSame([], $noReports->links);
 
@@ -468,7 +469,7 @@ class LindaAnswererTest extends LindaAnswersTestCase
         $this->assertSame('no_target', $lookup->outcome);
         $this->assertSame([], $lookup->links);
 
-        $this->assertSame([], $this->answerer()->notYet(LindaIntent::IncomeSummary)->links);
+        $this->assertSame([], $this->answerer()->notYet(LindaIntent::OpenQuestion)->links);
     }
 
     public function test_an_unsupported_question_gets_the_fixed_refusal(): void

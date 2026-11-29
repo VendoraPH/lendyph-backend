@@ -295,9 +295,9 @@ jobs:
                 fi
               }
               trap protect_config_cache EXIT
-              # Staging only: Linda answers with its matcher (Arvin, 2026-11-16). LINDA_DRIVER keeps
-              # its default (none), so no question leaves the server until the owner signs off on
-              # privacy. Exported so config:cache (inside deploy.sh) bakes it in.
+              # Staging only: Linda is on (Arvin, 2026-11-16), and so is her AI since the owner's yes the
+              # same day (#318): LINDA_DRIVER becomes anthropic below when the box holds the key delivered
+              # by the deploy, else stays none (matcher only). Exported so config:cache (inside deploy.sh) bakes it in.
               export LINDA_ENABLED=true
               # Staging only: open questions (Arvin, 2026-11-17, "yes please do"; round 3 #327, #330).
               # The model writes from a pack of summary figures only, every number checked against it.
@@ -570,9 +570,9 @@ jobs:
                 fi
               }
               trap protect_config_cache EXIT
-              # Staging only: Linda answers with its matcher (Arvin, 2026-11-16). LINDA_DRIVER keeps
-              # its default (none), so no question leaves the server until the owner signs off on
-              # privacy. Exported so config:cache (inside deploy.sh) bakes it in.
+              # Staging only: Linda is on (Arvin, 2026-11-16), and so is her AI since the owner's yes the
+              # same day (#318): LINDA_DRIVER becomes anthropic below when the box holds the key delivered
+              # by the deploy, else stays none (matcher only). Exported so config:cache (inside deploy.sh) bakes it in.
               export LINDA_ENABLED=true
               # Staging only: open questions (Arvin, 2026-11-17, "yes please do"; round 3 #327, #330).
               # The model writes from a pack of summary figures only, every number checked against it.
