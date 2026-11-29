@@ -55,7 +55,7 @@ class PortalEcommConsentTest extends TestCase
         $this->assertSame(['ecomm_consent' => false], $rows[0]->old_values);
         $this->assertSame(true, $rows[0]->new_values['ecomm_consent']);
         $this->assertNotEmpty($rows[0]->new_values['terms_version']);
-        $this->assertSame(['ecomm_consent' => false], $rows[1]->new_values);
+        $this->assertEquals(['ecomm_consent' => false, 'channel' => 'portal'], $rows[1]->new_values);
         foreach ($rows as $row) {
             $this->assertSame('member', $row->actor_type);
             $this->assertNull($row->user_id);

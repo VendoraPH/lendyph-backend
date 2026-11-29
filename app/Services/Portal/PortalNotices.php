@@ -74,6 +74,20 @@ final class PortalNotices
         $this->send($portalUser, self::CATEGORY_SECURITY, 'Signed out by your branch', 'Your branch signed your account out of every device. Sign in again to continue.', '/member/security');
     }
 
+    /** Staff recorded the member's choice on electronic notices at the branch. */
+    public function consentRecordedByBranch(PortalUser $portalUser, bool $consents): void
+    {
+        $this->send(
+            $portalUser,
+            self::CATEGORY_SECURITY,
+            $consents ? 'Electronic notices: consent recorded' : 'Electronic notices: consent withdrawn',
+            $consents
+                ? 'Your branch recorded that you agree to receive notices from the cooperative electronically. You can withdraw this on your Profile at any time.'
+                : 'Your branch recorded that you withdrew your consent to receive notices from the cooperative electronically. You can give it again on your Profile.',
+            '/member/profile',
+        );
+    }
+
     public function loginReported(PortalUser $portalUser): void
     {
         $this->send($portalUser, self::CATEGORY_SECURITY, 'Sign-in reported', 'You reported a sign-in you don\'t recognise. Your other devices were signed out; please change your password now.', '/member/security');

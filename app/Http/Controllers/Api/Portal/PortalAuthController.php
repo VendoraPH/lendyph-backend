@@ -10,6 +10,7 @@ use App\Services\Portal\Auth\MemberNumber;
 use App\Services\Portal\Auth\PasswordRules;
 use App\Services\Portal\Auth\PortalLogin;
 use App\Services\Portal\Auth\PortalSessions;
+use App\Services\Portal\EcommConsent;
 use App\Services\Portal\MemberScope;
 use App\Services\Portal\PortalNotices;
 use App\Services\Portal\PortalSettings;
@@ -303,40 +304,16 @@ class PortalAuthController extends Controller
         return response()->json(['success' => true, 'data' => ['ecomm_consent' => $this->changeConsent($give, $give ? $current->version : null)]]);
     }
 
-    /**
-     * Give or withdraw the signed-in member's consent, under their row's lock:
-     * one audit row for a change, nothing for the choice already recorded.
-     * Returns the choice now recorded.
-     */
+    /** Give or withdraw the signed-in member's own consent (EcommConsent). */
     private function changeConsent(bool $give, ?string $version): bool
     {
-        return DB::transaction(function () use ($give, $version): bool {
-            $portalUser = PortalUser::query()->lockForUpdate()->findOrFail($this->scope->portalUser()->getKey());
-            $had = $portalUser->acceptsElectronicNotices();
-
-            if ($had === $give) {
-                return $had;
-            }
-
-            $portalUser->forceFill(['ecomm_consent_at' => $give ? now() : null])->save();
-
-            AuditLogService::log(
-                $give ? 'portal_ecomm_consent_given' : 'portal_ecomm_consent_withdrawn',
-                $portalUser,
-                ['ecomm_consent' => $had],
-                array_filter(['ecomm_consent' => $give, 'terms_version' => $version], fn ($value) => $value !== null),
-                $give ? 'Member agreed to receive notices electronically' : 'Member withdrew their consent to receive notices electronically',
-                member: $portalUser,
-            );
-
-            return $give;
-        });
+        return app(EcommConsent::class)->change($this->scope->portalUser(), $give, $version, EcommConsent::CHANNEL_PORTAL);
     }
 
     /** Whether the current terms carry a consent text a member can agree to. */
     private function hasConsentText(): bool
     {
-        return trim((string) $this->terms->current()?->consent_body) !== '';
+        return app(EcommConsent::class)->hasText();
     }
 
     #[OA\Post(
