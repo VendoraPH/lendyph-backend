@@ -311,6 +311,38 @@ final class LindaMatcher
     /** The longest branch name taken from a branch phrase, in words. */
     private const MAX_BRANCH_WORDS = 3;
 
+    /**
+     * "What can you do?" in English, Tagalog and Bisaya, in cleaned text, after
+     * self::CAPABILITY_FILLERS are taken out: answered with the help list.
+     *
+     * @var list<string>
+     */
+    private const CAPABILITY_QUESTIONS = [
+        // English
+        'help', 'help me', 'what can you do', 'what can you do for me', 'what can you do for us', 'what do you do',
+        'what can you help with', 'what can you help me with', 'what can you help us with', 'how can you help',
+        'how can you help me', 'how can you help us', 'what can i ask', 'what can i ask you', 'what should i ask',
+        'what should i ask you', 'what questions can i ask', 'what questions can i ask you', 'what can you answer',
+        'what questions can you answer', 'what do you know', 'what are you able to do', 'what are you capable of',
+        'what are your features', 'what are your capabilities', 'what can linda do', 'what does linda do',
+        'what topics can you answer', 'what topics do you know',
+        // Tagalog
+        'tulong', 'tulungan mo ako', 'anong kaya mo', 'ano ang kaya mo', 'anong kaya mong gawin', 'ano ang kaya mong gawin',
+        'anong magagawa mo', 'ano ang magagawa mo', 'anong pwede kong itanong', 'ano ang pwede kong itanong',
+        'anong puwede kong itanong', 'ano ang puwede kong itanong', 'ano ang pwedeng itanong', 'anong pwedeng itanong',
+        'ano ang pwede kong itanong sa iyo', 'ano ang pwede kong itanong sayo', 'ano ang maitutulong mo',
+        'anong maitutulong mo', 'paano mo ako matutulungan', 'ano ang alam mo', 'anong alam mo',
+        // Bisaya
+        'tabang', 'tabangi ko', 'tabangi ko palihug', 'unsa imong mahimo', 'unsa ang imong mahimo', 'unsay imong mahimo',
+        'unsa imong mabuhat', 'unsa ang imong mabuhat', 'unsay imong mabuhat', 'unsa ang pwede nako ipangutana',
+        'unsay pwede nako ipangutana', 'unsa akong pwede ipangutana', 'unsa ang akong mapangutana',
+        'unsay akong mapangutana', 'unsa imong ikatabang', 'unsay imong ikatabang', 'unsa ang imong ikatabang',
+        'unsa imong nahibaloan', 'unsay imong nahibaloan',
+    ];
+
+    /** Greetings and politeness around a capability question ("Hi, what can you do?"). */
+    private const CAPABILITY_FILLERS = ['hi', 'hello', 'hey', 'please', 'pls', 'po', 'ba', 'man', 'diay', 'kaha', 'ok', 'okay', 'so', 'exactly', 'here'];
+
     public static function match(#[\SensitiveParameter] string $question, ?LindaIntent $previous = null): ?LindaMatch
     {
         $clean = LindaText::clean($question);
@@ -382,6 +414,23 @@ final class LindaMatcher
         }
 
         return new LindaMatch($intent, $period, $branchName, $followUp);
+    }
+
+    /**
+     * Whether a question asks what Linda can do ("What can you do?", "help",
+     * "Anong kaya mo?", "Unsa imong mahimo?"), as a whole question, greetings
+     * and politeness aside.
+     */
+    public static function asksWhatLindaCanDo(#[\SensitiveParameter] string $question): bool
+    {
+        $words = array_values(array_diff(LindaText::words(LindaText::clean($question)), self::CAPABILITY_FILLERS));
+
+        // "Linda" is her name only beside a question of two words or more, so a
+        // member called "Linda Tabang" is never read as "help".
+        $unnamed = array_values(array_diff($words, ['linda']));
+
+        return ($words !== [] && in_array(implode(' ', $words), self::CAPABILITY_QUESTIONS, true))
+            || (count($unnamed) >= 2 && in_array(implode(' ', $unnamed), self::CAPABILITY_QUESTIONS, true));
     }
 
     /**
