@@ -145,6 +145,25 @@ class PortalEcommConsentTest extends TestCase
         }
     }
 
+    public function test_giving_has_a_daily_cap_and_withdrawing_never_does(): void
+    {
+        $this->withMiddleware(ThrottleRequests::class);
+        $portalUser = $this->portalMember();
+        $token = $this->portalToken($portalUser);
+
+        for ($day = 0; $day < 10; $day++) {
+            $this->portalJson('POST', self::URL, $this->give(), $token)->assertOk();
+            $this->portalJson('POST', self::URL, ['consent' => false], $token)->assertOk();
+            $this->travel(61)->seconds();
+            $this->portalJson('POST', self::URL, $this->give(), $token)->assertOk();
+            $this->portalJson('POST', self::URL, ['consent' => false], $token)->assertOk();
+            $this->travel(61)->seconds();
+        }
+
+        $this->portalJson('POST', self::URL, $this->give(), $token)->assertStatus(429);
+        $this->portalJson('POST', self::URL, ['consent' => false], $token)->assertOk();
+    }
+
     public function test_the_consent_has_its_own_limit_with_no_daily_cap(): void
     {
         $route = collect(app('router')->getRoutes()->getRoutes())->first(fn ($route) => $route->getName() === 'portal.auth.ecomm-consent');
