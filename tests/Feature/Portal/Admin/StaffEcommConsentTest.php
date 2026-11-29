@@ -134,7 +134,13 @@ class StaffEcommConsentTest extends TestCase
         $this->actingAs($staff)->putJson($this->url($portalUser), [...$this->give(), 'version' => 'old'])->assertUnprocessable()->assertJsonValidationErrors('version');
         $this->actingAs($staff)->putJson($this->url($portalUser), [...$this->give(), 'read_with_member' => false])->assertUnprocessable()->assertJsonValidationErrors('read_with_member');
 
-        // Only an active account, so the member sees it and is told.
+        // Only an active member, whose account is active, so they see it and are told.
+        foreach (['inactive', 'blacklisted'] as $memberStatus) {
+            $notActive = $this->portalMember(['branch_id' => $this->memberBranch->id, 'status' => $memberStatus]);
+            $this->actingAs($staff)->putJson($this->url($notActive), $this->give())
+                ->assertUnprocessable()->assertJsonPath('errors.consent.0', 'The member isn\'t active, so they can\'t use the portal to see or change this consent.');
+        }
+
         foreach ([PortalUser::STATUS_INVITED, PortalUser::STATUS_LOCKED] as $status) {
             $inactive = $this->portalMember(['branch_id' => $this->memberBranch->id], ['status' => $status]);
             $this->actingAs($staff)->getJson($this->url($inactive))->assertOk()->assertJsonPath('data.can_give', false);

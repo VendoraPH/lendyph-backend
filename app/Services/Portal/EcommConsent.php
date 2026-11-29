@@ -42,14 +42,9 @@ final class EcommConsent
     }
 
     /**
-     * Record the choice and return the one now recorded. `$staff` records it
-     * for the member (CHANNEL_BRANCH); without it the member does
-     * (CHANNEL_PORTAL). A change staff record also tells the member in the
-     * portal.
-     */
-    /**
      * Why staff can't record a consent for this account now, in words, or
-     * null when they can.
+     * null when they can: it needs a published text and an active member
+     * whose portal account is active and owes no new terms.
      */
     public function branchRefusal(PortalUser $portalUser): ?string
     {
@@ -58,6 +53,7 @@ final class EcommConsent
         return match (true) {
             ! $this->hasText() => 'There is no consent text to agree to yet. Publish one in Settings → Member Portal first.',
             $member === null || in_array($member->status, Borrower::FORMER_MEMBER_STATUSES, true) => 'A former member can\'t give consent.',
+            $member->status !== 'active' => 'The member isn\'t active, so they can\'t use the portal to see or change this consent.',
             $portalUser->status !== PortalUser::STATUS_ACTIVE => 'The member\'s portal account isn\'t active, so they couldn\'t see or change this consent. Record it once they use the portal.',
             $this->terms->requiredFor($portalUser) => 'The member owes the updated portal terms. Record the consent once they have accepted them.',
             default => null,
@@ -65,6 +61,11 @@ final class EcommConsent
     }
 
     /**
+     * Record the choice and return the one now recorded. `$staff` records it
+     * for the member (CHANNEL_BRANCH); without it the member does
+     * (CHANNEL_PORTAL). A change staff record also tells the member in the
+     * portal.
+     *
      * @param  array<string, mixed>  $extra  more audit values, such as the staff attestation
      *
      * @throws ValidationException 422 on `consent` when staff record a consent the account can no longer take
