@@ -8,9 +8,9 @@ name: Deploy tfs (backend)
 # health check, with tfs's directory and hostname. tfs has no staging box.
 #
 # Left out on purpose: binhs-coop's staging-only steps and secret deliveries
-# (the proxy secret, Linda's AI key, the Menu Visibility override hash) and
-# its staging feature switches. Their production values come with the
-# production promotion. main only moves at promotion, so this first runs
+# (the proxy secret, the Menu Visibility override hash: production keeps it in
+# the box's .env). Linda's production key and the production switches are
+# set below (2026-11-29). main only moves at promotion, so this first ran
 # then; its https check passes once tfs's DNS and TLS are in.
 on:
   push:
@@ -30,6 +30,67 @@ jobs:
     name: Deploy tfs API production
     runs-on: ubuntu-latest
     steps:
+      # Linda's AI key for production (Arvin, 2026-11-29): the repository secret
+      # LINDA_ANTHROPIC_API_KEY_PRODUCTION, delivered as staging's is: over this SSH session's
+      # STDIN into a 0600 file in the deploy user's home, never in a command line or a log. The
+      # deploy step exports it before deploy.sh, so config:cache bakes it in. No secret means
+      # off: the box's copy is removed and Linda answers with its matcher only. Never fatal.
+      - name: Deliver Linda's AI key (production)
+        id: linda_key
+        continue-on-error: true
+        env:
+          LINDA_KEY: ${{ secrets.LINDA_ANTHROPIC_API_KEY_PRODUCTION }}
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_USER: ${{ secrets.VPS_USER }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+        run: |
+          set -euo pipefail
+          umask 077
+          key="$RUNNER_TEMP/vps_key_linda"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$key"
+          # Pin the box's host key, as the staging delivery steps do. No key, no connection.
+          known="$RUNNER_TEMP/known_hosts_linda"
+          printf '%s\n' "${VPS_KNOWN_HOSTS:-}" | awk -v h="$VPS_HOST" 'NF >= 3 && $1 !~ /^#/ { print h, $2, $3 }' > "$known"
+          if [ ! -s "$known" ]; then
+            echo "::warning title=Host key missing::VPS_KNOWN_HOSTS holds no key; Linda's key was neither delivered nor removed."
+            exit 1
+          fi
+          box() {
+            ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
+              -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known" -o GlobalKnownHostsFile=/dev/null \
+              -o ConnectTimeout=60 "$VPS_USER@$VPS_HOST" "$1"
+          }
+          # No secret means off: remove the box's copy (paths only, nothing on stdin).
+          if [ -z "$LINDA_KEY" ]; then
+            for attempt in 1 2 3; do
+              if box "rm -f \"\$HOME/.lendyph-linda-key/tfs-backend-production\" \"\$HOME/.lendyph-linda-key/tfs-backend-production.tmp\"; echo 'linda key removed'" < /dev/null; then
+                echo "::warning title=Linda key removed::LINDA_ANTHROPIC_API_KEY_PRODUCTION is not set; the box's key was removed and Linda answers with its matcher only."
+                exit 0
+              fi
+              echo "attempt $attempt to remove Linda's key failed"
+              [ "$attempt" -lt 3 ] && sleep 60
+            done
+            exit 1
+          fi
+          # An API, personal or service account key on one line (sk-ant-api03-..., sk-ant-usr...,
+          # sk-ant-svc...). Admin keys, sign-in tokens and anything multi-line are refused.
+          key_format='^sk-ant-(api[0-9]{2}|usr[0-9]*|svc[0-9]*)-[A-Za-z0-9_-]{20,}$'
+          if ! [[ $LINDA_KEY =~ $key_format ]]; then
+            echo "::warning title=Linda key not delivered::LINDA_ANTHROPIC_API_KEY_PRODUCTION is not an API, personal or service account key on one line; the box keeps its last one, if any."
+            exit 1
+          fi
+          # Only paths in the remote command; the value is read from stdin by cat.
+          remote="set -eu; umask 077; d=\"\$HOME/.lendyph-linda-key\"; mkdir -p \"\$d\"; chmod 700 \"\$d\"; f=\"\$d/tfs-backend-production\"; cat > \"\$f.tmp\"; if [ ! -s \"\$f.tmp\" ]; then rm -f \"\$f.tmp\"; exit 1; fi; chmod 600 \"\$f.tmp\"; mv -f \"\$f.tmp\" \"\$f\"; echo 'linda key delivered'"
+          for attempt in 1 2 3; do
+            if printf '%s\n' "$LINDA_KEY" | box "$remote"; then
+              exit 0
+            fi
+            echo "attempt $attempt to deliver Linda's key failed"
+            [ "$attempt" -lt 3 ] && sleep 60
+          done
+          exit 1
       - name: Deploy to VPS via SSH
         id: deploy
         uses: appleboy/ssh-action@v1
@@ -52,8 +113,87 @@ jobs:
 
             DEPLOY_DIR=/var/www/tfs-backend
             DEPLOY_BRANCH=main
+            # Production (Arvin, 2026-11-29, "make all things that can be switched on in production,
+            # switch it on"): Linda, her open questions, AMLA monitoring and receipt share links are on.
+            # Exported so config:cache (inside deploy.sh) bakes them in. Left off on purpose: CIC (the
+            # lender's provider code and CIC's answers), the Member Portal (the owner's terms text) and
+            # loan origination (applicants' codes need real SMS); test codes and test captures never.
+            # Linda's monthly cap stays at its default (LINDA_MONTHLY_CAP, ₱1,000.00 per deployment).
+            export LINDA_ENABLED=true
+            export LINDA_OPEN_QUESTIONS=true
+            export AMLA_MONITORING_ENABLED=true
+            # Receipt share links also need the frontend proxy secret on this box
+            # (ReceiptShareLinks::enabled()); without it they stay off and log a warning once.
+            export RECEIPT_SHARE_LINKS_ENABLED=true
+            # Linda's AI key, delivered by the step above (production). Exported so config:cache bakes
+            # it in; never echoed, never on a command line. Without it Linda answers with its matcher
+            # only (LINDA_DRIVER stays none).
+            LINDA_KEY_FILE="$HOME/.lendyph-linda-key/tfs-backend-production"
+            if [ -s "$LINDA_KEY_FILE" ]; then
+              LINDA_ANTHROPIC_API_KEY="$(sed -n 1p "$LINDA_KEY_FILE")"
+              export LINDA_ANTHROPIC_API_KEY
+              export LINDA_DRIVER=anthropic
+              echo "linda key: loaded"
+            else
+              echo "NOTE: no Linda key on the box; Linda answers with its matcher only."
+            fi
+            # config:cache (inside deploy.sh) rewrites bootstrap/cache/config.php at 0644, and it now
+            # holds Linda's key. Put it back to 0640 (www-data owns it) when this script exits, also
+            # when deploy.sh fails. A user who can't chmod it gets a warning, never a failed deploy.
+            protect_config_cache() {
+              f="$DEPLOY_DIR/bootstrap/cache/config.php"
+              [ -f "$f" ] || return 0
+              if chmod 640 "$f" 2>/dev/null; then
+                echo "config cache: mode 640"
+              else
+                echo "::warning title=config.php left as is::could not chmod $f as $(id -un)"
+              fi
+            }
+            trap protect_config_cache EXIT
+            # While deploy.sh runs, the trap above only sets 0640 when this script exits. Close
+            # bootstrap/cache to other users first, so nobody else on the box can reach config.php in
+            # that window. Only when www-data keeps its access (it owns the folder or is its group) and
+            # this user keeps its own (root, the owner, or in the group); otherwise warn and leave it.
+            # Never fails the deploy.
+            seal_cache_dir() {
+              d="$DEPLOY_DIR/bootstrap/cache"
+              [ -d "$d" ] || return 0
+              owner="$(stat -c %U "$d" 2>/dev/null || true)"
+              group="$(stat -c %G "$d" 2>/dev/null || true)"
+              me="$(id -un 2>/dev/null || true)"
+              if [ -z "$owner" ] || [ -z "$group" ] || [ -z "$me" ]; then
+                echo "::warning title=Config cache folder left open::could not read its owner"
+                return 0
+              fi
+              if [ "$owner" != www-data ] && [ "$group" != www-data ]; then
+                echo "::warning title=Config cache folder left open::www-data reaches it only as other ($owner:$group)"
+                return 0
+              fi
+              if [ "$me" != root ] && [ "$me" != "$owner" ] && ! id -nG "$me" 2>/dev/null | tr ' ' '\n' | grep -qxF "$group"; then
+                echo "::warning title=Config cache folder left open::$me reaches it only as other ($owner:$group)"
+                return 0
+              fi
+              if chmod o-rwx "$d" 2>/dev/null; then
+                echo "config cache folder: closed to other users ($owner:$group)"
+                cache_sealed=1
+              else
+                echo "::warning title=Config cache folder left open::could not chmod it as $me"
+              fi
+            }
+            seal_cache_dir
 
             bash "$DEPLOY_DIR/deploy.sh"
+            # Put config.php back to 0640 at once, not only when this script exits.
+            protect_config_cache
+            # Did the folder stay closed while deploy.sh ran? Some deploy steps reset
+            # modes; say so instead of claiming the window was covered.
+            if [ "${cache_sealed:-}" = 1 ]; then
+              mode="$(stat -c %A "$DEPLOY_DIR/bootstrap/cache" 2>/dev/null || true)"
+              case "$mode" in
+                *---) echo "config cache folder: still closed to other users ($mode)" ;;
+                *) echo "::warning title=Config cache folder reopened::deploy.sh changed it to $mode; config.php was reachable until the reset" ;;
+              esac
+            fi
 
             # --- The scheduler: one schedule:run line for THIS folder ---------------------
             # binhs-coop's boxes ran the scheduler only from a crontab line added by hand,
@@ -203,8 +343,87 @@ jobs:
 
             DEPLOY_DIR=/var/www/tfs-backend
             DEPLOY_BRANCH=main
+            # Production (Arvin, 2026-11-29, "make all things that can be switched on in production,
+            # switch it on"): Linda, her open questions, AMLA monitoring and receipt share links are on.
+            # Exported so config:cache (inside deploy.sh) bakes them in. Left off on purpose: CIC (the
+            # lender's provider code and CIC's answers), the Member Portal (the owner's terms text) and
+            # loan origination (applicants' codes need real SMS); test codes and test captures never.
+            # Linda's monthly cap stays at its default (LINDA_MONTHLY_CAP, ₱1,000.00 per deployment).
+            export LINDA_ENABLED=true
+            export LINDA_OPEN_QUESTIONS=true
+            export AMLA_MONITORING_ENABLED=true
+            # Receipt share links also need the frontend proxy secret on this box
+            # (ReceiptShareLinks::enabled()); without it they stay off and log a warning once.
+            export RECEIPT_SHARE_LINKS_ENABLED=true
+            # Linda's AI key, delivered by the step above (production). Exported so config:cache bakes
+            # it in; never echoed, never on a command line. Without it Linda answers with its matcher
+            # only (LINDA_DRIVER stays none).
+            LINDA_KEY_FILE="$HOME/.lendyph-linda-key/tfs-backend-production"
+            if [ -s "$LINDA_KEY_FILE" ]; then
+              LINDA_ANTHROPIC_API_KEY="$(sed -n 1p "$LINDA_KEY_FILE")"
+              export LINDA_ANTHROPIC_API_KEY
+              export LINDA_DRIVER=anthropic
+              echo "linda key: loaded"
+            else
+              echo "NOTE: no Linda key on the box; Linda answers with its matcher only."
+            fi
+            # config:cache (inside deploy.sh) rewrites bootstrap/cache/config.php at 0644, and it now
+            # holds Linda's key. Put it back to 0640 (www-data owns it) when this script exits, also
+            # when deploy.sh fails. A user who can't chmod it gets a warning, never a failed deploy.
+            protect_config_cache() {
+              f="$DEPLOY_DIR/bootstrap/cache/config.php"
+              [ -f "$f" ] || return 0
+              if chmod 640 "$f" 2>/dev/null; then
+                echo "config cache: mode 640"
+              else
+                echo "::warning title=config.php left as is::could not chmod $f as $(id -un)"
+              fi
+            }
+            trap protect_config_cache EXIT
+            # While deploy.sh runs, the trap above only sets 0640 when this script exits. Close
+            # bootstrap/cache to other users first, so nobody else on the box can reach config.php in
+            # that window. Only when www-data keeps its access (it owns the folder or is its group) and
+            # this user keeps its own (root, the owner, or in the group); otherwise warn and leave it.
+            # Never fails the deploy.
+            seal_cache_dir() {
+              d="$DEPLOY_DIR/bootstrap/cache"
+              [ -d "$d" ] || return 0
+              owner="$(stat -c %U "$d" 2>/dev/null || true)"
+              group="$(stat -c %G "$d" 2>/dev/null || true)"
+              me="$(id -un 2>/dev/null || true)"
+              if [ -z "$owner" ] || [ -z "$group" ] || [ -z "$me" ]; then
+                echo "::warning title=Config cache folder left open::could not read its owner"
+                return 0
+              fi
+              if [ "$owner" != www-data ] && [ "$group" != www-data ]; then
+                echo "::warning title=Config cache folder left open::www-data reaches it only as other ($owner:$group)"
+                return 0
+              fi
+              if [ "$me" != root ] && [ "$me" != "$owner" ] && ! id -nG "$me" 2>/dev/null | tr ' ' '\n' | grep -qxF "$group"; then
+                echo "::warning title=Config cache folder left open::$me reaches it only as other ($owner:$group)"
+                return 0
+              fi
+              if chmod o-rwx "$d" 2>/dev/null; then
+                echo "config cache folder: closed to other users ($owner:$group)"
+                cache_sealed=1
+              else
+                echo "::warning title=Config cache folder left open::could not chmod it as $me"
+              fi
+            }
+            seal_cache_dir
 
             bash "$DEPLOY_DIR/deploy.sh"
+            # Put config.php back to 0640 at once, not only when this script exits.
+            protect_config_cache
+            # Did the folder stay closed while deploy.sh ran? Some deploy steps reset
+            # modes; say so instead of claiming the window was covered.
+            if [ "${cache_sealed:-}" = 1 ]; then
+              mode="$(stat -c %A "$DEPLOY_DIR/bootstrap/cache" 2>/dev/null || true)"
+              case "$mode" in
+                *---) echo "config cache folder: still closed to other users ($mode)" ;;
+                *) echo "::warning title=Config cache folder reopened::deploy.sh changed it to $mode; config.php was reachable until the reset" ;;
+              esac
+            fi
 
             # --- The scheduler: one schedule:run line for THIS folder ---------------------
             # binhs-coop's boxes ran the scheduler only from a crontab line added by hand,
@@ -436,3 +655,6 @@ jobs:
             echo "attempt ${attempt}/${ATTEMPTS}: ${problem} — retrying in 10s"
             sleep 10
           done
+      - name: Warn if Linda's key was not delivered
+        if: ${{ !cancelled() && steps.linda_key.outcome == 'failure' }}
+        run: echo "::warning title=Linda key not delivered::The box keeps its previous Linda key, if any, and Linda's AI stays on with it; with none, Linda answers with its matcher only."
