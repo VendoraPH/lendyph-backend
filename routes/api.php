@@ -18,6 +18,7 @@ use App\Http\Controllers\Api\AutoCreditController;
 use App\Http\Controllers\Api\AutoPayController;
 use App\Http\Controllers\Api\BinhsCalculatorController;
 use App\Http\Controllers\Api\BorrowerController;
+use App\Http\Controllers\Api\BorrowerEcommConsentController;
 use App\Http\Controllers\Api\BranchController;
 use App\Http\Controllers\Api\BrandingController;
 use App\Http\Controllers\Api\CollateralController;
@@ -247,6 +248,8 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     Route::delete('/borrowers/{borrower}/valid-ids/{validIdId}', [BorrowerController::class, 'deleteValidId']);
     Route::get('/borrowers/{borrower}/ledger', [BorrowerController::class, 'ledger']);
     Route::get('/borrowers/{borrower}/loan-summary', [BorrowerController::class, 'loanSummary']);
+    Route::get('/borrowers/{borrower}/ecomm-consent', [BorrowerEcommConsentController::class, 'show'])->whereNumber('borrower');
+    Route::put('/borrowers/{borrower}/ecomm-consent', [BorrowerEcommConsentController::class, 'update'])->whereNumber('borrower');
 
     // Co-makers
     Route::get('/borrowers/{borrower}/co-makers', [CoMakerController::class, 'index']);
