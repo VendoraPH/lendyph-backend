@@ -108,8 +108,9 @@ final class LindaAssistant
             'branch_scope' => $this->branchAccess->for($user),
         ]);
 
-        // "What can you do?": the help list, answered here.
-        if (LindaMatcher::asksWhatLindaCanDo($question)) {
+        // "What can you do?": the help list, answered here. Never in reply to
+        // "Which member?", where a word like "Tabang" is a surname.
+        if ($history->pendingLookup === null && LindaMatcher::asksWhatLindaCanDo($question)) {
             $log->source = LindaQuestion::SOURCE_MATCHER;
 
             return $this->finish($log, $started, new LindaReply(LindaIntent::HowTo->value, LindaWording::capabilities($this->visibility->hidden()), 'answered', answerFunction: 'LindaHelp'));
@@ -123,7 +124,7 @@ final class LindaAssistant
         if ($match !== null && $match->followUp && $match->intent === LindaIntent::OpenQuestion) {
             $log->fill(['source' => LindaQuestion::SOURCE_MATCHER, 'intent' => LindaIntent::OpenQuestion->value]);
 
-            return $this->finish($log, $started, new LindaReply(LindaIntent::OpenQuestion->value, LindaWording::askOpenQuestionAgain(), 'not_yet', answerFunction: 'LindaFollowUp'));
+            return $this->finish($log, $started, new LindaReply(LindaIntent::OpenQuestion->value, LindaWording::askOpenQuestionAgain($this->visibility->hidden()), 'not_yet', answerFunction: 'LindaFollowUp'));
         }
 
         if ($match !== null) {
@@ -522,7 +523,7 @@ final class LindaAssistant
         // question's text, so it can't answer it again for another period or
         // branch; it is asked again in full.
         if ($intent === LindaIntent::OpenQuestion && $understanding->followUp && $history->previousIntent === LindaIntent::OpenQuestion) {
-            return $this->finish($log, $started, new LindaReply(LindaIntent::OpenQuestion->value, LindaWording::askOpenQuestionAgain(), 'not_yet', answerFunction: 'LindaFollowUp'));
+            return $this->finish($log, $started, new LindaReply(LindaIntent::OpenQuestion->value, LindaWording::askOpenQuestionAgain($this->visibility->hidden()), 'not_yet', answerFunction: 'LindaFollowUp'));
         }
 
         if ($intent === LindaIntent::OpenQuestion) {

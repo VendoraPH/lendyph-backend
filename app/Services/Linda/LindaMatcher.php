@@ -340,8 +340,8 @@ final class LindaMatcher
         'unsa imong nahibaloan', 'unsay imong nahibaloan',
     ];
 
-    /** Greetings and politeness around a capability question ("Hi Linda, what can you do?"). */
-    private const CAPABILITY_FILLERS = ['linda', 'hi', 'hello', 'hey', 'please', 'pls', 'po', 'ba', 'man', 'diay', 'kaha', 'ok', 'okay', 'so', 'exactly', 'here'];
+    /** Greetings and politeness around a capability question ("Hi, what can you do?"). */
+    private const CAPABILITY_FILLERS = ['hi', 'hello', 'hey', 'please', 'pls', 'po', 'ba', 'man', 'diay', 'kaha', 'ok', 'okay', 'so', 'exactly', 'here'];
 
     public static function match(#[\SensitiveParameter] string $question, ?LindaIntent $previous = null): ?LindaMatch
     {
@@ -424,6 +424,13 @@ final class LindaMatcher
     public static function asksWhatLindaCanDo(#[\SensitiveParameter] string $question): bool
     {
         $words = array_values(array_diff(LindaText::words(LindaText::clean($question)), self::CAPABILITY_FILLERS));
+
+        // "Linda" is her name only beside a question of two words or more, so a
+        // member called "Linda Tabang" is never read as "help".
+        $unnamed = array_values(array_diff($words, ['linda']));
+        if (count($unnamed) >= 2) {
+            $words = $unnamed;
+        }
 
         return $words !== [] && in_array(implode(' ', $words), self::CAPABILITY_QUESTIONS, true);
     }

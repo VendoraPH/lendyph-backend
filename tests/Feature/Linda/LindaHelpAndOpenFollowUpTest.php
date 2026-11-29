@@ -77,9 +77,28 @@ class LindaHelpAndOpenFollowUpTest extends LindaAnswersTestCase
 
     public function test_only_a_whole_capability_question_is_one(): void
     {
-        foreach (['Help me find Ana Reyes', 'What can you do about overdue loans?', 'help with collections this month', 'What can you do for BRW-0001?'] as $question) {
+        foreach (['Help me find Ana Reyes', 'What can you do about overdue loans?', 'help with collections this month', 'What can you do for BRW-0001?', 'Linda Tabang', 'Tabang Linda'] as $question) {
             $this->assertFalse(LindaMatcher::asksWhatLindaCanDo($question), $question);
         }
+
+        $this->assertTrue(LindaMatcher::asksWhatLindaCanDo('Linda, what can you do?'));
+    }
+
+    public function test_a_reply_to_which_member_is_never_read_as_help(): void
+    {
+        $tabang = $this->member($this->branch, 'Rosa', 'Tabang');
+
+        $response = $this->actingAs($this->asker)->postJson(self::URL, [
+            'message' => 'Tabang',
+            'history' => [
+                ['role' => 'user', 'content' => 'How much does the member owe?'],
+                ['role' => 'assistant', 'content' => 'Which member? Type their name or member code (BRW-…).', 'intent' => 'borrower_lookup'],
+            ],
+        ])->assertOk();
+
+        $this->assertSame('borrower_lookup', $response->json('data.intent'));
+        $this->assertStringContainsString((string) $tabang->borrower_code, (string) $response->json('data.answer'));
+        $this->assertSame([], $this->fake->requests);
     }
 
     public function test_the_help_list_leaves_out_hidden_modules(): void
@@ -149,6 +168,17 @@ class LindaHelpAndOpenFollowUpTest extends LindaAnswersTestCase
         $this->assertSame('open_question', $log->intent);
         $this->assertSame('not_yet', $log->outcome);
         $this->assertSame('LindaFollowUp', $log->answer_function);
+    }
+
+    public function test_the_ask_again_example_leaves_out_hidden_modules(): void
+    {
+        $this->assertStringContainsString('collections', LindaWording::askOpenQuestionAgain());
+        foreach ([['payments'], ['loans']] as $hidden) {
+            $text = LindaWording::askOpenQuestionAgain($hidden);
+            $this->assertStringNotContainsString('collections', $text);
+            $this->assertStringNotContainsString('releases', $text);
+            $this->assertStringEndsWith('with the new period or branch.', $text);
+        }
     }
 
     public function test_a_follow_up_naming_a_topic_after_an_open_question_is_answered(): void

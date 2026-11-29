@@ -279,12 +279,19 @@ final class LindaWording
     /**
      * A follow-up that changes only the period or the branch of an open
      * question: Linda keeps no earlier question's text and never sends it to
-     * the model, so she asks for the whole question again.
+     * the model, so she asks for the whole question again. Its example names
+     * collections and releases, so it is left out while either is hidden.
+     *
+     * @param  list<string>  $hidden
      */
-    public static function askOpenQuestionAgain(): string
+    public static function askOpenQuestionAgain(array $hidden = []): string
     {
+        $example = in_array('payments', $hidden, true) || in_array('loans', $hidden, true)
+            ? '.'
+            : ', like "Why are our collections lower than our releases last month?"';
+
         return 'I don\'t keep the words of your earlier question, so I can\'t change its period or branch. '
-            .'Please ask the whole question again with the new period or branch, like "Why are our collections lower than our releases last month?"';
+            .'Please ask the whole question again with the new period or branch'.$example;
     }
 
     /**
