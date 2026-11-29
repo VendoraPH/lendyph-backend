@@ -167,7 +167,7 @@ class CdaPeriodRestrictedReportsTest extends TestCase
             $this->assertCount(11 - self::restrictedRowCount($view), $response->json('data.reports'));
             $this->assertSame(11, CdaReport::query()->where('period_id', $response->json('data.id'))->count(), 'Every report is still created.');
             if ($view === CdaAccess::VIEW_MEDIATION) {
-                $this->assertStringNotContainsString('-07-30', json_encode($response->json()), 'The H1 mediation deadline is hidden too.');
+                $this->assertStringNotContainsString('-07-15', json_encode($response->json()), 'The H1 mediation deadline is hidden too.');
             }
             $year++;
 

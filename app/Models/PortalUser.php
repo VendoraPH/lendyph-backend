@@ -93,6 +93,19 @@ class PortalUser extends Authenticatable
         ];
     }
 
+    /**
+     * Whether the member agreed, and hasn't withdrawn, to receive notices,
+     * statements and announcements from the cooperative electronically outside
+     * the portal (the published consent text, Part C). Opted out until they
+     * tick it. Any SMS or email of that kind to a member must read this first;
+     * notices about their own accounts in the portal, security codes and
+     * payment reminders under the loan agreement don't depend on it.
+     */
+    public function acceptsElectronicNotices(): bool
+    {
+        return $this->ecomm_consent_at !== null;
+    }
+
     public function borrower(): BelongsTo
     {
         return $this->belongsTo(Borrower::class);

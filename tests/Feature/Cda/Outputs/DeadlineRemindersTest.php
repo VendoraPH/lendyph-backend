@@ -147,7 +147,7 @@ class DeadlineRemindersTest extends TestCase
         $inactive = $this->userWith(['cda:prepare', 'branches:view_all', 'cda:view_mediation']);
         $inactive->update(['status' => 'inactive']);
 
-        $this->runOn('2027-01-27');
+        $this->runOn('2027-01-12');
 
         $mediation = fn (User $user) => collect($this->reminders($user))->where('data.report_type', 'mediation')->values();
         $this->assertSame(['h1' => 'overdue', 'h2' => 'days_3'], $mediation($mediator)->pluck('data.milestone', 'data.part')->sortKeys()->all());

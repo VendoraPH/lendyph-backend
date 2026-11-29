@@ -172,7 +172,7 @@ class PortalAuthController extends Controller
     #[OA\Get(
         path: '/api/portal/auth/me',
         summary: 'The signed-in member (no money)',
-        description: 'Signed-in portal token. Open while new terms are owed. {member{first_name, last_name, full_name, member_number, branch_name}, account{status, last_login_at, password_changed_at, terms_version, ecomm_consent}, terms_required, terms{version}, session{expires_at, idle_minutes}, features}.',
+        description: 'Signed-in portal token. Open while new terms are owed. {member{first_name, last_name, full_name, member_number, branch_name}, account{status, last_login_at, password_changed_at, terms_version, ecomm_consent}, terms_required, terms{version, has_consent (a consent text is published)}, session{expires_at, idle_minutes}, features}.',
         tags: ['Member Portal'],
         security: [['sanctum' => []]],
         responses: [new OA\Response(response: 200, description: 'The member'), new OA\Response(response: 401, description: 'Not signed in to the portal')],
@@ -196,10 +196,10 @@ class PortalAuthController extends Controller
                 'last_login_at' => $portalUser->last_login_at,
                 'password_changed_at' => $portalUser->password_changed_at,
                 'terms_version' => $portalUser->terms_version,
-                'ecomm_consent' => $portalUser->ecomm_consent_at !== null,
+                'ecomm_consent' => $portalUser->acceptsElectronicNotices(),
             ],
             'terms_required' => $this->terms->requiredFor($portalUser),
-            'terms' => ['version' => $this->terms->current()?->version],
+            'terms' => ['version' => $this->terms->current()?->version, 'has_consent' => $this->hasConsentText()],
             'session' => [
                 'expires_at' => $token instanceof PersonalAccessToken ? $token->expires_at : null,
                 'idle_minutes' => $this->settings->current()->idle_minutes,
@@ -211,7 +211,7 @@ class PortalAuthController extends Controller
     #[OA\Post(
         path: '/api/portal/auth/terms/accept',
         summary: 'Accept the current terms',
-        description: 'Signed-in portal token. `version` must be the current version (422 otherwise). Audited.',
+        description: 'Signed-in portal token. `version` must be the current version (422 otherwise). `ecomm_consent` true gives the optional consent; false withdraws one already given (audited, as POST /auth/ecomm-consent does). Audited.',
         tags: ['Member Portal'],
         security: [['sanctum' => []]],
         requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(required: ['version'], properties: [
@@ -241,6 +241,10 @@ class PortalAuthController extends Controller
         // Accepting the version already accepted (and owed nothing newer)
         // changes nothing and writes nothing (review L3).
         if ($before === $current->version && ! $this->terms->requiredFor($portalUser) && ! isset($changes['ecomm_consent_at'])) {
+            if ($request->has('ecomm_consent') && ! $request->boolean('ecomm_consent')) {
+                $this->changeConsent(false, null);
+            }
+
             return response()->json(['success' => true, 'data' => ['terms_version' => $current->version, 'terms_required' => false]]);
         }
 
@@ -254,7 +258,85 @@ class PortalAuthController extends Controller
             "Member accepted the portal terms, version {$current->version}",
         );
 
+        // Unticking the consent on the updated terms withdraws it, as the
+        // profile does.
+        if ($request->has('ecomm_consent') && ! $request->boolean('ecomm_consent')) {
+            $this->changeConsent(false, null);
+        }
+
         return response()->json(['success' => true, 'data' => ['terms_version' => $current->version, 'terms_required' => false]]);
+    }
+
+    #[OA\Post(
+        path: '/api/portal/auth/ecomm-consent',
+        summary: 'Give or withdraw the consent to electronic notices',
+        description: 'Signed-in portal token, open while new terms are owed. `consent` true gives the optional consent to receive notices electronically, naming the terms `version` whose consent text the member read: 422 on `consent` while no consent text is published or new terms are owed, and on `version` unless it is the current one. `consent` false withdraws it, always. A change writes one audit row; sending the current choice changes nothing and writes nothing. Its own limit (10 a minute, no daily cap).',
+        tags: ['Member Portal'],
+        security: [['sanctum' => []]],
+        requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(required: ['consent'], properties: [
+            new OA\Property(property: 'consent', type: 'boolean'),
+            new OA\Property(property: 'version', type: 'string', description: 'Required with consent true'),
+        ])),
+        responses: [new OA\Response(response: 200, description: '{ecomm_consent}'), new OA\Response(response: 422, description: 'In words, on `consent` or `version`')],
+    )]
+    public function ecommConsent(Request $request): JsonResponse
+    {
+        $request->validate(['consent' => ['required', 'boolean']]);
+        $give = $request->boolean('consent');
+        $current = $this->terms->current();
+
+        if ($give) {
+            if (! $this->hasConsentText()) {
+                throw ValidationException::withMessages(['consent' => ['There is no consent text to agree to yet. Please ask your branch.']]);
+            }
+
+            if ($this->terms->requiredFor($this->scope->portalUser())) {
+                throw ValidationException::withMessages(['consent' => ['Please read and accept the updated terms first.']]);
+            }
+
+            $request->validate(
+                ['version' => ['required', 'string', Rule::in([$current->version])]],
+                ['version.required' => 'Please read the current consent text first.', 'version.in' => "Please read the current consent text (version {$current->version})."],
+            );
+        }
+
+        return response()->json(['success' => true, 'data' => ['ecomm_consent' => $this->changeConsent($give, $give ? $current->version : null)]]);
+    }
+
+    /**
+     * Give or withdraw the signed-in member's consent, under their row's lock:
+     * one audit row for a change, nothing for the choice already recorded.
+     * Returns the choice now recorded.
+     */
+    private function changeConsent(bool $give, ?string $version): bool
+    {
+        return DB::transaction(function () use ($give, $version): bool {
+            $portalUser = PortalUser::query()->lockForUpdate()->findOrFail($this->scope->portalUser()->getKey());
+            $had = $portalUser->acceptsElectronicNotices();
+
+            if ($had === $give) {
+                return $had;
+            }
+
+            $portalUser->forceFill(['ecomm_consent_at' => $give ? now() : null])->save();
+
+            AuditLogService::log(
+                $give ? 'portal_ecomm_consent_given' : 'portal_ecomm_consent_withdrawn',
+                $portalUser,
+                ['ecomm_consent' => $had],
+                array_filter(['ecomm_consent' => $give, 'terms_version' => $version], fn ($value) => $value !== null),
+                $give ? 'Member agreed to receive notices electronically' : 'Member withdrew their consent to receive notices electronically',
+                member: $portalUser,
+            );
+
+            return $give;
+        });
+    }
+
+    /** Whether the current terms carry a consent text a member can agree to. */
+    private function hasConsentText(): bool
+    {
+        return trim((string) $this->terms->current()?->consent_body) !== '';
     }
 
     #[OA\Post(
