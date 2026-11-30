@@ -170,8 +170,9 @@ jobs:
         id: deploy
         # The box runs deploy/vps/mcc.sh from the tip of the branch the site tracks,
         # through the deploy user's gate (its key's forced command): no shell, and no
-        # command but deploy, check and the secret deliveries. Deploy users and the gate:
-        # notes/promotion/scripts/d1-deploy-identities.sh (2026-11-30).
+        # command but deploy, check and the secret deliveries. The key is this repo's
+        # own, so it reaches this repo's sites and secrets only. Deploy users and the
+        # gate: notes/promotion/scripts/d1-deploy-identities.sh (2026-11-30).
         timeout-minutes: 25
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
@@ -225,8 +226,9 @@ jobs:
         id: deploy_retry
         # The box runs deploy/vps/mcc.sh from the tip of the branch the site tracks,
         # through the deploy user's gate (its key's forced command): no shell, and no
-        # command but deploy, check and the secret deliveries. Deploy users and the gate:
-        # notes/promotion/scripts/d1-deploy-identities.sh (2026-11-30).
+        # command but deploy, check and the secret deliveries. The key is this repo's
+        # own, so it reaches this repo's sites and secrets only. Deploy users and the
+        # gate: notes/promotion/scripts/d1-deploy-identities.sh (2026-11-30).
         timeout-minutes: 25
         env:
           VPS_HOST: ${{ secrets.VPS_HOST }}
