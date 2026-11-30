@@ -1,0 +1,58 @@
+name: Retire the legacy deploy key
+
+# One-off (2026-11-30, separate deploy identities). Before the gate, every deploy
+# workflow logged in to the shared VPS as root with one repository-wide key. Once all
+# five production sites and both staging sites have deployed through the deploy gate,
+# this removes that old key from root's authorized_keys, through the production gate's
+# retire-legacy-key. It removes only the one key the D1 run recorded
+# (/etc/lendyph-deploy/legacy-ci-key.fpr), keeps a backup, and refuses if root would
+# be left with no key. Afterwards delete the VPS_SSH_KEY and VPS_USER repository
+# secrets in both repos. Undo: notes/promotion/scripts/d1-rollback.sh.
+on:
+  workflow_dispatch:
+    inputs:
+      confirm:
+        description: Type RETIRE to remove the legacy CI key from root's keys on the VPS
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: retire-legacy-deploy-key
+  cancel-in-progress: false
+
+jobs:
+  retire:
+    name: Retire the legacy deploy key
+    if: github.ref == 'refs/heads/main' && inputs.confirm == 'RETIRE'
+    # The production deploy identity lives in the `production` environment (main only).
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Retire the legacy CI key through the production gate
+        env:
+          VPS_HOST: ${{ secrets.VPS_HOST }}
+          VPS_KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          VPS_USER: ${{ secrets.VPS_USER_PRODUCTION }}
+          VPS_SSH_KEY: ${{ secrets.VPS_SSH_KEY_PRODUCTION }}
+        run: |
+          set -euo pipefail
+          if [ -z "${VPS_USER:-}" ] || [ -z "${VPS_SSH_KEY:-}" ]; then
+            echo "::error title=Deploy key missing::VPS_USER_PRODUCTION or VPS_SSH_KEY_PRODUCTION is not set; nothing changed."
+            exit 1
+          fi
+          umask 077
+          key="$RUNNER_TEMP/vps_key_retire"
+          trap 'rm -f "$key"' EXIT
+          printf '%s\n' "$VPS_SSH_KEY" > "$key"
+          known="$RUNNER_TEMP/known_hosts_retire"
+          printf '%s\n' "${VPS_KNOWN_HOSTS:-}" | awk -v h="$VPS_HOST" 'NF >= 3 && $1 !~ /^#/ { print h, $2, $3 }' > "$known"
+          if [ ! -s "$known" ]; then
+            echo "::error title=Host key missing::VPS_KNOWN_HOSTS holds no key; nothing changed."
+            exit 1
+          fi
+          ssh -i "$key" -o BatchMode=yes -o IdentitiesOnly=yes \
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$known" -o GlobalKnownHostsFile=/dev/null \
+            -o ConnectTimeout=120 "$VPS_USER@$VPS_HOST" "retire-legacy-key" < /dev/null
