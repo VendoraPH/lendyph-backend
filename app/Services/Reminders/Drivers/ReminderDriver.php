@@ -4,9 +4,9 @@ namespace App\Services\Reminders\Drivers;
 
 /**
  * Hands one reminder to whatever delivers its channel. The reminders engine
- * talks only to this interface, so a provider added later (after the owner
- * signs) changes nothing else. None exists today: the drivers are LogDriver,
- * FakeDriver (tests) and UnavailableDriver.
+ * talks only to this interface. The drivers are LogDriver, FakeDriver (tests),
+ * UnavailableDriver and, for SMS, App\Services\Sms\SemaphoreDriver, which
+ * DriverResolver hands out only while every SMS gate is open (SmsGate).
  */
 interface ReminderDriver
 {
