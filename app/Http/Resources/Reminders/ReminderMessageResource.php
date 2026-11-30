@@ -48,6 +48,7 @@ class ReminderMessageResource extends JsonResource
             'delivered_at' => ReminderFormat::time($this->delivered_at),
             'provider' => $this->provider,
             'provider_reference' => $this->provider_reference,
+            'provider_status' => $this->provider_status,
             'attempts' => (int) $this->attempts,
             'failure_reason' => $contact ? $this->failure_reason : null,
             'source' => $this->source,

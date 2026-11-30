@@ -155,12 +155,12 @@ class ReminderSafetyTest extends TestCase
 
     public function test_an_unknown_driver_name_marks_the_row_not_set_up_and_logs_a_critical_error(): void
     {
-        config(['reminders.drivers.sms' => 'semaphore']);
+        config(['reminders.drivers.sms' => 'twilio']);
         $this->assertInstanceOf(UnavailableDriver::class, app(DriverResolver::class)->for('sms'));
         config(['reminders.drivers.sms' => 'log']);
         $this->assertInstanceOf(LogDriver::class, app(DriverResolver::class)->for('sms'));
 
-        config(['reminders.drivers.sms' => 'semaphore', 'reminders.drivers.email' => 'semaphore']);
+        config(['reminders.drivers.sms' => 'twilio', 'reminders.drivers.email' => 'semaphore']);
         Log::spy();
         $this->at('2026-09-15 07:00');
         $loan = $this->loanDue('2026-09-15');

@@ -116,7 +116,7 @@ class ReminderSettingsApiTest extends TestCase
     {
         $settings = $this->getJson('/api/reminders/settings')->assertOk()->json('data');
 
-        $this->assertSame(['enabled', 'test_mode', 'timezone', 'default_send_time', 'channels', 'contact_hours', 'retry', 'sms_provider', 'email_provider', 'payment_instructions', 'branches'], array_keys($settings));
+        $this->assertSame(['enabled', 'test_mode', 'live_sending', 'timezone', 'default_send_time', 'channels', 'contact_hours', 'retry', 'sms_provider', 'email_provider', 'payment_instructions', 'branches'], array_keys($settings));
         $this->assertSame(['provider', 'sender_id', 'has_credentials', 'cost_per_segment'], array_keys($settings['sms_provider']));
         $this->assertSame(['provider', 'sender_name', 'sender_email', 'reply_to', 'has_credentials'], array_keys($settings['email_provider']));
         $this->assertSame(['branch_id', 'branch_name', 'use_company_default', 'sender_name', 'contact_phone', 'contact_email'], array_keys($settings['branches'][0]));

@@ -313,7 +313,7 @@ class TimezoneShift
         'portal_settings' => ['created_at', 'updated_at'],
         'portal_terms_versions' => ['created_at', 'published_at', 'updated_at'],
         'portal_users' => [
-            'activated_at', 'created_at', 'disabled_at', 'ecomm_consent_at', 'hard_locked_at', 'invited_at', 'last_login_at',
+            'activated_at', 'created_at', 'disabled_at', 'hard_locked_at', 'invited_at', 'last_login_at',
             'locked_until', 'lockouts_cleared_at', 'password_changed_at', 'terms_accepted_at', 'updated_at',
         ],
         // Added 2026-11-16 with Linda, well after the cutover, for the same
@@ -409,6 +409,9 @@ class TimezoneShift
         // because the shift reads COLUMNS on a fresh database before this
         // column exists. The rest of `documents` stays in COLUMNS.
         'documents' => ['portal_shared_at'],
+        // The member's consent to electronic notices (2026-11-30), moved from
+        // the portal account, well after the cutover; same reason.
+        'borrowers' => ['ecomm_consent_at'],
         // Phase 6 MB-BE1 (2026-11-19): closure requests, well after the
         // cutover. `effective_on` is a DATE.
         'branch_closures' => ['created_at', 'decided_at', 'updated_at'],

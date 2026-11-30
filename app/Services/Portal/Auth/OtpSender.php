@@ -62,6 +62,7 @@ final class OtpSender
                 subject: null,
                 body: "Your member portal one-time password is {$otp}. It expires in 5 minutes. Never share it with anyone, including staff.",
                 smsParts: 1,
+                kind: OutgoingReminder::KIND_SECURITY_CODE,
             ));
         }
 

@@ -9,6 +9,9 @@ use App\Support\PhilippineMobile;
  * Who a driver may be handed a reminder for. Unless
  * `reminders.allow_all_recipients` is on, only the staff numbers and
  * addresses in `reminders.allow_list`; with the default empty list, nobody.
+ * `listed()` ignores that switch: a real SMS driver reaches only a listed
+ * number unless the site is production with SMS_ALLOW_ANY_RECIPIENT on
+ * (SmsGate).
  */
 final class AllowList
 {
@@ -18,6 +21,12 @@ final class AllowList
             return true;
         }
 
+        return $this->listed($channel, $recipient);
+    }
+
+    /** Whether $recipient is on the allow-list itself, whatever `allow_all_recipients` says. */
+    public function listed(string $channel, string $recipient): bool
+    {
         $wanted = $channel === 'email'
             ? BorrowerNotificationPreference::normaliseEmail($recipient)
             : PhilippineMobile::normalise($recipient);

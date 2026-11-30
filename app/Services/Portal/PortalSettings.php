@@ -6,6 +6,7 @@ use App\Models\PortalSetting;
 use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Reminders\Api\DeploymentMode;
 use App\Services\Reminders\Drivers\DriverResolver;
+use App\Services\Sms\SmsGate;
 
 /**
  * The portal's company-wide settings (portal design §1, §2), read through one
@@ -16,7 +17,7 @@ final class PortalSettings
     /** The longest a password may be; the shortest is `password_min_length`. */
     public const PASSWORD_MAX_LENGTH = 128;
 
-    public const OTP_BLOCKED = 'One-time passwords can\'t be turned on while text messages are only logged or reach nobody. Members would be unable to finish signing in.';
+    public const OTP_BLOCKED = 'One-time passwords can\'t be turned on while text messages are only logged, reach nobody, or reach only staff numbers. Members would be unable to finish signing in.';
 
     /**
      * The portal's parts that belong to a side-menu module (finish run round
@@ -105,13 +106,18 @@ final class PortalSettings
     }
 
     /**
-     * Why OTP can't be switched on now, or null when it can: never while the
-     * reminder drivers are in test mode or the SMS driver reaches nobody, so a
-     * log-only driver never locks members out (portal design §1).
+     * Why OTP can't be switched on now, or null when it can: never while SMS
+     * is in test mode or reaches nobody, nor on a production site whose texts
+     * reach only the staff allow-list (SmsGate, and the reminders allow-list
+     * the OTP sender reads), so members are never locked
+     * out (portal design §1).
      */
     public function otpBlockedReason(): ?string
     {
-        if ($this->deployment->testMode() || $this->drivers->for('sms')->reachesNobody()) {
+        $staffOnly = app()->environment('production')
+            && (! app(SmsGate::class)->reachesAnyNumber() || config('reminders.allow_all_recipients') !== true);
+
+        if ($this->deployment->testMode('sms') || $this->drivers->for('sms')->reachesNobody() || $staffOnly) {
             return self::OTP_BLOCKED;
         }
 
