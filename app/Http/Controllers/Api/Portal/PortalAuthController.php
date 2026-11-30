@@ -197,7 +197,7 @@ class PortalAuthController extends Controller
                 'last_login_at' => $portalUser->last_login_at,
                 'password_changed_at' => $portalUser->password_changed_at,
                 'terms_version' => $portalUser->terms_version,
-                'ecomm_consent' => $portalUser->acceptsElectronicNotices(),
+                'ecomm_consent' => $member->acceptsElectronicNotices(),
             ],
             'terms_required' => $this->terms->requiredFor($portalUser),
             'terms' => ['version' => $this->terms->current()?->version, 'has_consent' => $this->hasConsentText()],
@@ -233,36 +233,31 @@ class PortalAuthController extends Controller
         $portalUser = $this->scope->portalUser();
         $changes = ['terms_version' => $current->version, 'terms_accepted_at' => now()];
 
-        if ($request->boolean('ecomm_consent') && $portalUser->ecomm_consent_at === null) {
-            $changes['ecomm_consent_at'] = now();
-        }
-
         $before = $portalUser->terms_version;
 
         // Accepting the version already accepted (and owed nothing newer)
-        // changes nothing and writes nothing (review L3).
-        if ($before === $current->version && ! $this->terms->requiredFor($portalUser) && ! isset($changes['ecomm_consent_at'])) {
-            if ($request->has('ecomm_consent') && ! $request->boolean('ecomm_consent')) {
-                $this->changeConsent(false, null);
-            }
+        // writes no terms row (review L3).
+        if ($before !== $current->version || $this->terms->requiredFor($portalUser)) {
+            $portalUser->forceFill($changes)->save();
 
-            return response()->json(['success' => true, 'data' => ['terms_version' => $current->version, 'terms_required' => false]]);
+            AuditLogService::log(
+                'portal_terms_accepted',
+                $portalUser,
+                ['terms_version' => $before],
+                ['terms_version' => $current->version],
+                "Member accepted the portal terms, version {$current->version}",
+            );
         }
 
-        $portalUser->forceFill($changes)->save();
+        // The consent tick on the updated terms, through the one writer:
+        // ticked gives it (when a text is published), unticked withdraws it,
+        // left out changes nothing.
+        if ($request->has('ecomm_consent')) {
+            $give = $request->boolean('ecomm_consent');
 
-        AuditLogService::log(
-            'portal_terms_accepted',
-            $portalUser,
-            ['terms_version' => $before],
-            ['terms_version' => $current->version],
-            "Member accepted the portal terms, version {$current->version}",
-        );
-
-        // Unticking the consent on the updated terms withdraws it, as the
-        // profile does.
-        if ($request->has('ecomm_consent') && ! $request->boolean('ecomm_consent')) {
-            $this->changeConsent(false, null);
+            if (! $give || app(EcommConsent::class)->hasText()) {
+                $this->changeConsent($give, $give ? $current->version : null);
+            }
         }
 
         return response()->json(['success' => true, 'data' => ['terms_version' => $current->version, 'terms_required' => false]]);
@@ -304,10 +299,12 @@ class PortalAuthController extends Controller
         return response()->json(['success' => true, 'data' => ['ecomm_consent' => $this->changeConsent($give, $give ? $current->version : null)]]);
     }
 
-    /** Give or withdraw the signed-in member's own consent (EcommConsent). */
+    /** Give or withdraw the signed-in member's own consent (EcommConsent, on the member). */
     private function changeConsent(bool $give, ?string $version): bool
     {
-        return app(EcommConsent::class)->change($this->scope->portalUser(), $give, $version, EcommConsent::CHANNEL_PORTAL);
+        $portalUser = $this->scope->portalUser();
+
+        return app(EcommConsent::class)->change($portalUser->borrower()->firstOrFail(), $give, $version, EcommConsent::CHANNEL_PORTAL, byMember: $portalUser);
     }
 
     /** Whether the current terms carry a consent text a member can agree to. */
