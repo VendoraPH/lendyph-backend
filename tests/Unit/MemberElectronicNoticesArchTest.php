@@ -27,7 +27,7 @@ $root = dirname(__DIR__, 2);
  * @var array<string, string>
  */
 $outsideTheConsent = [
-    'app/Services/Reminders/ReminderDispatcher.php' => 'payment reminders: part of the loan agreement; each member has their own SMS and email switches',
+    'app/Services/Reminders/ReminderDispatcher.php' => 'payment reminders and payment confirmations: transactional, part of the loan agreement; each member has their own SMS and email switches, and any other type is an optional notice that needs the consent (ReminderDispatcher::kindFor())',
     'app/Services/Reminders/Api/DeploymentMode.php' => 'reads which reminder driver is set',
     'app/Services/Portal/Auth/OtpSender.php' => 'a sign-in security code the member asked for',
     'app/Services/Portal/PortalSettings.php' => 'checks a driver can send sign-in codes before OTP is turned on',

@@ -2,27 +2,42 @@
 
 namespace App\Services\Sms;
 
+use App\Models\OriginationSetting;
 use App\Models\ReminderSetting;
+use App\Services\LoanOrigination\OriginationSwitch;
 use App\Services\Reminders\AllowList;
 use Illuminate\Contracts\Foundation\Application;
 
 /**
- * Whether a real text may leave the server (config/sms.php). Every gate must
- * be open:
+ * Whether a real text may leave the server (config/sms.php). The SMS gates
+ * must all be open:
  *
  * - `driver`: SMS_DRIVER is `semaphore`;
  * - `api_key`: SEMAPHORE_API_KEY is set (only ever read as set or not here);
  * - `approved`: SMS_LIVE_SENDING_APPROVED, the owner's sign-off;
- * - `cooperative_switch`: the cooperative's own reminders switch.
+ *
+ * and then the switch of what the text is for:
+ *
+ * - members' texts (USE_MEMBER_MESSAGES: reminders, payment confirmations,
+ *   portal codes, notices): the cooperative's own reminders switch;
+ * - loan applicants' codes (USE_APPLICANT_CODES): loan origination switched
+ *   on (LOAN_ORIGINATION_ENABLED and the cooperative's Online applications
+ *   setting), never the reminders switch.
  *
  * With any closed, DriverResolver hands out the log driver, so texts are
- * logged and nothing is sent. A text also reaches only a number on the staff
- * allow-list, whatever REMINDERS_ALLOW_ALL_RECIPIENTS says, unless the
- * deployment is production and SMS_ALLOW_ANY_RECIPIENT is on (the portfolio
- * demo runs as production, so APP_ENV alone isn't enough).
+ * logged and nothing is sent. A text, an applicant's code included, also
+ * reaches only a number on the staff allow-list (REMINDERS_ALLOW_LIST),
+ * whatever REMINDERS_ALLOW_ALL_RECIPIENTS says, unless the deployment is
+ * production and SMS_ALLOW_ANY_RECIPIENT is on (the portfolio demo runs as
+ * production, so APP_ENV alone isn't enough). A staff account's own number
+ * counts only for the test-code mode, whose codes are shown, never sent.
  */
 class SmsGate
 {
+    public const USE_MEMBER_MESSAGES = 'member_messages';
+
+    public const USE_APPLICANT_CODES = 'applicant_codes';
+
     public const STATE_ON = 'on';
 
     public const STATE_OFF = 'off';
@@ -43,23 +58,33 @@ class SmsGate
     ) {}
 
     /**
-     * Each gate, open (true) or closed.
+     * Each gate, open (true) or closed: the SMS gates, then each use's switch.
      *
-     * @return array{driver: bool, api_key: bool, approved: bool, cooperative_switch: bool}
+     * @return array{driver: bool, api_key: bool, approved: bool, cooperative_switch: bool, origination_switch: bool}
      */
     public function states(): array
     {
         return [
-            'driver' => $this->driverIsSemaphore(),
-            'api_key' => $this->hasKey(),
-            'approved' => $this->approved(),
+            ...$this->smsGates(),
             'cooperative_switch' => $this->cooperativeSwitchOn(),
+            'origination_switch' => $this->originationSwitchOn(),
         ];
     }
 
-    public function open(): bool
+    /** Whether a text for $use may leave the server: every SMS gate and that use's switch. */
+    public function open(string $use = self::USE_MEMBER_MESSAGES): bool
     {
-        return ! in_array(false, $this->states(), true);
+        if (in_array(false, $this->smsGates(), true)) {
+            return false;
+        }
+
+        return $use === self::USE_APPLICANT_CODES ? $this->originationSwitchOn() : $this->cooperativeSwitchOn();
+    }
+
+    /** @return array{driver: bool, api_key: bool, approved: bool} */
+    private function smsGates(): array
+    {
+        return ['driver' => $this->driverIsSemaphore(), 'api_key' => $this->hasKey(), 'approved' => $this->approved()];
     }
 
     /**
@@ -79,7 +104,7 @@ class SmsGate
         return ['state' => $state, 'label' => self::LABELS[$state]];
     }
 
-    /** Whether a real text may go to $number (639XXXXXXXXX): a listed staff number, or any number on a production site that allows it. */
+    /** Whether a real text may go to $number (639XXXXXXXXX): a number on the staff allow-list, or any number on a production site that allows it. */
     public function mayReach(string $number): bool
     {
         return $this->reachesAnyNumber() || $this->allowList->listed('sms', $number);
@@ -114,5 +139,10 @@ class SmsGate
     public function cooperativeSwitchOn(): bool
     {
         return (bool) ReminderSetting::current()->enabled;
+    }
+
+    public function originationSwitchOn(): bool
+    {
+        return $this->app->make(OriginationSwitch::class)->enabled() && (bool) OriginationSetting::current()->online_applications_enabled;
     }
 }

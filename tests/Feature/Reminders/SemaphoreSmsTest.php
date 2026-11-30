@@ -374,11 +374,16 @@ class SemaphoreSmsTest extends TestCase
         Http::assertNothingSent();
 
         $this->assertSame(DriverResult::SENT, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_OPTIONAL_NOTICE, consented: true))->outcome);
-        $this->assertSame(DriverResult::SENT, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_PAYMENT_REMINDER))->outcome);
+        $this->assertSame(DriverResult::SENT, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_TRANSACTIONAL))->outcome);
         $this->assertSame(DriverResult::SENT, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_SECURITY_CODE))->outcome);
 
         $urls = Http::recorded()->map(fn (array $pair): string => $pair[0]->url())->all();
         $this->assertSame([self::URL, self::URL, 'https://api.semaphore.co/api/v4/priority'], $urls);
+
+        // An applicant's code passes loan origination's switch, not the reminders switch.
+        ReminderSetting::current()->update(['enabled' => false]);
+        $this->assertSame(DriverResult::NOT_SET_UP, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_TRANSACTIONAL))->outcome);
+        $this->assertSame(DriverResult::NOT_SET_UP, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_APPLICATION_CODE))->outcome);
     }
 
     public function test_production_refuses_to_boot_with_the_sign_off_on_and_no_key(): void
@@ -435,14 +440,14 @@ class SemaphoreSmsTest extends TestCase
     {
         config(['reminders.drivers.sms' => 'log']);
         $this->artisan('sms:check')
-            ->expectsOutputToContain('A gate is closed: texts are logged, not sent.')
+            ->expectsOutputToContain('Members\' texts: a gate is closed, texts are logged, not sent.')
             ->doesntExpectOutputToContain(self::KEY)
             ->assertSuccessful();
 
         $this->openEveryGate();
         Http::fake([self::URL => Http::response($this->accepted(31))]);
         $this->artisan('sms:check --send-test=09171234501')
-            ->expectsOutputToContain('Every gate is open')
+            ->expectsOutputToContain('Members\' texts: every gate is open')
             ->expectsOutputToContain('Test text sent to 63917*****01: message 31, status queued.')
             ->assertSuccessful();
 
@@ -567,30 +572,31 @@ class SemaphoreSmsTest extends TestCase
         $this->assertTrue($mode->testMode('sms'));
     }
 
-    public function test_a_payment_confirmation_is_texted_only_with_the_members_consent(): void
+    public function test_a_payment_confirmation_is_transactional_and_texted_without_the_members_consent(): void
     {
         $this->openEveryGate();
         Http::fake([self::URL => Http::response($this->accepted())]);
         $loan = $this->dueTodayLoan();
+        $this->assertNull($loan->borrower->ecomm_consent_at);
         $this->item($loan, 'Due today')->update(['template_type' => 'payment_confirmation']);
 
         $this->dispatchReminders();
 
-        Http::assertNothingSent();
-        $item = $this->item($loan, 'Due today');
-        $this->assertSame(['skipped', 'no_consent'], [$item->status, $item->reason_code]);
-
-        $second = $this->loanDue('2026-09-15');
-        $second->borrower->forceFill(['ecomm_consent_at' => now()])->save();
-        $this->at('2026-09-15 07:00');
-        $this->plan();
-        $this->item($second, 'Due today')->update(['template_type' => 'payment_confirmation']);
-        $this->at('2026-09-15 08:00');
-
-        $this->dispatchReminders();
-
         Http::assertSentCount(1);
-        $this->assertSame('sent', $this->item($second, 'Due today')->status);
+        $this->assertSame(['sent', false], [$this->item($loan, 'Due today')->status, (bool) $this->message($loan)->test_mode]);
+    }
+
+    public function test_an_optional_notice_is_texted_only_to_a_member_who_consented(): void
+    {
+        $this->openEveryGate();
+        Http::fake([self::URL => Http::response($this->accepted())]);
+        $driver = app(SemaphoreDriver::class);
+
+        $this->assertSame('no_consent', $driver->send($this->outgoing(kind: OutgoingReminder::KIND_OPTIONAL_NOTICE))->reasonCode);
+        Http::assertNothingSent();
+
+        $this->assertSame(DriverResult::SENT, $driver->send($this->outgoing(kind: OutgoingReminder::KIND_OPTIONAL_NOTICE, consented: true))->outcome);
+        Http::assertSentCount(1);
     }
 
     public function test_with_the_log_driver_a_payment_confirmation_is_logged_as_before_whatever_the_consent(): void
@@ -605,10 +611,16 @@ class SemaphoreSmsTest extends TestCase
         $this->assertSame(['log', 'sent'], [$this->message($loan)->provider, $this->message($loan)->status]);
     }
 
-    public function test_only_the_payment_reminder_types_are_outside_the_consent(): void
+    public function test_every_template_type_today_is_transactional_and_any_other_type_is_an_optional_notice(): void
     {
-        $this->assertSame(['payment_confirmation'], array_values(array_diff(ReminderTemplate::TYPES, ReminderDispatcher::PAYMENT_REMINDER_TYPES)));
-        $this->assertSame([], array_values(array_diff(ReminderDispatcher::PAYMENT_REMINDER_TYPES, ReminderTemplate::TYPES)));
+        $this->assertSame([], array_values(array_diff(ReminderTemplate::TYPES, ReminderDispatcher::TRANSACTIONAL_TYPES)));
+        $this->assertSame([], array_values(array_diff(ReminderDispatcher::TRANSACTIONAL_TYPES, ReminderTemplate::TYPES)));
+
+        foreach (ReminderTemplate::TYPES as $type) {
+            $this->assertSame(OutgoingReminder::KIND_TRANSACTIONAL, ReminderDispatcher::kindFor($type), $type);
+        }
+
+        $this->assertSame(OutgoingReminder::KIND_OPTIONAL_NOTICE, ReminderDispatcher::kindFor('newsletter'));
     }
 
     public function test_an_error_answer_echoing_the_text_or_carrying_a_message_id_is_not_retried(): void
@@ -650,7 +662,7 @@ class SemaphoreSmsTest extends TestCase
         $this->assertSame([PortalSettings::OTP_BLOCKED, PortalSettings::OTP_BLOCKED, null], [$staffOnly, $reminderListOnly, $anyNumber]);
     }
 
-    private function outgoing(string $to = '09171234501', string $body = 'Hi Juan, PHP 5,000.00 is due today.', string $kind = OutgoingReminder::KIND_PAYMENT_REMINDER, bool $consented = false): OutgoingReminder
+    private function outgoing(string $to = '09171234501', string $body = 'Hi Juan, PHP 5,000.00 is due today.', string $kind = OutgoingReminder::KIND_TRANSACTIONAL, bool $consented = false): OutgoingReminder
     {
         return new OutgoingReminder(1, 1, 'sms', $to, '63917*****01', null, $body, 1, $kind, $consented);
     }

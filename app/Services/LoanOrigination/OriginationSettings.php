@@ -11,6 +11,7 @@ use App\Services\LoanOrigination\Files\FileScanner;
 use App\Services\LoanOrigination\Files\MisconfiguredScanner;
 use App\Services\LoanOrigination\Files\NoScanner;
 use App\Services\LoanOrigination\Files\QpdfNormaliser;
+use App\Services\Sms\SmsGate;
 use Brick\Math\BigDecimal;
 use Brick\Math\RoundingMode;
 use Illuminate\Support\Facades\DB;
@@ -89,6 +90,8 @@ final class OriginationSettings
             'rules_version' => $revision->version,
             'server' => [
                 'enabled' => $this->switch->enabled(),
+                // Whether applicants' codes can be texted: the SMS sign-off state in words.
+                'live_sending' => app(SmsGate::class)->liveSending(),
                 'public_url' => $this->switch->publicUrl(),
                 'public_url_problem' => $this->switch->publicUrlProblem(),
                 'pdf_check' => (new QpdfNormaliser)->available()
