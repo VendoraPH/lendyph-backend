@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Borrower;
 use App\Models\PortalUser;
+use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Portal\EcommConsent;
 use App\Services\Portal\PortalTerms;
 use Illuminate\Http\JsonResponse;
@@ -15,9 +16,10 @@ use OpenApi\Attributes as OA;
 
 /**
  * A member's consent to electronic notices on the member page: staff record
- * what a member tells them at the branch, given or withdrawn. It is kept with
- * the member's portal account, which the portal shows the member. The member
- * binding is branch-scoped, so another branch's member answers 404.
+ * what a member tells them at the branch, given or withdrawn, for any member,
+ * portal or not. It belongs to the member, and the portal shows the member the
+ * same value. The member binding is branch-scoped, so another branch's member
+ * answers 404.
  */
 class BorrowerEcommConsentController extends Controller
 {
@@ -45,7 +47,7 @@ class BorrowerEcommConsentController extends Controller
     #[OA\Put(
         path: '/api/borrowers/{borrower}/ecomm-consent',
         summary: 'Record a member\'s consent to electronic notices, given or withdrawn, at the branch',
-        description: 'Needs borrowers:update and the member\'s branch. `consent` true records the member\'s consent to the published text, naming its `version` and `read_with_member: true` (the staff member read it with them), 422 unless current, while no text is published, for a former member, or unless the portal account is active and owes no new terms (checked again under the lock); false records its withdrawal, always. 422 when the member has no portal account. Audited with the staff member and the channel (at the branch); the member is told in the portal. Recording the choice already recorded writes nothing.',
+        description: 'Needs borrowers:update and the member\'s branch, for any member, portal or not. `consent` true records the member\'s consent to the published text, naming its `version` and `read_with_member: true` (the staff member read it with them): 422 unless current, while no text is published, or unless the member is active (checked again under the lock); false records its withdrawal, always. Audited on the member with the staff member and the channel (at the branch); a member who uses the portal is told there. Recording the choice already recorded writes nothing.',
         tags: ['Borrowers'],
         security: [['sanctum' => []]],
         parameters: [new OA\Parameter(name: 'borrower', in: 'path', required: true, schema: new OA\Schema(type: 'integer'))],
@@ -61,22 +63,16 @@ class BorrowerEcommConsentController extends Controller
         $this->authorize('borrowers:update');
         $request->validate(['consent' => ['required', 'boolean']]);
         $give = $request->boolean('consent');
-        $portalUser = PortalUser::query()->where('borrower_id', $borrower->getKey())->first();
-
-        if ($portalUser === null) {
-            throw ValidationException::withMessages(['consent' => ['This member has no Member Portal account yet, which is where the consent is kept. Invite them to the portal first.']]);
-        }
-
         $version = null;
 
         if ($give) {
-            $refusal = $this->consent->branchRefusal($portalUser);
+            $refusal = $this->consent->refusal($borrower);
 
             if ($refusal !== null) {
                 throw ValidationException::withMessages(['consent' => [$refusal]]);
             }
 
-            $version = (string) $this->terms->current()?->version;
+            $version = (string) $this->consent->version();
             $request->validate(
                 ['version' => ['required', 'string', Rule::in([$version])], 'read_with_member' => ['accepted']],
                 [
@@ -87,28 +83,29 @@ class BorrowerEcommConsentController extends Controller
             );
         }
 
-        $this->consent->change($portalUser, $give, $version, EcommConsent::CHANNEL_BRANCH, $request->user(), $give ? ['read_with_member' => true] : []);
+        $this->consent->change($borrower, $give, $version, EcommConsent::CHANNEL_BRANCH, $request->user(), extra: $give ? ['read_with_member' => true] : []);
 
         return response()->json([
             'success' => true,
             'message' => $give ? 'The member\'s consent is recorded.' : 'The member\'s withdrawal is recorded.',
-            'data' => $this->state($borrower),
+            'data' => $this->state($borrower->refresh()),
         ]);
     }
 
     /** @return array<string, mixed> */
     private function state(Borrower $borrower): array
     {
-        $portalUser = PortalUser::query()->where('borrower_id', $borrower->getKey())->first();
-        $current = $this->terms->current();
-        $text = $this->consent->hasText() ? ['version' => $current->version, 'body' => $current->consent_body] : null;
+        $version = $this->consent->version();
 
         return [
-            'has_portal_account' => $portalUser !== null,
-            'ecomm_consent' => $portalUser?->acceptsElectronicNotices() ?? false,
-            'consented_at' => $portalUser?->ecomm_consent_at,
-            'can_give' => $portalUser !== null && $this->consent->branchRefusal($portalUser) === null,
-            'consent' => $text,
+            // Whether the member also sees it in the portal: false while the
+            // Member Portal is hidden in Menu Visibility.
+            'has_portal_account' => ! in_array('member_portal', app(MenuVisibility::class)->hidden(), true)
+                && PortalUser::query()->where('borrower_id', $borrower->getKey())->exists(),
+            'ecomm_consent' => $borrower->acceptsElectronicNotices(),
+            'consented_at' => $borrower->ecomm_consent_at,
+            'can_give' => $this->consent->refusal($borrower) === null,
+            'consent' => $version === null ? null : ['version' => $version, 'body' => $this->terms->current()?->consent_body],
         ];
     }
 }

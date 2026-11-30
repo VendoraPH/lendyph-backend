@@ -13,7 +13,7 @@ use App\Notifications\PortalNotice;
  *
  * - every class outside the reminder drivers that sends through them (SMS or
  *   email) is listed here, with why it doesn't depend on the consent. A new
- *   one fails this test until it reads PortalUser::acceptsElectronicNotices()
+ *   one fails this test until it reads Borrower::acceptsElectronicNotices()
  *   (or is shown to be outside the consent) and is added below;
  * - portal notices stay in the portal (the database channel only);
  * - nothing sends mail.
