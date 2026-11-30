@@ -190,6 +190,7 @@ final class ApplicantOtp
             subject: null,
             body: "Your loan application code is {$code}. It expires in {$minutes} minutes. Never share it with anyone, including staff.",
             smsParts: 1,
+            kind: OutgoingReminder::KIND_SECURITY_CODE,
         ));
 
         return $result->outcome === DriverResult::SENT;

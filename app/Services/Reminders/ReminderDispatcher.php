@@ -12,6 +12,7 @@ use App\Models\ReminderSetting;
 use App\Models\ReminderTemplate;
 use App\Services\Reminders\Drivers\DriverResolver;
 use App\Services\Reminders\Drivers\DriverResult;
+use App\Services\Reminders\Drivers\LogDriver;
 use App\Services\Reminders\Drivers\OutgoingReminder;
 use App\Services\Reminders\Drivers\ReminderDriver;
 use Illuminate\Database\Eloquent\Collection;
@@ -239,6 +240,13 @@ final class ReminderDispatcher
         }
 
         $driver = $this->drivers->for($item->channel);
+
+        // Live sending off: a driver that would reach someone is never handed
+        // the reminder; it is logged as a test message instead.
+        if (config('reminders.live_sending') !== true && ! $driver->reachesNobody()) {
+            $driver = new LogDriver;
+        }
+
         $smsParts = $item->channel === 'sms' ? SmsParts::count($rendered->body) : null;
         [$message, $slotTaken] = $this->stageMessage($item, $loan, $template, $rendered, $decision, $driver, $smsParts);
 
@@ -368,7 +376,7 @@ final class ReminderDispatcher
      */
     private function record(ReminderQueueItem $item, ReminderMessage $message, Loan $loan, DriverResult $result, ReminderSetting $settings, string $recipient): string
     {
-        $sent = ['status' => 'sent', 'sent_at' => now(), 'provider_reference' => $result->reference, 'cost' => $result->cost, 'failure_reason' => null];
+        $sent = ['status' => 'sent', 'sent_at' => now(), 'provider_reference' => $result->reference, 'provider_status' => $result->providerStatus, 'cost' => $result->cost, 'failure_reason' => null];
 
         if (! $this->stillHeld($item)) {
             if ($result->outcome === DriverResult::SENT) {
@@ -404,7 +412,7 @@ final class ReminderDispatcher
             return 'retrying';
         }
 
-        $message->forceFill(['status' => $result->deliveryStatus, 'failure_reason' => $result->reason])->save();
+        $message->forceFill(['status' => $result->deliveryStatus, 'failure_reason' => $result->reason, 'provider_reference' => $result->reference, 'provider_status' => $result->providerStatus])->save();
 
         if ($this->finish($item, 'failed', (string) $result->reasonCode, (string) $result->reason, null, (int) $message->id) === 'lost') {
             return 'lost';
@@ -413,7 +421,7 @@ final class ReminderDispatcher
         if ($result->outcome === DriverResult::PERMANENT) {
             $this->flagContact($loan, $item, $recipient, (string) $result->reason);
             $this->notices->contactInvalid($loan, $item->channel, $recipient, (string) $item->recipient_masked, (string) $result->reason);
-        } elseif ($result->outcome === DriverResult::TEMPORARY) {
+        } elseif (in_array($result->outcome, [DriverResult::TEMPORARY, DriverResult::NOT_RETRIED], true)) {
             $this->notices->failed($loan, $item, (string) $result->reason);
         }
 

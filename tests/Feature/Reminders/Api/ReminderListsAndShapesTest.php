@@ -18,7 +18,7 @@ class ReminderListsAndShapesTest extends TestCase
 
     private const QUEUE_ITEM = ['id', 'borrower_id', 'borrower_name', 'loan_id', 'loan_account_number', 'installment_number', 'due_date', 'amount_due', 'rule_id', 'rule_name', 'channel', 'recipient', 'scheduled_at', 'status', 'reason', 'reason_code', 'attempts', 'source', 'test_mode'];
 
-    private const MESSAGE = ['id', 'queue_id', 'borrower_id', 'borrower_name', 'loan_id', 'loan_account_number', 'installment_number', 'channel', 'recipient', 'template_type', 'subject', 'body', 'status', 'scheduled_at', 'sent_at', 'delivered_at', 'provider', 'provider_reference', 'attempts', 'failure_reason', 'source', 'created_by_name', 'segments', 'cost', 'test_mode', 'redacted_at'];
+    private const MESSAGE = ['id', 'queue_id', 'borrower_id', 'borrower_name', 'loan_id', 'loan_account_number', 'installment_number', 'channel', 'recipient', 'template_type', 'subject', 'body', 'status', 'scheduled_at', 'sent_at', 'delivered_at', 'provider', 'provider_reference', 'provider_status', 'attempts', 'failure_reason', 'source', 'created_by_name', 'segments', 'cost', 'test_mode', 'redacted_at'];
 
     private const RULE = ['id', 'name', 'trigger', 'days', 'send_time', 'channels', 'branch_id', 'branch_name', 'loan_product_id', 'loan_product_name', 'borrower_type', 'template_type', 'is_active', 'created_at', 'updated_at'];
 

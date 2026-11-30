@@ -32,7 +32,7 @@ final class LogDriver implements ReminderDriver
             'sms_parts' => $reminder->smsParts,
         ]);
 
-        return DriverResult::sent('log-'.$reminder->messageId);
+        return DriverResult::sent('log-'.$reminder->messageId, providerStatus: 'logged');
     }
 
     public function creditsRemaining(): ?int

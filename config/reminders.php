@@ -3,12 +3,12 @@
 /*
  * Payment reminders: the deployment's switches.
  *
- * Every default here is safe with no `.env` change. Nothing in this codebase
- * talks to an SMS or email provider: the only drivers are `log` (one log line,
- * nothing leaves the server) and `fake` (tests). Any other driver name reaches
+ * Every default here is safe with no `.env` change. The drivers are `log` (one
+ * log line, nothing leaves the server), `fake` (tests) and, for SMS only,
+ * `semaphore`, which sends only while every gate in config/sms.php is open and
+ * is the log driver otherwise. Any other driver name reaches
  * App\Services\Reminders\Drivers\UnavailableDriver, which marks the reminder
- * "Sending is not set up" and logs a critical error. A real provider is added
- * only after the cooperative's owner signs off on it.
+ * "Sending is not set up" and logs a critical error. No email provider exists.
  *
  * The cooperative's own on/off switch is `reminder_settings.enabled`, which
  * starts off. These switches sit above it, per deployment.
@@ -19,17 +19,19 @@ $list = static fn (?string $value): array => array_values(array_filter(array_map
 return [
 
     /*
-     * Which driver hands over each channel's messages: `log` or, in tests,
-     * `fake`.
+     * Which driver hands over each channel's messages: `log`, `semaphore`
+     * (SMS only, config/sms.php) or, in tests, `fake`. SMS_DRIVER names the SMS
+     * driver; the older REMINDERS_SMS_DRIVER is read when it is unset.
      */
     'drivers' => [
-        'sms' => env('REMINDERS_SMS_DRIVER', 'log'),
+        'sms' => env('SMS_DRIVER', env('REMINDERS_SMS_DRIVER', 'log')),
         'email' => env('REMINDERS_EMAIL_DRIVER', 'log'),
     ],
 
     /*
-     * Off: every message is a test message (`reminder_messages.test_mode`).
-     * Needed, with a real driver, before anything could ever reach a member.
+     * Off: every message is a test message (`reminder_messages.test_mode`) and
+     * the dispatcher hands reminders to the log driver even when a real driver
+     * is open. Needed, with a real driver, before a reminder reaches a member.
      */
     'live_sending' => filter_var(env('REMINDERS_LIVE_SENDING', false), FILTER_VALIDATE_BOOL),
 

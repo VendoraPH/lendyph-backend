@@ -30,6 +30,7 @@ class ReminderMessage extends Model
         'recipient_masked',
         'provider',
         'provider_reference',
+        'provider_status',
         'status',
         'attempts',
         'failure_reason',
