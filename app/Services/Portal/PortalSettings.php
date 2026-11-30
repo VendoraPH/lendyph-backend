@@ -17,7 +17,7 @@ final class PortalSettings
     /** The longest a password may be; the shortest is `password_min_length`. */
     public const PASSWORD_MAX_LENGTH = 128;
 
-    public const OTP_BLOCKED = 'One-time passwords can\'t be turned on while text messages are only logged or reach nobody. Members would be unable to finish signing in.';
+    public const OTP_BLOCKED = 'One-time passwords can\'t be turned on while text messages are only logged, reach nobody, or reach only staff numbers. Members would be unable to finish signing in.';
 
     /**
      * The portal's parts that belong to a side-menu module (finish run round
@@ -108,12 +108,14 @@ final class PortalSettings
     /**
      * Why OTP can't be switched on now, or null when it can: never while SMS
      * is in test mode or reaches nobody, nor on a production site whose texts
-     * reach only the staff allow-list (SmsGate), so members are never locked
+     * reach only the staff allow-list (SmsGate, and the reminders allow-list
+     * the OTP sender reads), so members are never locked
      * out (portal design §1).
      */
     public function otpBlockedReason(): ?string
     {
-        $staffOnly = app()->environment('production') && ! app(SmsGate::class)->reachesAnyNumber();
+        $staffOnly = app()->environment('production')
+            && (! app(SmsGate::class)->reachesAnyNumber() || config('reminders.allow_all_recipients') !== true);
 
         if ($this->deployment->testMode('sms') || $this->drivers->for('sms')->reachesNobody() || $staffOnly) {
             return self::OTP_BLOCKED;

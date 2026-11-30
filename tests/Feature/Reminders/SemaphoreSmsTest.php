@@ -640,13 +640,15 @@ class SemaphoreSmsTest extends TestCase
 
         try {
             $staffOnly = $settings->otpBlockedReason();
-            config(['sms.allow_any_recipient' => true]);
+            config(['sms.allow_any_recipient' => true, 'reminders.allow_all_recipients' => false]);
+            $reminderListOnly = $settings->otpBlockedReason();
+            config(['reminders.allow_all_recipients' => true]);
             $anyNumber = $settings->otpBlockedReason();
         } finally {
             $this->app['env'] = 'testing';
         }
 
-        $this->assertSame([PortalSettings::OTP_BLOCKED, null], [$staffOnly, $anyNumber]);
+        $this->assertSame([PortalSettings::OTP_BLOCKED, PortalSettings::OTP_BLOCKED, null], [$staffOnly, $reminderListOnly, $anyNumber]);
     }
 
     private function outgoing(string $to = '09171234501', string $body = 'Hi Juan, PHP 5,000.00 is due today.', string $kind = OutgoingReminder::KIND_PAYMENT_REMINDER, bool $consented = false): OutgoingReminder
