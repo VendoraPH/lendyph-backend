@@ -111,7 +111,7 @@ final class PortalSettings
      */
     public function otpBlockedReason(): ?string
     {
-        if ($this->deployment->testMode() || $this->drivers->for('sms')->reachesNobody()) {
+        if ($this->deployment->testMode('sms') || $this->drivers->for('sms')->reachesNobody()) {
             return self::OTP_BLOCKED;
         }
 

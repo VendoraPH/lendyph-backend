@@ -15,8 +15,9 @@ use Illuminate\Support\Facades\Log;
 /**
  * Reports each SMS gate (SmsGate), open or closed, and with
  * `--send-test=<number>` sends one test text to that number, only when every
- * gate is open. Outside production the number must also be on the staff
- * allow-list. The key is reported only as set or missing.
+ * gate is open. The number must also be on the staff allow-list unless the
+ * site is production with SMS_ALLOW_ANY_RECIPIENT on. The key is reported
+ * only as set or missing.
  */
 #[Signature('sms:check {--send-test= : A mobile number to send one test text to, only when every gate is open}')]
 #[Description('Report the SMS gates and, with --send-test, send one test text when every gate is open')]
@@ -38,9 +39,9 @@ class CheckSms extends Command
         $this->line($gate->liveSending()['label']);
         $this->line($gate->open() ? 'Every gate is open: texts are sent.' : 'A gate is closed: texts are logged, not sent.');
 
-        if (! app()->environment('production')) {
-            $this->line('Not production: texts reach only numbers on the staff allow-list (REMINDERS_ALLOW_LIST).');
-        }
+        $this->line($gate->reachesAnyNumber()
+            ? 'Production with SMS_ALLOW_ANY_RECIPIENT on: texts may reach any number the reminders allow.'
+            : 'Texts reach only numbers on the staff allow-list (REMINDERS_ALLOW_LIST).');
 
         $number = $this->option('send-test');
 
@@ -72,6 +73,9 @@ class CheckSms extends Command
             subject: null,
             body: self::TEST_TEXT,
             smsParts: 1,
+            // Staff text their own number on purpose: not a member notice.
+            kind: OutgoingReminder::KIND_OPTIONAL_NOTICE,
+            memberConsented: true,
         ));
 
         Log::info('sms:check sent a test text.', ['recipient' => $masked, 'outcome' => $result->outcome, 'reason_code' => $result->reasonCode]);

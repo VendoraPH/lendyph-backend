@@ -16,8 +16,10 @@ use Illuminate\Contracts\Foundation\Application;
  * - `cooperative_switch`: the cooperative's own reminders switch.
  *
  * With any closed, DriverResolver hands out the log driver, so texts are
- * logged and nothing is sent. Outside production a text also reaches only a
- * number on the staff allow-list, whatever REMINDERS_ALLOW_ALL_RECIPIENTS says.
+ * logged and nothing is sent. A text also reaches only a number on the staff
+ * allow-list, whatever REMINDERS_ALLOW_ALL_RECIPIENTS says, unless the
+ * deployment is production and SMS_ALLOW_ANY_RECIPIENT is on (the portfolio
+ * demo runs as production, so APP_ENV alone isn't enough).
  */
 class SmsGate
 {
@@ -77,10 +79,15 @@ class SmsGate
         return ['state' => $state, 'label' => self::LABELS[$state]];
     }
 
-    /** Whether a real text may go to $number (639XXXXXXXXX): any number in production, a listed staff number elsewhere. */
+    /** Whether a real text may go to $number (639XXXXXXXXX): a listed staff number, or any number on a production site that allows it. */
     public function mayReach(string $number): bool
     {
-        return $this->app->environment('production') || $this->allowList->listed('sms', $number);
+        return $this->reachesAnyNumber() || $this->allowList->listed('sms', $number);
+    }
+
+    public function reachesAnyNumber(): bool
+    {
+        return $this->app->environment('production') && config('sms.allow_any_recipient') === true;
     }
 
     /** The refusal to boot with, or null: production with the sign-off on and no key. */

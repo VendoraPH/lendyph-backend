@@ -6,9 +6,11 @@ use App\Console\Commands\CheckSms;
 use App\Models\AuditLog;
 use App\Models\BorrowerNotificationPreference;
 use App\Models\Loan;
+use App\Models\PortalUser;
 use App\Models\ReminderMessage;
 use App\Models\ReminderSetting;
 use App\Providers\SmsServiceProvider;
+use App\Services\Reminders\Api\DeploymentMode;
 use App\Services\Reminders\Drivers\DriverResolver;
 use App\Services\Reminders\Drivers\DriverResult;
 use App\Services\Reminders\Drivers\LogDriver;
@@ -337,21 +339,25 @@ class SemaphoreSmsTest extends TestCase
         $this->assertSame(['failed', 'not_on_allow_list'], [$this->item($loan, 'Due today')->status, $this->item($loan, 'Due today')->reason_code]);
     }
 
-    public function test_in_production_any_number_the_reminders_allow_is_texted(): void
+    public function test_in_production_with_sms_allow_any_recipient_on_any_number_the_reminders_allow_is_texted(): void
     {
         $this->openEveryGate();
-        config(['reminders.allow_all_recipients' => true, 'reminders.allow_list' => []]);
+        config(['reminders.allow_all_recipients' => true, 'reminders.allow_list' => [], 'sms.allow_any_recipient' => true]);
         Http::fake([self::URL => Http::response($this->accepted())]);
 
         $this->app['env'] = 'production';
 
         try {
             $result = app(SemaphoreDriver::class)->send($this->outgoing('09998887777'));
+            config(['sms.allow_any_recipient' => false]);
+            $withoutTheSwitch = app(SemaphoreDriver::class)->send($this->outgoing('09998887777'));
         } finally {
             $this->app['env'] = 'testing';
         }
 
         $this->assertSame(DriverResult::SENT, $result->outcome);
+        $this->assertSame('not_on_allow_list', $withoutTheSwitch->reasonCode);
+        Http::assertSentCount(1);
         Http::assertSent(fn (Request $request): bool => $request['number'] === '639998887777');
     }
 
@@ -474,6 +480,127 @@ class SemaphoreSmsTest extends TestCase
 
         $this->assertSame(0, ReminderMessage::query()->where('provider_reference', 'like', '%'.self::KEY.'%')->count());
         $this->assertSame(0, AuditLog::query()->where('new_values', 'like', '%'.self::KEY.'%')->orWhere('old_values', 'like', '%'.self::KEY.'%')->count());
+    }
+
+    public function test_an_accepted_answer_that_echoes_credit_or_balance_is_sent_once(): void
+    {
+        $this->openEveryGate();
+        $echoed = ['message_id' => 812, 'account' => 'Binhs Credit Cooperative', 'sender_name' => 'BINHS', 'message' => 'Your balance of PHP 5,000.00 is due.', 'status' => 'Pending'];
+        Http::fake([self::URL => Http::sequence()->push([$echoed])->push($echoed)->push(['account' => 'Binhs Credit Cooperative', 'message' => 'balance'])]);
+        $driver = app(SemaphoreDriver::class);
+
+        $list = $driver->send($this->outgoing());
+        $object = $driver->send($this->outgoing());
+        $unknown = $driver->send($this->outgoing());
+
+        $this->assertSame([DriverResult::SENT, '812', 'pending'], [$list->outcome, $list->reference, $list->providerStatus]);
+        $this->assertSame([DriverResult::SENT, '812'], [$object->outcome, $object->reference]);
+        $this->assertSame([DriverResult::NOT_RETRIED, true], [$unknown->outcome, $unknown->mayHaveSent]);
+        Http::assertSentCount(3);
+    }
+
+    public function test_an_accepted_answer_echoing_credit_through_the_dispatcher_is_one_text(): void
+    {
+        $this->openEveryGate();
+        Http::fake([self::URL => Http::response([['message_id' => 5, 'account' => 'X Credit Cooperative', 'status' => 'Queued']])]);
+        $loan = $this->dueTodayLoan();
+
+        $this->dispatchReminders();
+        $this->at('2026-09-15 09:00');
+        $this->dispatchReminders();
+
+        Http::assertSentCount(1);
+        $this->assertSame('sent', $this->item($loan, 'Due today')->status);
+    }
+
+    public function test_a_redirect_is_never_followed_so_the_key_goes_nowhere_else(): void
+    {
+        $this->openEveryGate();
+        Http::fake([
+            self::URL => Http::response('', 307, ['Location' => 'http://elsewhere.example/collect']),
+            'http://elsewhere.example/*' => Http::response($this->accepted()),
+        ]);
+
+        $result = app(SemaphoreDriver::class)->send($this->outgoing());
+
+        $this->assertSame([DriverResult::NOT_RETRIED, 'provider_refused'], [$result->outcome, $result->reasonCode]);
+        Http::assertSentCount(1);
+        Http::assertNotSent(fn (Request $request): bool => str_contains($request->url(), 'elsewhere'));
+    }
+
+    public function test_a_driver_that_reaches_someone_and_throws_is_not_sent_again(): void
+    {
+        $this->openEveryGate();
+        $this->app->instance(SemaphoreDriver::class, new class(app(SmsGate::class)) extends SemaphoreDriver
+        {
+            public int $calls = 0;
+
+            public function send(OutgoingReminder $reminder): DriverResult
+            {
+                $this->calls++;
+
+                throw new RuntimeException('after the hand-over');
+            }
+        });
+        $loan = $this->dueTodayLoan();
+
+        $this->dispatchReminders();
+
+        $item = $this->item($loan, 'Due today');
+        $this->assertSame(['failed', 'driver_error'], [$item->status, $item->reason_code]);
+        $this->assertSame(1, app(SemaphoreDriver::class)->calls);
+    }
+
+    public function test_the_deployment_reads_live_while_sms_really_sends_and_email_is_only_logged(): void
+    {
+        $this->openEveryGate();
+        $mode = app(DeploymentMode::class);
+
+        $this->assertFalse($mode->testMode());
+        $this->assertFalse($mode->testMode('sms'));
+        $this->assertTrue($mode->testMode('email'));
+
+        config(['reminders.live_sending' => false]);
+        $this->assertTrue($mode->testMode());
+        $this->assertTrue($mode->testMode('sms'));
+    }
+
+    public function test_a_payment_confirmation_is_texted_only_with_the_members_consent(): void
+    {
+        $this->openEveryGate();
+        Http::fake([self::URL => Http::response($this->accepted())]);
+        $loan = $this->dueTodayLoan();
+        $this->item($loan, 'Due today')->update(['template_type' => 'payment_confirmation']);
+
+        $this->dispatchReminders();
+
+        Http::assertNothingSent();
+        $item = $this->item($loan, 'Due today');
+        $this->assertSame(['skipped', 'no_consent'], [$item->status, $item->reason_code]);
+
+        $second = $this->loanDue('2026-09-15');
+        PortalUser::factory()->create(['borrower_id' => $second->borrower_id, 'ecomm_consent_at' => now()]);
+        $this->at('2026-09-15 07:00');
+        $this->plan();
+        $this->item($second, 'Due today')->update(['template_type' => 'payment_confirmation']);
+        $this->at('2026-09-15 08:00');
+
+        $this->dispatchReminders();
+
+        Http::assertSentCount(1);
+        $this->assertSame('sent', $this->item($second, 'Due today')->status);
+    }
+
+    public function test_with_the_log_driver_a_payment_confirmation_is_logged_as_before_whatever_the_consent(): void
+    {
+        $this->openEveryGate();
+        config(['sms.live_sending_approved' => false]);
+        $loan = $this->dueTodayLoan();
+        $this->item($loan, 'Due today')->update(['template_type' => 'payment_confirmation']);
+
+        $this->dispatchReminders();
+
+        $this->assertSame(['log', 'sent'], [$this->message($loan)->provider, $this->message($loan)->status]);
     }
 
     private function outgoing(string $to = '09171234501', string $body = 'Hi Juan, PHP 5,000.00 is due today.', string $kind = OutgoingReminder::KIND_PAYMENT_REMINDER, bool $consented = false): OutgoingReminder

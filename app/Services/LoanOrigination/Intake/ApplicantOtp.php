@@ -120,9 +120,12 @@ final class ApplicantOtp
             ]);
         });
 
-        $delivered = $willSend && $this->send($challenge, $normalised, $code, $minutes);
+        $result = $willSend ? $this->send($challenge, $normalised, $code, $minutes) : null;
+        $delivered = $result?->outcome === DriverResult::SENT;
 
-        if ($willSend && ! $delivered) {
+        // A code that may have gone out (no answer from the provider) keeps
+        // counting toward the daily caps.
+        if ($result !== null && ! $result->mayHaveReachedSomeone()) {
             $challenge->forceFill(['delivered' => false])->save();
         }
 
@@ -179,9 +182,9 @@ final class ApplicantOtp
         }
     }
 
-    private function send(OriginationOtpChallenge $challenge, string $mobile, string $code, int $minutes): bool
+    private function send(OriginationOtpChallenge $challenge, string $mobile, string $code, int $minutes): DriverResult
     {
-        $result = $this->sms->driver()->send(new OutgoingReminder(
+        return $this->sms->driver()->send(new OutgoingReminder(
             messageId: (int) $challenge->getKey(),
             queueItemId: 0,
             channel: 'sms',
@@ -192,7 +195,5 @@ final class ApplicantOtp
             smsParts: 1,
             kind: OutgoingReminder::KIND_SECURITY_CODE,
         ));
-
-        return $result->outcome === DriverResult::SENT;
     }
 }

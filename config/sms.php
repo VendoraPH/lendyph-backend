@@ -11,18 +11,22 @@
  * - `SMS_LIVE_SENDING_APPROVED=true`, the owner's sign-off, off by default;
  * - the cooperative's own reminders switch (Settings → Reminders).
  *
- * With any gate closed the SMS driver is the log driver: logged, not sent. Outside
- * production a text reaches only a number on REMINDERS_ALLOW_LIST, even with every
- * gate open and REMINDERS_ALLOW_ALL_RECIPIENTS on. Production refuses to boot with
- * the sign-off on and no key (SmsServiceProvider).
+ * With any gate closed the SMS driver is the log driver: logged, not sent. A text
+ * reaches only a number on REMINDERS_ALLOW_LIST, even with every gate open and
+ * REMINDERS_ALLOW_ALL_RECIPIENTS on, unless the deployment is production and
+ * SMS_ALLOW_ANY_RECIPIENT is on (set on the client production sites only, never on
+ * staging or the portfolio demo). Production refuses to boot with the sign-off on
+ * and no key (SmsServiceProvider).
  *
- * The provider's address is fixed here, not read from the environment, so the
- * key is only ever sent to Semaphore.
+ * The provider's address is fixed here, not read from the environment, and
+ * redirects are never followed, so the key is only ever sent to Semaphore.
  */
 
 return [
 
     'live_sending_approved' => filter_var(env('SMS_LIVE_SENDING_APPROVED', false), FILTER_VALIDATE_BOOL),
+
+    'allow_any_recipient' => filter_var(env('SMS_ALLOW_ANY_RECIPIENT', false), FILTER_VALIDATE_BOOL),
 
     'semaphore' => [
         'api_key' => (string) env('SEMAPHORE_API_KEY', ''),

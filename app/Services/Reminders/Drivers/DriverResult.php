@@ -17,6 +17,9 @@ namespace App\Services\Reminders\Drivers;
  *
  * `providerStatus` is the provider's own word for the message (Semaphore's
  * "queued" or "pending"; "logged" for the log driver), kept on the message row.
+ * `mayHaveSent` marks a not-retried failure where the text may still have gone
+ * out (no answer, a provider error, an unreadable answer), so a daily cap keeps
+ * counting it.
  */
 final readonly class DriverResult
 {
@@ -38,6 +41,7 @@ final readonly class DriverResult
         public ?float $cost = null,
         public string $deliveryStatus = 'sent',
         public ?string $providerStatus = null,
+        public bool $mayHaveSent = false,
     ) {}
 
     public static function sent(?string $reference = null, ?float $cost = null, ?string $providerStatus = null): self
@@ -58,9 +62,15 @@ final readonly class DriverResult
         return new self(self::PERMANENT, reasonCode: $reasonCode, reason: $reason, deliveryStatus: $deliveryStatus);
     }
 
-    public static function notRetried(string $reasonCode, string $reason, ?string $reference = null, ?string $providerStatus = null): self
+    public static function notRetried(string $reasonCode, string $reason, ?string $reference = null, ?string $providerStatus = null, bool $mayHaveSent = false): self
     {
-        return new self(self::NOT_RETRIED, $reference, $reasonCode, $reason, deliveryStatus: 'failed', providerStatus: $providerStatus);
+        return new self(self::NOT_RETRIED, $reference, $reasonCode, $reason, deliveryStatus: 'failed', providerStatus: $providerStatus, mayHaveSent: $mayHaveSent);
+    }
+
+    /** Whether the text was, or may have been, handed to someone. */
+    public function mayHaveReachedSomeone(): bool
+    {
+        return $this->outcome === self::SENT || $this->mayHaveSent;
     }
 
     public static function notSetUp(): self

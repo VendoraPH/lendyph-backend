@@ -2,6 +2,7 @@
 
 use App\Models\OriginationOtpChallenge;
 use App\Models\ReminderSetting;
+use Illuminate\Http\Client\Factory;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
 use Tests\Feature\Phase6\LoanOrigination\PublicIntake\PublicApplyHelpers;
@@ -88,4 +89,14 @@ it('records a code Semaphore refused as not delivered', function () {
 
     expect($this->requestCode($link)->assertOk()->json('data.delivered'))->toBeFalse()
         ->and(OriginationOtpChallenge::query()->value('delivered'))->toBeFalse();
+});
+
+it('keeps counting a code toward the daily cap when Semaphore may have sent it', function () {
+    $link = $this->enableIntake(['is_test' => false]);
+    loSemOpenGates();
+    Http::fake(['https://api.semaphore.co/*' => Factory::failedConnection('cURL error 28: Operation timed out after 15001 milliseconds with 0 bytes received')]);
+
+    expect($this->requestCode($link)->assertOk()->json('data.delivered'))->toBeFalse()
+        ->and(OriginationOtpChallenge::query()->value('delivered'))->toBeTrue();
+    Http::assertSentCount(1);
 });

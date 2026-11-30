@@ -4,6 +4,7 @@ namespace App\Services\Reminders;
 
 use App\Models\BorrowerNotificationPreference;
 use App\Models\Loan;
+use App\Models\PortalUser;
 use App\Models\ReminderEvent;
 use App\Models\ReminderMessage;
 use App\Models\ReminderQueueItem;
@@ -247,6 +248,17 @@ final class ReminderDispatcher
             $driver = new LogDriver;
         }
 
+        // A payment confirmation is an optional notice (OutgoingReminder): a
+        // driver that reaches someone is handed one only with the member's
+        // consent to electronic notices. Reminders are outside the consent.
+        $kind = $item->template_type === 'payment_confirmation' ? OutgoingReminder::KIND_OPTIONAL_NOTICE : OutgoingReminder::KIND_PAYMENT_REMINDER;
+        $consented = $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE
+            && (bool) PortalUser::query()->where('borrower_id', $loan->borrower_id)->first()?->acceptsElectronicNotices();
+
+        if (! $driver->reachesNobody() && $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE && ! $consented) {
+            return $this->finish($item, 'skipped', 'no_consent', 'The member has not agreed to receive notices electronically', $decision);
+        }
+
         $smsParts = $item->channel === 'sms' ? SmsParts::count($rendered->body) : null;
         [$message, $slotTaken] = $this->stageMessage($item, $loan, $template, $rendered, $decision, $driver, $smsParts);
 
@@ -274,14 +286,20 @@ final class ReminderDispatcher
                 $rendered->subject,
                 $rendered->body,
                 $smsParts,
+                $kind,
+                $consented,
             ));
         } catch (Throwable $e) {
-            Log::error('A reminder driver threw; the attempt counts as a temporary failure.', [
+            // A driver that reaches someone may have handed the text over
+            // before it threw, so it is never tried again.
+            Log::error('A reminder driver threw.', [
                 'queue_item_id' => $item->id,
                 'driver' => $driver->name(),
                 'exception_class' => $e::class,
             ]);
-            $result = DriverResult::temporaryFailure('driver_error', 'The driver failed');
+            $result = $driver->reachesNobody()
+                ? DriverResult::temporaryFailure('driver_error', 'The driver failed')
+                : DriverResult::notRetried('driver_error', 'The driver failed; not sent again, as it may have been sent', mayHaveSent: true);
         }
 
         return $this->record($item, $message, $loan, $result, $settings, (string) $decision->recipient);

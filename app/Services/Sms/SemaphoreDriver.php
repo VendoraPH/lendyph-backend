@@ -20,16 +20,17 @@ use Throwable;
  * is open (SmsGate), and checks them again before each send.
  *
  * - The number is sent as 639XXXXXXXXX; anything that isn't a Philippine
- *   mobile is refused without a call. Outside production only a number on the
- *   staff allow-list is sent to.
+ *   mobile is refused without a call. Only a number on the staff allow-list is
+ *   sent to, unless the site is production with SMS_ALLOW_ANY_RECIPIENT on.
  * - An optional notice goes only with the member's consent; payment reminders
  *   and security codes are outside it.
  * - The text is sent as rendered ("PHP 2,500.00" on SMS), never rewritten. One
  *   longer than `max_parts` parts, or starting with "TEST" (which Semaphore
  *   drops without sending), is refused without a call.
  * - A connection that never opened is tried once more. Anything that may have
- *   reached Semaphore (a timeout after connecting, a 5xx, an unreadable
- *   answer) is never resent, so a member is never texted twice.
+ *   reached Semaphore (a timeout after connecting, a 5xx, an unreadable 2xx)
+ *   is never resent, so a member is never texted twice. Redirects are never
+ *   followed.
  * - The key is sent in the form body, never in the address, and never logged;
  *   log lines hold the message id, the reason code and the HTTP status only.
  */
@@ -92,7 +93,8 @@ class SemaphoreDriver implements ReminderDriver
 
         for ($try = 1; ; $try++) {
             try {
-                $response = Http::asForm()->acceptJson()
+                // Never follow a redirect: the form, key included, would be posted again elsewhere.
+                $response = Http::asForm()->acceptJson()->withoutRedirecting()
                     ->connectTimeout((int) config('sms.semaphore.connect_timeout', 5))
                     ->timeout((int) config('sms.semaphore.timeout', 15))
                     ->post(rtrim((string) config('sms.semaphore.base_url'), '/').$path, $form);
@@ -100,7 +102,7 @@ class SemaphoreDriver implements ReminderDriver
                 return $this->read($response);
             } catch (ConnectionException $e) {
                 if (! self::neverConnected($e)) {
-                    return DriverResult::notRetried('provider_no_answer', 'Semaphore did not answer in time; not sent again, as it may have been sent');
+                    return DriverResult::notRetried('provider_no_answer', 'Semaphore did not answer in time; not sent again, as it may have been sent', mayHaveSent: true);
                 }
 
                 if ($try >= 2) {
@@ -112,45 +114,65 @@ class SemaphoreDriver implements ReminderDriver
                     'exception_class' => $e::class,
                 ]);
 
-                return DriverResult::notRetried('provider_error', 'Sending failed; not sent again, as it may have been sent');
+                return DriverResult::notRetried('provider_error', 'Sending failed; not sent again, as it may have been sent', mayHaveSent: true);
             }
         }
     }
 
     /**
      * Semaphore answers a send with a list of message objects (`message_id`,
-     * `status`: Queued, Pending, Sent, Failed or Refunded). Its error answers
-     * aren't documented: a refused key, no credits and field errors are
-     * recognised by status, field name or wording, and anything else on a
-     * 2xx is treated as possibly sent.
+     * `status`: Queued, Pending, Sent, Failed or Refunded); a single object is
+     * read the same way. Its error answers aren't documented: they are read by
+     * HTTP status and by field name (apikey, number, sendername, message), and
+     * only an error answer's own values are searched for "credit" or
+     * "balance". A 2xx that isn't a recognised field error may have been
+     * accepted, so it is never retried.
      */
     private function read(Response $response): DriverResult
     {
         $status = $response->status();
         $json = $response->json();
-        $first = is_array($json) && array_is_list($json) && is_array($json[0] ?? null) ? $json[0] : null;
+        $item = match (true) {
+            ! is_array($json) => null,
+            array_is_list($json) => is_array($json[0] ?? null) ? $json[0] : null,
+            default => $json,
+        };
 
-        if ($response->successful() && $first !== null && filled($first['message_id'] ?? null)) {
-            $reference = mb_substr((string) $first['message_id'], 0, 191);
-            $providerStatus = mb_substr(strtolower(trim((string) ($first['status'] ?? ''))), 0, 32) ?: null;
+        if ($response->successful() && $item !== null && filled($item['message_id'] ?? null)) {
+            $reference = mb_substr((string) $item['message_id'], 0, 191);
+            $providerStatus = mb_substr(strtolower(trim((string) ($item['status'] ?? ''))), 0, 32) ?: null;
 
             return in_array($providerStatus, ['failed', 'refunded'], true)
                 ? DriverResult::notRetried('provider_failed', 'The mobile network refused the text', $reference, $providerStatus)
                 : DriverResult::sent($reference, providerStatus: $providerStatus);
         }
 
-        $fields = is_array($json) ? array_map('strval', array_keys($first ?? $json)) : [];
-        $words = strtolower($response->body());
+        // A field error lists its messages ({"number": ["…"]}); an echoed
+        // message object holds plain values, so it never reads as one.
+        $errors = $item === null ? [] : array_filter($item, 'is_array');
+        $fields = array_map('strval', array_keys($errors));
+        $values = strtolower((string) json_encode(array_values($errors)));
+        $errorWords = $response->successful() ? $values : $values.' '.strtolower($response->body());
+        $aboutCredits = str_contains($errorWords, 'credit') || str_contains($errorWords, 'balance');
+
+        if ($response->successful()) {
+            return match (true) {
+                in_array('apikey', $fields, true) => DriverResult::notRetried('provider_key_refused', 'Semaphore refused the API key'),
+                in_array('number', $fields, true) => DriverResult::permanentFailure('invalid_number', 'Semaphore refused the mobile number', 'rejected'),
+                in_array('sendername', $fields, true) => DriverResult::notRetried('provider_sender_name', 'Semaphore refused the sender name'),
+                in_array('message', $fields, true) && $aboutCredits => DriverResult::notRetried('provider_no_credits', 'The Semaphore account has no credits left'),
+                in_array('message', $fields, true) => DriverResult::notRetried('provider_message_refused', 'Semaphore refused the text'),
+                default => DriverResult::notRetried('provider_unreadable', 'Semaphore\'s answer could not be read; not sent again, as it may have been sent', mayHaveSent: true),
+            };
+        }
 
         return match (true) {
-            in_array($status, [401, 403], true), in_array('apikey', $fields, true), str_contains($words, 'api key') || str_contains($words, 'apikey') => DriverResult::notRetried('provider_key_refused', 'Semaphore refused the API key'),
-            $status >= 500 => DriverResult::notRetried('provider_error', 'Semaphore had an error; not sent again, as it may have been sent'),
-            $status === 402, str_contains($words, 'credit'), str_contains($words, 'balance') => DriverResult::temporaryFailure('provider_no_credits', 'The Semaphore account has no credits left'),
+            in_array($status, [401, 403], true), in_array('apikey', $fields, true) => DriverResult::notRetried('provider_key_refused', 'Semaphore refused the API key'),
+            $status >= 500 => DriverResult::notRetried('provider_error', 'Semaphore had an error; not sent again, as it may have been sent', mayHaveSent: true),
             $status === 429 => DriverResult::temporaryFailure('provider_rate_limited', 'Semaphore asked to slow down'),
+            $status === 402, $aboutCredits => DriverResult::temporaryFailure('provider_no_credits', 'The Semaphore account has no credits left'),
             in_array('number', $fields, true) => DriverResult::permanentFailure('invalid_number', 'Semaphore refused the mobile number', 'rejected'),
             in_array('sendername', $fields, true) => DriverResult::notRetried('provider_sender_name', 'Semaphore refused the sender name'),
-            in_array('message', $fields, true) => DriverResult::notRetried('provider_message_refused', 'Semaphore refused the text'),
-            $response->successful() => DriverResult::notRetried('provider_unreadable', 'Semaphore\'s answer could not be read; not sent again, as it may have been sent'),
             default => DriverResult::notRetried('provider_refused', 'Semaphore refused the text'),
         };
     }

@@ -16,7 +16,9 @@ namespace App\Services\Reminders\Drivers;
  *   from PortalUser::acceptsElectronicNotices()); a real driver refuses one
  *   without it.
  *
- * A security code goes by the provider's priority route.
+ * A message that doesn't say what it is counts as an optional notice, so a
+ * new sender fails closed. A security code goes by the provider's priority
+ * route.
  */
 final readonly class OutgoingReminder
 {
@@ -37,7 +39,7 @@ final readonly class OutgoingReminder
         public ?string $subject,
         public string $body,
         public ?int $smsParts,
-        public string $kind = self::KIND_PAYMENT_REMINDER,
+        public string $kind = self::KIND_OPTIONAL_NOTICE,
         public bool $memberConsented = false,
     ) {}
 
