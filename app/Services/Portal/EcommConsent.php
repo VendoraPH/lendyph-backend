@@ -82,7 +82,9 @@ final class EcommConsent
                 throw ValidationException::withMessages(['consent' => [$refusal]]);
             }
 
-            $had = $locked->acceptsElectronicNotices();
+            // The stored choice, so a withdrawal also clears one a former
+            // member still holds from before.
+            $had = $locked->ecomm_consent_at !== null;
 
             if ($had === $give) {
                 return null;

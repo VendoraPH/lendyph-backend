@@ -74,6 +74,20 @@ final class MembershipStatus
                 'membership_end_reason' => $reason,
             ], 'Membership ended ('.($status === 'withdrawn' ? 'withdrawn' : 'deceased').'): '.$reason);
 
+            // The consent to electronic notices ends with the membership, so a
+            // reactivation never brings it back without a new one.
+            if ($locked->ecomm_consent_at !== null) {
+                Borrower::query()->whereKey($locked->id)->update(['ecomm_consent_at' => null]);
+                AuditLogService::log(
+                    'ecomm_consent_withdrawn',
+                    $locked,
+                    ['ecomm_consent' => true],
+                    ['ecomm_consent' => false, 'channel' => 'membership_ended'],
+                    'The member\'s consent to electronic notices ended with their membership',
+                );
+                $locked->ecomm_consent_at = null;
+            }
+
             return $locked;
         });
     }

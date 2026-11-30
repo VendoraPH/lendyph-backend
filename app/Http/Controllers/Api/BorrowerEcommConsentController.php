@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\Borrower;
 use App\Models\PortalUser;
+use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Portal\EcommConsent;
 use App\Services\Portal\PortalTerms;
 use Illuminate\Http\JsonResponse;
@@ -97,7 +98,10 @@ class BorrowerEcommConsentController extends Controller
         $version = $this->consent->version();
 
         return [
-            'has_portal_account' => PortalUser::query()->where('borrower_id', $borrower->getKey())->exists(),
+            // Whether the member also sees it in the portal: false while the
+            // Member Portal is hidden in Menu Visibility.
+            'has_portal_account' => ! in_array('member_portal', app(MenuVisibility::class)->hidden(), true)
+                && PortalUser::query()->where('borrower_id', $borrower->getKey())->exists(),
             'ecomm_consent' => $borrower->acceptsElectronicNotices(),
             'consented_at' => $borrower->ecomm_consent_at,
             'can_give' => $this->consent->refusal($borrower) === null,

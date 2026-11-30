@@ -8,6 +8,7 @@ use App\Models\Branch;
 use App\Models\PortalTermsVersion;
 use App\Models\PortalUser;
 use App\Models\User;
+use App\Services\Cda\MembershipStatus;
 use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Portal\EcommConsent;
 use Illuminate\Notifications\DatabaseNotification;
@@ -184,6 +185,34 @@ class StaffEcommConsentTest extends TestCase
         $member->forceFill(['status' => 'deceased'])->save();
         $this->assertFalse($member->fresh()->acceptsElectronicNotices());
         $this->actingAs($this->staff())->getJson($this->url($member))->assertOk()->assertJsonPath('data.ecomm_consent', false);
+
+        // A withdrawal still clears what is stored.
+        $this->actingAs($this->staff())->putJson($this->url($member), ['consent' => false])->assertOk();
+        $this->assertNull($member->fresh()->ecomm_consent_at);
+    }
+
+    public function test_the_consent_ends_with_the_membership_and_reactivating_doesn_t_bring_it_back(): void
+    {
+        $member = $this->member(['ecomm_consent_at' => now()]);
+
+        app(MembershipStatus::class)->end($member, 'deceased', now()->toDateString(), 'Estate notice');
+        $this->assertNull($member->fresh()->ecomm_consent_at);
+        $row = $this->consentRows($member)->last();
+        $this->assertSame('ecomm_consent_withdrawn', $row->action);
+        $this->assertSame('membership_ended', $row->new_values['channel']);
+
+        app(MembershipStatus::class)->reactivate($member, 'Recorded in error');
+        $this->assertFalse($member->fresh()->acceptsElectronicNotices());
+    }
+
+    public function test_the_portal_hint_follows_the_member_portal_s_visibility(): void
+    {
+        $portalUser = $this->portalMember(['branch_id' => $this->memberBranch->id]);
+        $staff = $this->staff();
+
+        $this->actingAs($staff)->getJson($this->url($portalUser->borrower))->assertOk()->assertJsonPath('data.has_portal_account', true);
+        app(MenuVisibility::class)->save(['member_portal'], $this->admin);
+        $this->actingAs($staff)->getJson($this->url($portalUser->borrower))->assertOk()->assertJsonPath('data.has_portal_account', false);
     }
 
     public function test_hiding_the_member_portal_never_stops_staff_recording_a_withdrawal(): void
