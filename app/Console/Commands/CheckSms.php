@@ -13,9 +13,9 @@ use Illuminate\Console\Command;
 use Illuminate\Support\Facades\Log;
 
 /**
- * Reports each SMS gate (SmsGate), open or closed, and with
- * `--send-test=<number>` sends one test text to that number, only when every
- * gate is open. The number must also be on the staff allow-list unless the
+ * Reports each SMS gate and each use's switch (SmsGate), open or closed, and
+ * with `--send-test=<number>` sends one test text to that number, only when
+ * every gate for members' texts is open. The number must also be on the staff allow-list unless the
  * site is production with SMS_ALLOW_ANY_RECIPIENT on. The key is reported
  * only as set or missing.
  */
@@ -33,11 +33,13 @@ class CheckSms extends Command
             ['SMS_DRIVER=semaphore', $states['driver'] ? 'open' : 'closed (driver is '.(string) config('reminders.drivers.sms').')'],
             ['SEMAPHORE_API_KEY', $states['api_key'] ? 'open (set)' : 'closed (missing)'],
             ['SMS_LIVE_SENDING_APPROVED', $states['approved'] ? 'open' : 'closed (waiting for sign-off)'],
-            ['Cooperative reminders switch', $states['cooperative_switch'] ? 'open' : 'closed (off in Settings → Reminders)'],
+            ['Cooperative reminders switch (members\' texts)', $states['cooperative_switch'] ? 'open' : 'closed (off in Settings → Reminders)'],
+            ['Loan origination switch (applicants\' codes)', $states['origination_switch'] ? 'open' : 'closed (LOAN_ORIGINATION_ENABLED or Online applications off)'],
         ]);
 
         $this->line($gate->liveSending()['label']);
-        $this->line($gate->open() ? 'Every gate is open: texts are sent.' : 'A gate is closed: texts are logged, not sent.');
+        $this->line($gate->open() ? 'Members\' texts: every gate is open, texts are sent.' : 'Members\' texts: a gate is closed, texts are logged, not sent.');
+        $this->line($gate->open(SmsGate::USE_APPLICANT_CODES) ? 'Applicants\' codes: every gate is open, codes are sent.' : 'Applicants\' codes: a gate is closed, no code is sent.');
 
         $this->line($gate->reachesAnyNumber()
             ? 'Production with SMS_ALLOW_ANY_RECIPIENT on: texts may reach any number the reminders allow.'
@@ -58,7 +60,7 @@ class CheckSms extends Command
         }
 
         if (! $gate->open()) {
-            $this->error('No test text was sent: every gate must be open first.');
+            $this->error('No test text was sent: every gate for members\' texts must be open first.');
 
             return self::FAILURE;
         }

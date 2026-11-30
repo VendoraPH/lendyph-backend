@@ -16,14 +16,15 @@ use Throwable;
 /**
  * Sends one text through Semaphore (https://semaphore.co/docs): a form POST of
  * `apikey`, `number`, `message` and `sendername` to `/messages`, or to
- * `/priority` for a security code. It is handed out only while every SMS gate
- * is open (SmsGate), and checks them again before each send.
+ * `/priority` for a code. It is handed out only while every SMS gate and the
+ * switch of what the text is for are open (SmsGate), and checks them again
+ * before each send.
  *
  * - The number is sent as 639XXXXXXXXX; anything that isn't a Philippine
  *   mobile is refused without a call. Only a number on the staff allow-list is
  *   sent to, unless the site is production with SMS_ALLOW_ANY_RECIPIENT on.
- * - An optional notice goes only with the member's consent; payment reminders
- *   and security codes are outside it.
+ * - An optional notice goes only with the member's consent; transactional
+ *   texts (reminders, payment confirmations, codes) are outside it.
  * - The text is sent as rendered ("PHP 2,500.00" on SMS), never rewritten. One
  *   longer than `max_parts` parts, or starting with "TEST" (which Semaphore
  *   drops without sending), is refused without a call.
@@ -58,7 +59,9 @@ class SemaphoreDriver implements ReminderDriver
 
     public function send(OutgoingReminder $reminder): DriverResult
     {
-        if ($reminder->channel !== 'sms' || ! $this->gate->open()) {
+        $use = $reminder->kind === OutgoingReminder::KIND_APPLICATION_CODE ? SmsGate::USE_APPLICANT_CODES : SmsGate::USE_MEMBER_MESSAGES;
+
+        if ($reminder->channel !== 'sms' || ! $this->gate->open($use)) {
             return DriverResult::notSetUp();
         }
 
@@ -83,7 +86,7 @@ class SemaphoreDriver implements ReminderDriver
 
     private function post(OutgoingReminder $reminder, string $number): DriverResult
     {
-        $path = $reminder->kind === OutgoingReminder::KIND_SECURITY_CODE ? '/priority' : '/messages';
+        $path = $reminder->isCode() ? '/priority' : '/messages';
         $form = array_filter([
             'apikey' => trim((string) config('sms.semaphore.api_key')),
             'number' => $number,

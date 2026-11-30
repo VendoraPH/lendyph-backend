@@ -8,25 +8,30 @@ namespace App\Services\Reminders\Drivers;
  * the member's name and the branch's text are never read as markup.
  *
  * `kind` says what the message is for, which decides the member's consent to
- * electronic notices:
+ * electronic notices (it governs optional notices only):
  *
- * - a payment reminder (under the loan agreement) and a security code the
- *   person asked for are outside the consent;
- * - an optional notice goes only to a member who gave it (`memberConsented`,
- *   from Borrower::acceptsElectronicNotices()); a real driver refuses one
- *   without it.
+ * - transactional messages are outside the consent and go to every member
+ *   once the gates are open: payment reminders and payment confirmations
+ *   (KIND_TRANSACTIONAL), a member's security code (KIND_SECURITY_CODE) and a
+ *   loan applicant's code (KIND_APPLICATION_CODE);
+ * - an optional notice goes only to a member who gave the consent
+ *   (`memberConsented`, from Borrower::acceptsElectronicNotices()); a real
+ *   driver refuses one without it.
  *
  * A message that doesn't say what it is counts as an optional notice, so a
- * new sender fails closed. A security code goes by the provider's priority
- * route.
+ * new sender fails closed. Codes go by the provider's priority route, and an
+ * applicant's code passes loan origination's gates instead of the reminders
+ * switch (SmsGate::USE_APPLICANT_CODES).
  */
 final readonly class OutgoingReminder
 {
     public const CONTENT_TYPE = 'text/plain; charset=UTF-8';
 
-    public const KIND_PAYMENT_REMINDER = 'payment_reminder';
+    public const KIND_TRANSACTIONAL = 'transactional';
 
     public const KIND_SECURITY_CODE = 'security_code';
+
+    public const KIND_APPLICATION_CODE = 'application_code';
 
     public const KIND_OPTIONAL_NOTICE = 'optional_notice';
 
@@ -48,9 +53,14 @@ final readonly class OutgoingReminder
         return self::CONTENT_TYPE;
     }
 
-    /** Whether the member's consent to electronic notices allows sending it. */
+    public function isCode(): bool
+    {
+        return in_array($this->kind, [self::KIND_SECURITY_CODE, self::KIND_APPLICATION_CODE], true);
+    }
+
+    /** Whether the member's consent to electronic notices allows sending it: a transactional kind, or a consented message of any other kind. */
     public function consentAllows(): bool
     {
-        return $this->kind !== self::KIND_OPTIONAL_NOTICE || $this->memberConsented;
+        return in_array($this->kind, [self::KIND_TRANSACTIONAL, self::KIND_SECURITY_CODE, self::KIND_APPLICATION_CODE], true) || $this->memberConsented;
     }
 }

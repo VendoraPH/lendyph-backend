@@ -59,8 +59,18 @@ final class ReminderDispatcher
      */
     private array $rules = [];
 
-    /** The template types that are payment reminders under the loan agreement. */
-    public const PAYMENT_REMINDER_TYPES = ['upcoming', 'due_today', 'past_due', 'long_past_due', 'partial_payment'];
+    /**
+     * The template types that are transactional (payment reminders and payment
+     * confirmations), sent to every member, outside the consent to electronic
+     * notices. Any other type is an optional notice (kindFor()).
+     */
+    public const TRANSACTIONAL_TYPES = ['upcoming', 'due_today', 'past_due', 'long_past_due', 'partial_payment', 'payment_confirmation'];
+
+    /** What a reminder of $templateType is for (OutgoingReminder::KIND_*). */
+    public static function kindFor(string $templateType): string
+    {
+        return in_array($templateType, self::TRANSACTIONAL_TYPES, true) ? OutgoingReminder::KIND_TRANSACTIONAL : OutgoingReminder::KIND_OPTIONAL_NOTICE;
+    }
 
     public function __construct(
         private readonly ReminderEligibility $eligibility,
@@ -250,11 +260,10 @@ final class ReminderDispatcher
             $driver = new LogDriver;
         }
 
-        // Only the payment reminders are outside the member's consent to
-        // electronic notices; anything else (a payment confirmation, or a type
-        // added later) is an optional notice, which a driver that reaches
-        // someone is handed only with that consent.
-        $kind = in_array($item->template_type, self::PAYMENT_REMINDER_TYPES, true) ? OutgoingReminder::KIND_PAYMENT_REMINDER : OutgoingReminder::KIND_OPTIONAL_NOTICE;
+        // Transactional texts are outside the member's consent to electronic
+        // notices; an optional notice (a type added later) goes through a
+        // driver that reaches someone only with that consent.
+        $kind = self::kindFor((string) $item->template_type);
         $consented = $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE
             && (bool) $loan->borrower?->acceptsElectronicNotices();
 
