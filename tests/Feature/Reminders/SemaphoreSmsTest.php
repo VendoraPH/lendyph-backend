@@ -9,12 +9,15 @@ use App\Models\Loan;
 use App\Models\PortalUser;
 use App\Models\ReminderMessage;
 use App\Models\ReminderSetting;
+use App\Models\ReminderTemplate;
 use App\Providers\SmsServiceProvider;
+use App\Services\Portal\PortalSettings;
 use App\Services\Reminders\Api\DeploymentMode;
 use App\Services\Reminders\Drivers\DriverResolver;
 use App\Services\Reminders\Drivers\DriverResult;
 use App\Services\Reminders\Drivers\LogDriver;
 use App\Services\Reminders\Drivers\OutgoingReminder;
+use App\Services\Reminders\ReminderDispatcher;
 use App\Services\Sms\SemaphoreDriver;
 use App\Services\Sms\SmsGate;
 use Illuminate\Http\Client\Factory;
@@ -601,6 +604,49 @@ class SemaphoreSmsTest extends TestCase
         $this->dispatchReminders();
 
         $this->assertSame(['log', 'sent'], [$this->message($loan)->provider, $this->message($loan)->status]);
+    }
+
+    public function test_only_the_payment_reminder_types_are_outside_the_consent(): void
+    {
+        $this->assertSame(['payment_confirmation'], array_values(array_diff(ReminderTemplate::TYPES, ReminderDispatcher::PAYMENT_REMINDER_TYPES)));
+        $this->assertSame([], array_values(array_diff(ReminderDispatcher::PAYMENT_REMINDER_TYPES, ReminderTemplate::TYPES)));
+    }
+
+    public function test_an_error_answer_echoing_the_text_or_carrying_a_message_id_is_not_retried(): void
+    {
+        $this->openEveryGate();
+        Http::fake([self::URL => Http::sequence()
+            ->push(['message_id' => 6, 'message' => 'X Credit Cooperative: PHP 5,000.00 balance'], 400)
+            ->push(['message' => 'X Credit Cooperative: your balance'], 400)
+            ->push('Invalid api key.', 400)]);
+        $driver = app(SemaphoreDriver::class);
+
+        $withId = $driver->send($this->outgoing());
+        $echoed = $driver->send($this->outgoing());
+        $plainKey = $driver->send($this->outgoing());
+
+        $this->assertSame([DriverResult::NOT_RETRIED, true], [$withId->outcome, $withId->mayHaveSent]);
+        $this->assertSame([DriverResult::NOT_RETRIED, 'provider_refused'], [$echoed->outcome, $echoed->reasonCode]);
+        $this->assertSame('provider_key_refused', $plainKey->reasonCode);
+    }
+
+    public function test_portal_otp_stays_blocked_on_production_while_texts_reach_only_staff_numbers(): void
+    {
+        $this->openEveryGate();
+        $settings = app(PortalSettings::class);
+        $this->assertNull($settings->otpBlockedReason());
+
+        $this->app['env'] = 'production';
+
+        try {
+            $staffOnly = $settings->otpBlockedReason();
+            config(['sms.allow_any_recipient' => true]);
+            $anyNumber = $settings->otpBlockedReason();
+        } finally {
+            $this->app['env'] = 'testing';
+        }
+
+        $this->assertSame([PortalSettings::OTP_BLOCKED, null], [$staffOnly, $anyNumber]);
     }
 
     private function outgoing(string $to = '09171234501', string $body = 'Hi Juan, PHP 5,000.00 is due today.', string $kind = OutgoingReminder::KIND_PAYMENT_REMINDER, bool $consented = false): OutgoingReminder

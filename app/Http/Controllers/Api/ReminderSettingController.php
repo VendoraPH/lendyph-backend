@@ -23,7 +23,7 @@ class ReminderSettingController extends Controller
     #[OA\Get(
         path: '/api/reminders/settings',
         summary: 'Reminder settings, with the deployment\'s read-only test_mode',
-        description: '`test_mode` is true unless live sending is on and both drivers reach a real provider. Credentials read only as has_credentials. `branches` lists the caller\'s branches.',
+        description: '`test_mode` is true unless live sending is on and at least one channel\'s driver reaches a real provider. `live_sending` is the SMS sign-off state in words. Credentials read only as has_credentials. `branches` lists the caller\'s branches.',
         tags: ['Reminders'],
         security: [['sanctum' => []]],
         responses: [

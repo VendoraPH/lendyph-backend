@@ -11,8 +11,9 @@ use App\Services\Reminders\Drivers\ReminderDriver;
  * reminder SMS driver, and only to a number the reminders allow-list permits,
  * as the portal's OTP is. A code reaches someone only through Semaphore with
  * every SMS gate open (SmsGate: the driver, the key, the owner's sign-off and
- * the cooperative's reminders switch), by its priority route; outside
- * production, only a listed staff number. Otherwise the driver reaches nobody,
+ * the cooperative's reminders switch), by its priority route; only to a
+ * listed staff number unless the site is production with
+ * SMS_ALLOW_ANY_RECIPIENT on. Otherwise the driver reaches nobody,
  * so no code is sent and no link takes an application outside the staging
  * test-code mode, which production refuses to boot with.
  *

@@ -151,9 +151,11 @@ class SemaphoreDriver implements ReminderDriver
         // message object holds plain values, so it never reads as one.
         $errors = $item === null ? [] : array_filter($item, 'is_array');
         $fields = array_map('strval', array_keys($errors));
-        $values = strtolower((string) json_encode(array_values($errors)));
-        $errorWords = $response->successful() ? $values : $values.' '.strtolower($response->body());
+        // Words are read only in field errors, or in a non-JSON error body,
+        // never in an echoed message (a lender's "Credit Cooperative").
+        $errorWords = strtolower((string) json_encode(array_values($errors)).' '.(! $response->successful() && ! is_array($json) ? $response->body() : ''));
         $aboutCredits = str_contains($errorWords, 'credit') || str_contains($errorWords, 'balance');
+        $aboutKey = str_contains($errorWords, 'apikey') || str_contains($errorWords, 'api key');
 
         if ($response->successful()) {
             return match (true) {
@@ -167,7 +169,8 @@ class SemaphoreDriver implements ReminderDriver
         }
 
         return match (true) {
-            in_array($status, [401, 403], true), in_array('apikey', $fields, true) => DriverResult::notRetried('provider_key_refused', 'Semaphore refused the API key'),
+            $item !== null && filled($item['message_id'] ?? null) => DriverResult::notRetried('provider_unreadable', 'Semaphore\'s answer could not be read; not sent again, as it may have been sent', mayHaveSent: true),
+            in_array($status, [401, 403], true), in_array('apikey', $fields, true), $aboutKey => DriverResult::notRetried('provider_key_refused', 'Semaphore refused the API key'),
             $status >= 500 => DriverResult::notRetried('provider_error', 'Semaphore had an error; not sent again, as it may have been sent', mayHaveSent: true),
             $status === 429 => DriverResult::temporaryFailure('provider_rate_limited', 'Semaphore asked to slow down'),
             $status === 402, $aboutCredits => DriverResult::temporaryFailure('provider_no_credits', 'The Semaphore account has no credits left'),

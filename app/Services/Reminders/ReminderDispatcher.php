@@ -60,6 +60,9 @@ final class ReminderDispatcher
      */
     private array $rules = [];
 
+    /** The template types that are payment reminders under the loan agreement. */
+    public const PAYMENT_REMINDER_TYPES = ['upcoming', 'due_today', 'past_due', 'long_past_due', 'partial_payment'];
+
     public function __construct(
         private readonly ReminderEligibility $eligibility,
         private readonly ReminderRenderer $renderer,
@@ -248,10 +251,11 @@ final class ReminderDispatcher
             $driver = new LogDriver;
         }
 
-        // A payment confirmation is an optional notice (OutgoingReminder): a
-        // driver that reaches someone is handed one only with the member's
-        // consent to electronic notices. Reminders are outside the consent.
-        $kind = $item->template_type === 'payment_confirmation' ? OutgoingReminder::KIND_OPTIONAL_NOTICE : OutgoingReminder::KIND_PAYMENT_REMINDER;
+        // Only the payment reminders are outside the member's consent to
+        // electronic notices; anything else (a payment confirmation, or a type
+        // added later) is an optional notice, which a driver that reaches
+        // someone is handed only with that consent.
+        $kind = in_array($item->template_type, self::PAYMENT_REMINDER_TYPES, true) ? OutgoingReminder::KIND_PAYMENT_REMINDER : OutgoingReminder::KIND_OPTIONAL_NOTICE;
         $consented = $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE
             && (bool) PortalUser::query()->where('borrower_id', $loan->borrower_id)->first()?->acceptsElectronicNotices();
 
