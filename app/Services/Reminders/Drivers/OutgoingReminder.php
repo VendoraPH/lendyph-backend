@@ -58,9 +58,9 @@ final readonly class OutgoingReminder
         return in_array($this->kind, [self::KIND_SECURITY_CODE, self::KIND_APPLICATION_CODE], true);
     }
 
-    /** Whether the member's consent to electronic notices allows sending it. */
+    /** Whether the member's consent to electronic notices allows sending it: a transactional kind, or a consented message of any other kind. */
     public function consentAllows(): bool
     {
-        return $this->kind !== self::KIND_OPTIONAL_NOTICE || $this->memberConsented;
+        return in_array($this->kind, [self::KIND_TRANSACTIONAL, self::KIND_SECURITY_CODE, self::KIND_APPLICATION_CODE], true) || $this->memberConsented;
     }
 }

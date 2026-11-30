@@ -662,6 +662,15 @@ class SemaphoreSmsTest extends TestCase
         $this->assertSame([PortalSettings::OTP_BLOCKED, PortalSettings::OTP_BLOCKED, null], [$staffOnly, $reminderListOnly, $anyNumber]);
     }
 
+    public function test_an_unknown_kind_needs_the_members_consent(): void
+    {
+        $unknown = new OutgoingReminder(1, 1, 'sms', '09171234501', '63917*****01', null, 'Hi', 1, 'typo_kind');
+        $consented = new OutgoingReminder(1, 1, 'sms', '09171234501', '63917*****01', null, 'Hi', 1, 'typo_kind', true);
+
+        $this->assertFalse($unknown->consentAllows());
+        $this->assertTrue($consented->consentAllows());
+    }
+
     private function outgoing(string $to = '09171234501', string $body = 'Hi Juan, PHP 5,000.00 is due today.', string $kind = OutgoingReminder::KIND_TRANSACTIONAL, bool $consented = false): OutgoingReminder
     {
         return new OutgoingReminder(1, 1, 'sms', $to, '63917*****01', null, $body, 1, $kind, $consented);

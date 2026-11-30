@@ -112,3 +112,19 @@ it('keeps every notification in the app, sends no mail and opens no other outsid
     // optional notice without the member's consent (OutgoingReminder::consentAllows()).
     expect($http)->toBe(['app/Services/Linda/Model/AnthropicModel.php', 'app/Services/LoanOrigination/Files/ClamAvScanner.php', 'app/Services/Sms/SemaphoreDriver.php']);
 });
+
+it('lets only the loan applicant code sender mark a text as an applicant code, which skips the reminders switch', function () use ($phpFiles, $code) {
+    $users = [];
+
+    foreach ($phpFiles('app') as $path) {
+        if (in_array($path, ['app/Services/Reminders/Drivers/OutgoingReminder.php', 'app/Services/Sms/SemaphoreDriver.php'], true)) {
+            continue;
+        }
+
+        if (str_contains($code($path), 'KIND_APPLICATION_CODE')) {
+            $users[] = $path;
+        }
+    }
+
+    expect($users)->toBe(['app/Services/LoanOrigination/Intake/ApplicantOtp.php']);
+});
