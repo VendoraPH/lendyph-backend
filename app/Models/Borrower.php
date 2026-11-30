@@ -123,9 +123,24 @@ class Borrower extends Model
             'pledge_amount' => 'decimal:2',
             'approved_at' => 'datetime',
             'rejected_at' => 'datetime',
+            'ecomm_consent_at' => 'datetime',
             'membership_date' => 'date',
             'membership_ended_on' => 'date',
         ];
+    }
+
+    /**
+     * Whether the member agreed, and hasn't withdrawn, to receive notices,
+     * statements and announcements from the cooperative electronically outside
+     * the portal (the published consent text, Part C). It belongs to the
+     * member, portal or not, and starts opted out; EcommConsent writes it. Any
+     * SMS or email of that kind to a member must read this first; notices
+     * about their own accounts in the portal, security codes and payment
+     * reminders under the loan agreement don't depend on it.
+     */
+    public function acceptsElectronicNotices(): bool
+    {
+        return $this->ecomm_consent_at !== null;
     }
 
     protected static function booted(): void

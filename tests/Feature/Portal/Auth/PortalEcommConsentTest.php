@@ -3,8 +3,8 @@
 namespace Tests\Feature\Portal\Auth;
 
 use App\Models\AuditLog;
+use App\Models\Borrower;
 use App\Models\PortalTermsVersion;
-use App\Models\PortalUser;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Tests\Feature\Portal\PortalTestHelpers;
 use Tests\TestCase;
@@ -34,24 +34,24 @@ class PortalEcommConsentTest extends TestCase
         $portalUser = $this->portalMember();
         $token = $this->portalToken($portalUser);
 
-        $this->assertFalse($portalUser->acceptsElectronicNotices());
+        $this->assertFalse($portalUser->borrower->fresh()->acceptsElectronicNotices());
         $this->portalJson('GET', '/api/portal/auth/me', [], $token)->assertOk()
             ->assertJsonPath('data.account.ecomm_consent', false)
             ->assertJsonPath('data.terms.has_consent', true);
 
         $this->portalJson('POST', self::URL, $this->give(), $token)->assertOk()->assertJsonPath('data.ecomm_consent', true);
-        $this->assertTrue($portalUser->fresh()->acceptsElectronicNotices());
+        $this->assertTrue($portalUser->borrower->fresh()->acceptsElectronicNotices());
 
         $this->portalJson('POST', self::URL, ['consent' => false], $token)->assertOk()->assertJsonPath('data.ecomm_consent', false);
-        $this->assertNull($portalUser->fresh()->ecomm_consent_at);
+        $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
         $this->portalJson('GET', '/api/portal/auth/me', [], $token)->assertOk()->assertJsonPath('data.account.ecomm_consent', false);
 
         $this->travel(1)->minutes();
         $this->portalJson('POST', self::URL, $this->give(), $token)->assertOk()->assertJsonPath('data.ecomm_consent', true);
-        $this->assertTrue($portalUser->fresh()->acceptsElectronicNotices());
+        $this->assertTrue($portalUser->borrower->fresh()->acceptsElectronicNotices());
 
-        $rows = AuditLog::query()->where('portal_user_id', $portalUser->id)->whereIn('action', ['portal_ecomm_consent_given', 'portal_ecomm_consent_withdrawn'])->orderBy('id')->get();
-        $this->assertSame(['portal_ecomm_consent_given', 'portal_ecomm_consent_withdrawn', 'portal_ecomm_consent_given'], $rows->pluck('action')->all());
+        $rows = AuditLog::query()->where('portal_user_id', $portalUser->id)->whereIn('action', ['ecomm_consent_given', 'ecomm_consent_withdrawn'])->orderBy('id')->get();
+        $this->assertSame(['ecomm_consent_given', 'ecomm_consent_withdrawn', 'ecomm_consent_given'], $rows->pluck('action')->all());
         $this->assertSame(['ecomm_consent' => false], $rows[0]->old_values);
         $this->assertSame(true, $rows[0]->new_values['ecomm_consent']);
         $this->assertNotEmpty($rows[0]->new_values['terms_version']);
@@ -59,7 +59,7 @@ class PortalEcommConsentTest extends TestCase
         foreach ($rows as $row) {
             $this->assertSame('member', $row->actor_type);
             $this->assertNull($row->user_id);
-            $this->assertSame(PortalUser::class, $row->auditable_type);
+            $this->assertSame(Borrower::class, $row->auditable_type);
         }
     }
 
@@ -73,16 +73,16 @@ class PortalEcommConsentTest extends TestCase
         $this->assertSame($logs, AuditLog::count());
 
         $this->portalJson('POST', self::URL, $this->give(), $token)->assertOk();
-        $given = $portalUser->fresh()->ecomm_consent_at;
+        $given = $portalUser->borrower->fresh()->ecomm_consent_at;
         $this->travel(1)->minutes();
         $this->portalJson('POST', self::URL, $this->give(), $token)->assertOk();
-        $this->assertEquals($given, $portalUser->fresh()->ecomm_consent_at);
+        $this->assertEquals($given, $portalUser->borrower->fresh()->ecomm_consent_at);
         $this->assertSame($logs + 1, AuditLog::count());
     }
 
     public function test_consent_needs_a_published_text_but_withdrawing_never_does(): void
     {
-        $portalUser = $this->portalMember([], ['ecomm_consent_at' => now()]);
+        $portalUser = $this->portalMember(['ecomm_consent_at' => now()]);
         $token = $this->portalToken($portalUser);
         $this->travel(1)->minutes();
         $this->publishTerms(['version' => '2026-12', 'consent_body' => null, 'published_at' => now()]);
@@ -92,7 +92,7 @@ class PortalEcommConsentTest extends TestCase
         $this->portalJson('POST', self::URL, $this->give(), $token)
             ->assertUnprocessable()
             ->assertJsonPath('errors.consent.0', 'There is no consent text to agree to yet. Please ask your branch.');
-        $this->assertNull($portalUser->fresh()->ecomm_consent_at);
+        $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
     }
 
     /** @return array{consent: true, version: string} */
@@ -108,12 +108,12 @@ class PortalEcommConsentTest extends TestCase
 
         $this->portalJson('POST', self::URL, ['consent' => true], $token)->assertUnprocessable()->assertJsonValidationErrors('version');
         $this->portalJson('POST', self::URL, ['consent' => true, 'version' => 'old'], $token)->assertUnprocessable()->assertJsonValidationErrors('version');
-        $this->assertNull($portalUser->fresh()->ecomm_consent_at);
+        $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
     }
 
     public function test_while_new_terms_are_owed_a_member_can_withdraw_but_not_give(): void
     {
-        $portalUser = $this->portalMember([], ['ecomm_consent_at' => now()]);
+        $portalUser = $this->portalMember(['ecomm_consent_at' => now()]);
         $token = $this->portalToken($portalUser);
         $this->travel(1)->minutes();
         $terms = $this->publishTerms(['version' => '2026-12', 'requires_reacceptance' => true, 'published_at' => now()]);
@@ -121,27 +121,27 @@ class PortalEcommConsentTest extends TestCase
         $this->portalJson('POST', self::URL, ['consent' => true, 'version' => $terms->version], $token)
             ->assertUnprocessable()->assertJsonPath('errors.consent.0', 'Please read and accept the updated terms first.');
         $this->portalJson('POST', self::URL, ['consent' => false], $token)->assertOk()->assertJsonPath('data.ecomm_consent', false);
-        $this->assertNull($portalUser->fresh()->ecomm_consent_at);
-        $this->assertDatabaseHas('audit_logs', ['action' => 'portal_ecomm_consent_withdrawn', 'portal_user_id' => $portalUser->id]);
+        $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
+        $this->assertDatabaseHas('audit_logs', ['action' => 'ecomm_consent_withdrawn', 'portal_user_id' => $portalUser->id]);
     }
 
     public function test_unticking_the_consent_on_the_updated_terms_withdraws_it(): void
     {
         foreach ([true, false] as $owed) {
-            $portalUser = $this->portalMember([], ['ecomm_consent_at' => now()]);
+            $portalUser = $this->portalMember(['ecomm_consent_at' => now()]);
             $token = $this->portalToken($portalUser);
             $this->travel(1)->minutes();
             $terms = $owed ? $this->publishTerms(['version' => uniqid('v'), 'requires_reacceptance' => true, 'published_at' => now()]) : PortalTermsVersion::current();
 
             $this->portalJson('POST', '/api/portal/auth/terms/accept', ['version' => $terms->version, 'ecomm_consent' => false], $token)->assertOk();
 
-            $this->assertNull($portalUser->fresh()->ecomm_consent_at, $owed ? 'owed' : 'already accepted');
-            $this->assertSame(1, AuditLog::query()->where('portal_user_id', $portalUser->id)->where('action', 'portal_ecomm_consent_withdrawn')->count());
+            $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at, $owed ? 'owed' : 'already accepted');
+            $this->assertSame(1, AuditLog::query()->where('portal_user_id', $portalUser->id)->where('action', 'ecomm_consent_withdrawn')->count());
 
             // Leaving it out changes nothing.
-            $again = $this->portalMember([], ['ecomm_consent_at' => now()]);
+            $again = $this->portalMember(['ecomm_consent_at' => now()]);
             $this->portalJson('POST', '/api/portal/auth/terms/accept', ['version' => $terms->version], $this->portalToken($again))->assertOk();
-            $this->assertNotNull($again->fresh()->ecomm_consent_at);
+            $this->assertNotNull($again->borrower->fresh()->ecomm_consent_at);
         }
     }
 
@@ -181,16 +181,16 @@ class PortalEcommConsentTest extends TestCase
         $this->portalJson('POST', self::URL, $this->give(), $this->staffToken($this->admin))->assertUnauthorized();
         $this->portalJson('POST', self::URL, ['consent' => 'maybe'], $token)->assertUnprocessable()->assertJsonValidationErrors('consent');
         $this->portalJson('POST', self::URL, [], $token)->assertUnprocessable()->assertJsonValidationErrors('consent');
-        $this->assertNull($portalUser->fresh()->ecomm_consent_at);
+        $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
     }
 
     public function test_it_changes_only_the_signed_in_members_own_consent(): void
     {
         $mine = $this->portalMember();
-        $other = $this->portalMember([], ['ecomm_consent_at' => now()]);
+        $other = $this->portalMember(['ecomm_consent_at' => now()]);
 
         $this->portalJson('POST', self::URL, ['consent' => false, 'portal_user_id' => $other->id, 'borrower_id' => $other->borrower_id], $this->portalToken($mine))->assertOk();
 
-        $this->assertNotNull($other->fresh()->ecomm_consent_at);
+        $this->assertNotNull($other->borrower->fresh()->ecomm_consent_at);
     }
 }

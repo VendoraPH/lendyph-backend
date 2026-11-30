@@ -1,0 +1,76 @@
+<?php
+
+namespace Tests\Feature\Portal\Admin;
+
+use App\Models\AuditLog;
+use App\Models\Borrower;
+use App\Models\PortalUser;
+use App\Services\Portal\EcommConsentMove;
+use Illuminate\Database\Schema\Blueprint;
+use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Schema;
+use Tests\Feature\Portal\PortalTestHelpers;
+use Tests\TestCase;
+use Tests\Traits\SetupLendyPH;
+
+/**
+ * The move of the consent from portal accounts to members (2026-11-30): each
+ * portal consent goes to its member with a system audit row, a member who
+ * already holds one keeps it, everyone else stays opted out, the dry run
+ * writes nothing and a second run moves nothing. Runs DDL, so it isn't
+ * wrapped in a transaction.
+ */
+class EcommConsentMoveTest extends TestCase
+{
+    use PortalTestHelpers, SetupLendyPH;
+
+    protected bool $wrapsEachTestInTransaction = false;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seedAndLogin();
+        $this->enablePortal();
+    }
+
+    public function test_portal_consents_move_to_their_members_once(): void
+    {
+        $this->assertTrue(Schema::hasColumn('borrowers', 'ecomm_consent_at'));
+        $this->assertFalse(Schema::hasColumn('portal_users', 'ecomm_consent_at'), 'The portal column is gone: one source.');
+
+        // As before the move.
+        Schema::table('portal_users', fn (Blueprint $table) => $table->timestamp('ecomm_consent_at')->nullable());
+
+        try {
+            $consented = $this->portalMember();
+            $already = $this->portalMember(['ecomm_consent_at' => '2026-11-20 09:00:00']);
+            $optedOut = $this->portalMember();
+            DB::table('portal_users')->whereIn('id', [$consented->id, $already->id])->update(['ecomm_consent_at' => '2026-11-25 10:30:00']);
+            $logs = AuditLog::count();
+
+            $this->artisan('portal:move-ecomm-consent', ['--dry-run' => true])->expectsOutputToContain('Would move 1 consent(s); 1 left as they are.')->assertSuccessful();
+            $this->assertSame($logs, AuditLog::count());
+            $this->assertNull($consented->borrower->fresh()->ecomm_consent_at);
+
+            $result = app(EcommConsentMove::class)->run(false);
+
+            $this->assertCount(1, $result['moved']);
+            $this->assertSame('2026-11-25 10:30:00', $consented->borrower->fresh()->ecomm_consent_at->format('Y-m-d H:i:s'));
+            $this->assertSame('2026-11-20 09:00:00', $already->borrower->fresh()->ecomm_consent_at->format('Y-m-d H:i:s'), 'A member\'s own consent is kept.');
+            $this->assertNull($optedOut->borrower->fresh()->ecomm_consent_at, 'Opted out stays the default.');
+
+            $row = AuditLog::query()->where('action', 'ecomm_consent_moved')->latest('id')->firstOrFail();
+            $this->assertSame(Borrower::class, $row->auditable_type);
+            $this->assertSame($consented->borrower_id, $row->auditable_id);
+            $this->assertNull($row->user_id, 'A system change.');
+            $this->assertSame('portal account', $row->new_values['from']);
+            $this->assertSame($logs + 1, AuditLog::count());
+
+            $this->assertCount(0, app(EcommConsentMove::class)->run(false)['moved'], 'A second run moves nothing.');
+            $this->assertSame($logs + 1, AuditLog::count());
+        } finally {
+            Schema::table('portal_users', fn (Blueprint $table) => $table->dropColumn('ecomm_consent_at'));
+            PortalUser::query()->delete();
+        }
+    }
+}

@@ -8,6 +8,7 @@ use App\Models\PortalOtpChallenge;
 use App\Models\PortalUser;
 use App\Models\User;
 use App\Services\AuditLogService;
+use App\Services\Portal\EcommConsent;
 use App\Services\Portal\PortalAccess;
 use App\Services\Portal\PortalNotices;
 use App\Services\Portal\PortalSettings;
@@ -81,6 +82,7 @@ final class CodeDesk
         private readonly PasswordRules $passwords,
         private readonly PortalNotices $notices,
         private readonly OtpSender $otp,
+        private readonly EcommConsent $ecommConsent,
     ) {}
 
     /**
@@ -333,9 +335,11 @@ final class CodeDesk
                 $changes['terms_accepted_at'] = now();
             }
 
-            if (filter_var($input['ecomm_consent'] ?? false, FILTER_VALIDATE_BOOLEAN)) {
-                $changes['ecomm_consent_at'] = $portalUser->ecomm_consent_at ?? now();
-            }
+            // The optional consent belongs to the member: given through its one
+            // writer once the account is saved (an unticked box changes nothing).
+            $member = $portalUser->borrower()->first();
+            $consents = $isActivation && $member !== null && filter_var($input['ecomm_consent'] ?? false, FILTER_VALIDATE_BOOLEAN)
+                && $this->ecommConsent->refusal($member) === null;
 
             $before = $portalUser->status;
             $portalUser->forceFill($changes)->save();
@@ -351,11 +355,15 @@ final class CodeDesk
                 array_filter([
                     'status' => PortalUser::STATUS_ACTIVE,
                     'terms_version' => $isActivation ? $current->version : null,
-                    'ecomm_consent' => isset($changes['ecomm_consent_at']) ? true : null,
+                    'ecomm_consent' => $consents ? true : null,
                 ], fn ($value) => $value !== null),
                 $isActivation ? 'Member activated their portal account with a code from the branch' : 'Member reset their portal password with a code from the branch',
                 member: $portalUser,
             );
+
+            if ($consents) {
+                $this->ecommConsent->change($member, true, $current->version, EcommConsent::CHANNEL_PORTAL, byMember: $portalUser);
+            }
 
             [$answer, $signedIn] = $this->login->signIn($portalUser, $request);
 

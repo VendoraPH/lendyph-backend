@@ -154,7 +154,7 @@ class PortalCodesTest extends TestCase
         $portalUser = PortalUser::where('borrower_id', $member->id)->firstOrFail();
         $this->assertSame(PortalUser::STATUS_ACTIVE, $portalUser->status);
         $this->assertNotNull($portalUser->activated_at);
-        $this->assertNotNull($portalUser->ecomm_consent_at);
+        $this->assertNotNull($portalUser->borrower->fresh()->ecomm_consent_at);
         $this->assertSame(PortalTermsVersion::current()->version, $portalUser->terms_version);
         $this->assertSame(PortalCode::STATUS_USED, PortalCode::where('portal_user_id', $portalUser->id)->value('status'));
         $this->assertDatabaseHas('audit_logs', ['action' => 'portal_activated', 'actor_type' => 'member', 'portal_user_id' => $portalUser->id, 'user_id' => null]);
@@ -176,8 +176,8 @@ class PortalCodesTest extends TestCase
             $this->complete($step, $extra)->assertOk();
 
             $portalUser = PortalUser::where('borrower_id', $member->id)->firstOrFail();
-            $this->assertNull($portalUser->ecomm_consent_at);
-            $this->assertFalse($portalUser->acceptsElectronicNotices());
+            $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
+            $this->assertFalse($portalUser->borrower->fresh()->acceptsElectronicNotices());
             $this->assertArrayNotHasKey('ecomm_consent', AuditLog::query()->where('action', 'portal_activated')->where('portal_user_id', $portalUser->id)->firstOrFail()->new_values);
         }
     }
