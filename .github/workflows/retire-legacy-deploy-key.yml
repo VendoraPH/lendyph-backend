@@ -1,14 +1,17 @@
 name: Retire the legacy deploy key
 
-# One-off (2026-11-30, separate deploy identities). Before the gate, every deploy
-# workflow logged in to the shared VPS as root with one repository-wide key. Once all
-# five production sites and both staging sites have deployed through the deploy gate,
-# this removes that old key from every keys file sshd reads for root (authorized_keys
-# and authorized_keys2 included), through the production gate's retire-legacy-key. It
-# removes only the one key the D1 run recorded (/etc/lendyph-deploy/legacy-ci-key.fpr),
-# keeps a backup of each file, refuses if root would be left with no key, and reports
-# success only once no file still holds it. Afterwards delete the VPS_SSH_KEY and VPS_USER repository
-# secrets in both repos. Undo: notes/promotion/scripts/d1-rollback.sh.
+# One-off (2026-11-30, separate deploy identities). Before the gate, each repo's deploy
+# workflows logged in to the shared VPS as root with a repository-wide key. This removes
+# those old keys from every keys file sshd reads for root (authorized_keys2 included),
+# through the production gate's retire-legacy-key, and only:
+#   - the keys the D1 run proved are Lendy's deploy workflows' (in /etc/lendyph-deploy/
+#     legacy-ci-keys; never an operator's Secretive key, never another project's);
+#   - each once it has stopped logging in (24 hours) and both gate users have deployed
+#     that repo's sites with their new keys since its last login.
+# It keeps a backup of each file and refuses if root would be left with no key. While a
+# key isn't ready it says why and the run fails (exit 75): rerun it later. Afterwards
+# delete the VPS_SSH_KEY and VPS_USER repository secrets in both repos.
+# Undo: notes/promotion/scripts/d1-rollback.sh.
 on:
   workflow_dispatch:
     inputs:
