@@ -121,7 +121,7 @@ it('lets only the loan applicant code sender mark a text as an applicant code, w
             continue;
         }
 
-        if (str_contains($code($path), 'KIND_APPLICATION_CODE')) {
+        if (preg_match('/KIND_APPLICATION_CODE|[\'"]application_code[\'"]/', $code($path)) === 1) {
             $users[] = $path;
         }
     }
