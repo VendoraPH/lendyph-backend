@@ -62,10 +62,11 @@ class EcommConsentMoveTest extends TestCase
             $consented = $this->portalMember();
             $already = $this->portalMember(['ecomm_consent_at' => '2026-11-20 09:00:00']);
             $optedOut = $this->portalMember();
-            DB::table('portal_users')->whereIn('id', [$consented->id, $already->id])->update(['ecomm_consent_at' => '2026-11-25 10:30:00']);
+            $former = $this->portalMember(['status' => 'withdrawn']);
+            DB::table('portal_users')->whereIn('id', [$consented->id, $already->id, $former->id])->update(['ecomm_consent_at' => '2026-11-25 10:30:00']);
             $logs = AuditLog::count();
 
-            $this->artisan('portal:move-ecomm-consent', ['--dry-run' => true])->expectsOutputToContain('Would move 1 consent(s); 1 left as they are.')->assertSuccessful();
+            $this->artisan('portal:move-ecomm-consent', ['--dry-run' => true])->expectsOutputToContain('Would move 1 consent(s); 2 left as they are.')->assertSuccessful();
             $this->assertSame($logs, AuditLog::count());
             $this->assertNull($consented->borrower->fresh()->ecomm_consent_at);
 
@@ -75,6 +76,7 @@ class EcommConsentMoveTest extends TestCase
             $this->assertSame('2026-11-25 10:30:00', $consented->borrower->fresh()->ecomm_consent_at->format('Y-m-d H:i:s'));
             $this->assertSame('2026-11-20 09:00:00', $already->borrower->fresh()->ecomm_consent_at->format('Y-m-d H:i:s'), 'A member\'s own consent is kept.');
             $this->assertNull($optedOut->borrower->fresh()->ecomm_consent_at, 'Opted out stays the default.');
+            $this->assertNull($former->borrower->fresh()->ecomm_consent_at, 'A former member\'s consent ended with the membership.');
 
             $row = AuditLog::query()->where('action', 'ecomm_consent_moved')->latest('id')->firstOrFail();
             $this->assertSame(Borrower::class, $row->auditable_type);

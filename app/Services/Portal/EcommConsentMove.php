@@ -17,7 +17,8 @@ use Illuminate\Support\Facades\Schema;
  * A member gets the date their portal account holds only while their own is
  * empty, with one audit row each as a system change (the value and date, the
  * old place), and the portal copy is cleared in the same transaction (a true
- * move). Everyone else stays opted out. The old audit rows on the portal
+ * move). A former member (withdrawn or deceased) gets none: their consent
+ * ended with the membership. Everyone else stays opted out. The old audit rows on the portal
  * accounts stay as they are. A second run moves nothing.
  */
 final class EcommConsentMove
@@ -39,10 +40,16 @@ final class EcommConsentMove
             $consentedAt = (string) $row->ecomm_consent_at;
 
             if ($dryRun) {
-                $current = DB::table('borrowers')->where('id', $memberId)->value('ecomm_consent_at');
-                $current === null
+                $member = DB::table('borrowers')->where('id', $memberId)->first(['ecomm_consent_at', 'status']);
+                $reason = match (true) {
+                    $member === null => 'no such member',
+                    $member->ecomm_consent_at !== null => 'the member already holds a consent',
+                    in_array($member->status, Borrower::FORMER_MEMBER_STATUSES, true) => 'a former member: the consent ended with the membership',
+                    default => null,
+                };
+                $reason === null
                     ? $moved[] = ['borrower_id' => $memberId, 'consented_at' => $consentedAt]
-                    : $kept[] = ['borrower_id' => $memberId, 'reason' => 'the member already holds a consent'];
+                    : $kept[] = ['borrower_id' => $memberId, 'reason' => $reason];
 
                 continue;
             }
@@ -66,6 +73,10 @@ final class EcommConsentMove
 
                 if ($member->ecomm_consent_at !== null) {
                     return 'the member already holds a consent';
+                }
+
+                if (in_array($member->status, Borrower::FORMER_MEMBER_STATUSES, true)) {
+                    return 'a former member: the consent ended with the membership';
                 }
 
                 Borrower::query()->whereKey($memberId)->update(['ecomm_consent_at' => $stillThere]);

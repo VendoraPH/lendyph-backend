@@ -200,6 +200,7 @@ class StaffEcommConsentTest extends TestCase
         $row = $this->consentRows($member)->last();
         $this->assertSame('ecomm_consent_withdrawn', $row->action);
         $this->assertSame('membership_ended', $row->new_values['channel']);
+        $this->assertNull($row->user_id, 'A system change.');
 
         app(MembershipStatus::class)->reactivate($member, 'Recorded in error');
         $this->assertFalse($member->fresh()->acceptsElectronicNotices());

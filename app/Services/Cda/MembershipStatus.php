@@ -83,7 +83,8 @@ final class MembershipStatus
                     $locked,
                     ['ecomm_consent' => true],
                     ['ecomm_consent' => false, 'channel' => 'membership_ended'],
-                    'The member\'s consent to electronic notices ended with their membership',
+                    'The member\'s consent to electronic notices ended with their membership: system change',
+                    asSystem: true,
                 );
                 $locked->ecomm_consent_at = null;
             }
