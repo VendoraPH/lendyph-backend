@@ -183,10 +183,11 @@ class PortalCodesTest extends TestCase
     }
 
     /**
-     * Issuing and verifying lock the portal account, then its codes; so
-     * does redeeming, so a concurrent issue and redeem can't deadlock.
+     * Issuing locks the member, then the portal account, then its codes; so
+     * does redeeming (the consent writer locks the member too), so a
+     * concurrent issue, membership edit and redeem can't deadlock.
      */
-    public function test_redeeming_locks_the_portal_account_before_the_code(): void
+    public function test_redeeming_locks_the_member_then_the_portal_account_then_the_code(): void
     {
         $member = $this->newMember();
         $code = (string) $this->invite($member)->json('data.code');
@@ -203,7 +204,7 @@ class PortalCodesTest extends TestCase
 
         $this->complete($step)->assertOk();
 
-        $this->assertSame(['portal_users', 'portal_codes'], array_slice(array_values(array_unique($locks)), 0, 2), implode(', ', $locks));
+        $this->assertSame(['borrowers', 'portal_users', 'portal_codes'], array_slice(array_values(array_unique($locks)), 0, 3), implode(', ', $locks));
     }
 
     /** A new code issued while the redeem waits for the portal account supersedes the step: the redeem is refused. */

@@ -17,8 +17,9 @@ use Symfony\Component\Console\Output\ConsoleOutput;
  * before this runs. Old audit rows stay as they are.
  *
  * down() puts the portal column back and copies the members who have a portal
- * account back to it; a consent recorded for a member without one has no
- * portal account to go to and stays on the member until the column is dropped.
+ * account back to it. It refuses while any member without a portal account
+ * holds a consent, which would have nowhere to go and would be lost
+ * unrecorded.
  */
 return new class extends Migration
 {
@@ -47,6 +48,15 @@ return new class extends Migration
 
     public function down(): void
     {
+        $stranded = DB::table('borrowers')
+            ->whereNotNull('ecomm_consent_at')
+            ->whereNotExists(fn ($query) => $query->select(DB::raw(1))->from('portal_users')->whereColumn('portal_users.borrower_id', 'borrowers.id'))
+            ->count();
+
+        if ($stranded > 0) {
+            throw new RuntimeException("{$stranded} member(s) without a portal account hold a consent to electronic notices; rolling back would lose it. Record their withdrawal or keep this migration.");
+        }
+
         if (! Schema::hasColumn('portal_users', 'ecomm_consent_at')) {
             Schema::table('portal_users', function (Blueprint $table): void {
                 $table->timestamp('ecomm_consent_at')->nullable();

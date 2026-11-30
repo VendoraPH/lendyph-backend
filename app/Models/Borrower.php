@@ -133,14 +133,16 @@ class Borrower extends Model
      * Whether the member agreed, and hasn't withdrawn, to receive notices,
      * statements and announcements from the cooperative electronically outside
      * the portal (the published consent text, Part C). It belongs to the
-     * member, portal or not, and starts opted out; EcommConsent writes it. Any
+     * member, portal or not, starts opted out and ends with the membership;
+     * EcommConsent writes it. Any
      * SMS or email of that kind to a member must read this first; notices
      * about their own accounts in the portal, security codes and payment
      * reminders under the loan agreement don't depend on it.
      */
     public function acceptsElectronicNotices(): bool
     {
-        return $this->ecomm_consent_at !== null;
+        // A former member (withdrawn or deceased) is sent nothing of the kind.
+        return $this->ecomm_consent_at !== null && ! in_array($this->status, self::FORMER_MEMBER_STATUSES, true);
     }
 
     protected static function booted(): void

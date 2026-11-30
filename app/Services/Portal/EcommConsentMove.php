@@ -16,7 +16,8 @@ use Illuminate\Support\Facades\Schema;
  *
  * A member gets the date their portal account holds only while their own is
  * empty, with one audit row each as a system change (the value and date, the
- * old place). Everyone else stays opted out. The old audit rows on the portal
+ * old place), and the portal copy is cleared in the same transaction (a true
+ * move). Everyone else stays opted out. The old audit rows on the portal
  * accounts stay as they are. A second run moves nothing.
  */
 final class EcommConsentMove
@@ -46,6 +47,9 @@ final class EcommConsentMove
                 continue;
             }
 
+            // A true move: the portal account's copy is cleared in the same
+            // transaction, so a re-run after a failed deploy never copies back
+            // a consent the member has withdrawn since.
             $wrote = DB::transaction(function () use ($memberId, $consentedAt): ?string {
                 $member = Borrower::query()->lockForUpdate()->find($memberId);
 
@@ -53,11 +57,18 @@ final class EcommConsentMove
                     return 'no such member';
                 }
 
+                $stillThere = DB::table('portal_users')->where('borrower_id', $memberId)->lockForUpdate()->value('ecomm_consent_at');
+                DB::table('portal_users')->where('borrower_id', $memberId)->update(['ecomm_consent_at' => null]);
+
+                if ($stillThere === null) {
+                    return 'already moved';
+                }
+
                 if ($member->ecomm_consent_at !== null) {
                     return 'the member already holds a consent';
                 }
 
-                Borrower::query()->whereKey($memberId)->update(['ecomm_consent_at' => $consentedAt]);
+                Borrower::query()->whereKey($memberId)->update(['ecomm_consent_at' => $stillThere]);
                 AuditLogService::log(
                     'ecomm_consent_moved',
                     $member,

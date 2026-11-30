@@ -33,6 +33,23 @@ class EcommConsentMoveTest extends TestCase
         $this->enablePortal();
     }
 
+    public function test_rolling_back_refuses_while_a_member_without_a_portal_account_holds_a_consent(): void
+    {
+        $member = Borrower::factory()->create(['status' => 'active', 'ecomm_consent_at' => now()]);
+        $migration = require base_path('database/migrations/2026_11_30_100000_move_ecomm_consent_to_members.php');
+
+        try {
+            $migration->down();
+            $this->fail('down() went ahead.');
+        } catch (\RuntimeException $e) {
+            $this->assertStringContainsString('1 member(s) without a portal account hold a consent', $e->getMessage());
+        }
+
+        $this->assertTrue(Schema::hasColumn('borrowers', 'ecomm_consent_at'));
+        $this->assertNotNull($member->fresh()->ecomm_consent_at);
+        Borrower::query()->whereKey($member->id)->update(['ecomm_consent_at' => null]);
+    }
+
     public function test_portal_consents_move_to_their_members_once(): void
     {
         $this->assertTrue(Schema::hasColumn('borrowers', 'ecomm_consent_at'));
@@ -66,7 +83,12 @@ class EcommConsentMoveTest extends TestCase
             $this->assertSame('portal account', $row->new_values['from']);
             $this->assertSame($logs + 1, AuditLog::count());
 
+            $this->assertSame(0, DB::table('portal_users')->whereNotNull('ecomm_consent_at')->count(), 'A true move: the portal copies are cleared.');
+
+            // A withdrawal after the move is never undone by a re-run.
+            Borrower::query()->whereKey($consented->borrower_id)->update(['ecomm_consent_at' => null]);
             $this->assertCount(0, app(EcommConsentMove::class)->run(false)['moved'], 'A second run moves nothing.');
+            $this->assertNull($consented->borrower->fresh()->ecomm_consent_at);
             $this->assertSame($logs + 1, AuditLog::count());
         } finally {
             Schema::table('portal_users', fn (Blueprint $table) => $table->dropColumn('ecomm_consent_at'));

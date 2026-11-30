@@ -8,6 +8,7 @@ use App\Models\Branch;
 use App\Models\PortalTermsVersion;
 use App\Models\PortalUser;
 use App\Models\User;
+use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Portal\EcommConsent;
 use Illuminate\Notifications\DatabaseNotification;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -173,6 +174,24 @@ class StaffEcommConsentTest extends TestCase
         $this->publishTerms(['version' => '2026-12', 'consent_body' => null, 'published_at' => now()]);
         $this->actingAs($staff)->getJson($this->url($member))->assertOk()->assertJsonPath('data.consent', null)->assertJsonPath('data.can_give', false);
         $this->actingAs($staff)->putJson($this->url($member), ['consent' => true, 'version' => '2026-12', 'read_with_member' => true])->assertUnprocessable()->assertJsonValidationErrors('consent');
+    }
+
+    public function test_a_former_member_is_opted_out(): void
+    {
+        $member = $this->member(['ecomm_consent_at' => now()]);
+        $this->assertTrue($member->acceptsElectronicNotices());
+
+        $member->forceFill(['status' => 'deceased'])->save();
+        $this->assertFalse($member->fresh()->acceptsElectronicNotices());
+        $this->actingAs($this->staff())->getJson($this->url($member))->assertOk()->assertJsonPath('data.ecomm_consent', false);
+    }
+
+    public function test_hiding_the_member_portal_never_stops_staff_recording_a_withdrawal(): void
+    {
+        app(MenuVisibility::class)->save(['member_portal'], $this->admin);
+        $member = $this->member(['ecomm_consent_at' => now()]);
+
+        $this->actingAs($this->staff())->putJson($this->url($member), ['consent' => false])->assertOk()->assertJsonPath('data.ecomm_consent', false);
     }
 
     public function test_the_member_is_checked_again_under_the_lock(): void

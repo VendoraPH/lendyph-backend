@@ -296,11 +296,13 @@ final class CodeDesk
         ])->validate();
 
         [$answer, $signedIn] = DB::transaction(function () use ($code, $portalUser, $member, $input, $isActivation, $current, $request): array {
-            // The portal account first, then the code: the order issuing and
-            // verifying take, so a concurrent issue and redeem can't deadlock.
-            // The code is then checked again under its lock (a new code may
-            // have superseded it, or a new verify replaced the step).
+            // The member first, then the portal account, then the code: the
+            // order issuing takes (and the consent writer, which locks the
+            // member), so a concurrent issue, membership edit and redeem can't
+            // deadlock. The code is then checked again under its lock (a new
+            // code may have superseded it, or a new verify replaced the step).
             $stepHash = $code->step_hash;
+            Borrower::query()->lockForUpdate()->findOrFail($member->getKey());
             $portalUser = PortalUser::query()->lockForUpdate()->findOrFail($portalUser->getKey());
             $code = PortalCode::query()->lockForUpdate()->findOrFail($code->getKey());
 
