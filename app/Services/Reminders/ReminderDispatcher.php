@@ -4,7 +4,6 @@ namespace App\Services\Reminders;
 
 use App\Models\BorrowerNotificationPreference;
 use App\Models\Loan;
-use App\Models\PortalUser;
 use App\Models\ReminderEvent;
 use App\Models\ReminderMessage;
 use App\Models\ReminderQueueItem;
@@ -257,7 +256,7 @@ final class ReminderDispatcher
         // someone is handed only with that consent.
         $kind = in_array($item->template_type, self::PAYMENT_REMINDER_TYPES, true) ? OutgoingReminder::KIND_PAYMENT_REMINDER : OutgoingReminder::KIND_OPTIONAL_NOTICE;
         $consented = $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE
-            && (bool) PortalUser::query()->where('borrower_id', $loan->borrower_id)->first()?->acceptsElectronicNotices();
+            && (bool) $loan->borrower?->acceptsElectronicNotices();
 
         if (! $driver->reachesNobody() && $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE && ! $consented) {
             return $this->finish($item, 'skipped', 'no_consent', 'The member has not agreed to receive notices electronically', $decision);

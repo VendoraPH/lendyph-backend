@@ -13,7 +13,7 @@ namespace App\Services\Reminders\Drivers;
  * - a payment reminder (under the loan agreement) and a security code the
  *   person asked for are outside the consent;
  * - an optional notice goes only to a member who gave it (`memberConsented`,
- *   from PortalUser::acceptsElectronicNotices()); a real driver refuses one
+ *   from Borrower::acceptsElectronicNotices()); a real driver refuses one
  *   without it.
  *
  * A message that doesn't say what it is counts as an optional notice, so a

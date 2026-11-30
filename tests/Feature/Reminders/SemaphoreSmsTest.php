@@ -6,7 +6,6 @@ use App\Console\Commands\CheckSms;
 use App\Models\AuditLog;
 use App\Models\BorrowerNotificationPreference;
 use App\Models\Loan;
-use App\Models\PortalUser;
 use App\Models\ReminderMessage;
 use App\Models\ReminderSetting;
 use App\Models\ReminderTemplate;
@@ -582,7 +581,7 @@ class SemaphoreSmsTest extends TestCase
         $this->assertSame(['skipped', 'no_consent'], [$item->status, $item->reason_code]);
 
         $second = $this->loanDue('2026-09-15');
-        PortalUser::factory()->create(['borrower_id' => $second->borrower_id, 'ecomm_consent_at' => now()]);
+        $second->borrower->forceFill(['ecomm_consent_at' => now()])->save();
         $this->at('2026-09-15 07:00');
         $this->plan();
         $this->item($second, 'Due today')->update(['template_type' => 'payment_confirmation']);
