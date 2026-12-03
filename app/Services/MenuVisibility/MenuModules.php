@@ -71,6 +71,15 @@ final class MenuModules
             'parent' => null,
             'blocks' => [],
         ],
+        'members.registration_link' => [
+            // The "Member Registration Link" button on All Members (ClickUp
+            // 14zfbg0fb7r): hiding it hides the button only. It owns no page and
+            // no API, so the public registration form and its API stay open.
+            'label' => 'Member Registration Link',
+            'pages' => [],
+            'parent' => 'members',
+            'blocks' => [],
+        ],
         'loans' => [
             // Payments, Collateral, Members, Reports and the dashboards read loans.
             'label' => 'Loans',
@@ -208,6 +217,15 @@ final class MenuModules
             'pages' => ['/audit-trail'],
             'parent' => null,
             'blocks' => ['audit-logs'],
+        ],
+        'data_import' => [
+            // Settings → Data Import and its workbook in Documents (ClickUp
+            // 14zfbg0fb7b). Hidden, its import API answers 404; runs already
+            // staged are kept, and `imports:process` keeps running.
+            'label' => 'Data Import',
+            'pages' => ['/settings/data-import', '/printables/data-template'],
+            'parent' => null,
+            'blocks' => ['imports'],
         ],
     ];
 
