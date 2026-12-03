@@ -154,7 +154,7 @@ class PortalCodesTest extends TestCase
         $portalUser = PortalUser::where('borrower_id', $member->id)->firstOrFail();
         $this->assertSame(PortalUser::STATUS_ACTIVE, $portalUser->status);
         $this->assertNotNull($portalUser->activated_at);
-        $this->assertNotNull($portalUser->ecomm_consent_at);
+        $this->assertNotNull($portalUser->borrower->fresh()->ecomm_consent_at);
         $this->assertSame(PortalTermsVersion::current()->version, $portalUser->terms_version);
         $this->assertSame(PortalCode::STATUS_USED, PortalCode::where('portal_user_id', $portalUser->id)->value('status'));
         $this->assertDatabaseHas('audit_logs', ['action' => 'portal_activated', 'actor_type' => 'member', 'portal_user_id' => $portalUser->id, 'user_id' => null]);
@@ -176,17 +176,18 @@ class PortalCodesTest extends TestCase
             $this->complete($step, $extra)->assertOk();
 
             $portalUser = PortalUser::where('borrower_id', $member->id)->firstOrFail();
-            $this->assertNull($portalUser->ecomm_consent_at);
-            $this->assertFalse($portalUser->acceptsElectronicNotices());
+            $this->assertNull($portalUser->borrower->fresh()->ecomm_consent_at);
+            $this->assertFalse($portalUser->borrower->fresh()->acceptsElectronicNotices());
             $this->assertArrayNotHasKey('ecomm_consent', AuditLog::query()->where('action', 'portal_activated')->where('portal_user_id', $portalUser->id)->firstOrFail()->new_values);
         }
     }
 
     /**
-     * Issuing and verifying lock the portal account, then its codes; so
-     * does redeeming, so a concurrent issue and redeem can't deadlock.
+     * Issuing locks the member, then the portal account, then its codes; so
+     * does redeeming (the consent writer locks the member too), so a
+     * concurrent issue, membership edit and redeem can't deadlock.
      */
-    public function test_redeeming_locks_the_portal_account_before_the_code(): void
+    public function test_redeeming_locks_the_member_then_the_portal_account_then_the_code(): void
     {
         $member = $this->newMember();
         $code = (string) $this->invite($member)->json('data.code');
@@ -203,7 +204,7 @@ class PortalCodesTest extends TestCase
 
         $this->complete($step)->assertOk();
 
-        $this->assertSame(['portal_users', 'portal_codes'], array_slice(array_values(array_unique($locks)), 0, 2), implode(', ', $locks));
+        $this->assertSame(['borrowers', 'portal_users', 'portal_codes'], array_slice(array_values(array_unique($locks)), 0, 3), implode(', ', $locks));
     }
 
     /** A new code issued while the redeem waits for the portal account supersedes the step: the redeem is refused. */

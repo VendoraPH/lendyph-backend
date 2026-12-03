@@ -13,7 +13,7 @@ use App\Notifications\PortalNotice;
  *
  * - every class outside the reminder drivers that sends through them (SMS or
  *   email) is listed here, with why it doesn't depend on the consent. A new
- *   one fails this test until it reads PortalUser::acceptsElectronicNotices()
+ *   one fails this test until it reads Borrower::acceptsElectronicNotices()
  *   (or is shown to be outside the consent) and is added below;
  * - portal notices stay in the portal (the database channel only);
  * - nothing sends mail.
@@ -27,12 +27,14 @@ $root = dirname(__DIR__, 2);
  * @var array<string, string>
  */
 $outsideTheConsent = [
-    'app/Services/Reminders/ReminderDispatcher.php' => 'payment reminders: part of the loan agreement; each member has their own SMS and email switches',
+    'app/Services/Reminders/ReminderDispatcher.php' => 'payment reminders and payment confirmations: transactional, part of the loan agreement; each member has their own SMS and email switches, and any other type is an optional notice that needs the consent (ReminderDispatcher::kindFor())',
     'app/Services/Reminders/Api/DeploymentMode.php' => 'reads which reminder driver is set',
     'app/Services/Portal/Auth/OtpSender.php' => 'a sign-in security code the member asked for',
     'app/Services/Portal/PortalSettings.php' => 'checks a driver can send sign-in codes before OTP is turned on',
     'app/Services/LoanOrigination/Intake/ApplicantOtp.php' => 'a code an applicant asked for on the public form, not a member notice',
     'app/Services/LoanOrigination/Intake/ApplicantSms.php' => 'sends that applicant code',
+    'app/Services/Sms/SemaphoreDriver.php' => 'the SMS driver itself: refuses an optional notice without the member\'s consent (OutgoingReminder::consentAllows())',
+    'app/Console/Commands/CheckSms.php' => 'one test text to a staff number typed on the command line, not a member notice',
 ];
 
 $phpFiles = function (string $folder) use ($root): array {
@@ -105,7 +107,24 @@ it('keeps every notification in the app, sends no mail and opens no other outsid
     }
 
     expect($mail)->toBe([]);
-    // Linda's model driver (the question only) and the virus scanner's socket
-    // to the server's own ClamAV daemon. Neither messages a member.
-    expect($http)->toBe(['app/Services/Linda/Model/AnthropicModel.php', 'app/Services/LoanOrigination/Files/ClamAvScanner.php']);
+    // Linda's model driver (the question only), the virus scanner's socket to
+    // the server's own ClamAV daemon, and the SMS driver, which refuses an
+    // optional notice without the member's consent (OutgoingReminder::consentAllows()).
+    expect($http)->toBe(['app/Services/Linda/Model/AnthropicModel.php', 'app/Services/LoanOrigination/Files/ClamAvScanner.php', 'app/Services/Sms/SemaphoreDriver.php']);
+});
+
+it('lets only the loan applicant code sender mark a text as an applicant code, which skips the reminders switch', function () use ($phpFiles, $code) {
+    $users = [];
+
+    foreach ($phpFiles('app') as $path) {
+        if (in_array($path, ['app/Services/Reminders/Drivers/OutgoingReminder.php', 'app/Services/Sms/SemaphoreDriver.php'], true)) {
+            continue;
+        }
+
+        if (preg_match('/KIND_APPLICATION_CODE|[\'"]application_code[\'"]/', $code($path)) === 1) {
+            $users[] = $path;
+        }
+    }
+
+    expect($users)->toBe(['app/Services/LoanOrigination/Intake/ApplicantOtp.php']);
 });

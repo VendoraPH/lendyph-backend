@@ -43,6 +43,7 @@ it('holds the contract\'s modules, labels and parents, in the side menu\'s order
         ['executive_dashboard', 'Executive Dashboard', null],
         ['linda', 'Linda', null],
         ['members', 'Members', null],
+        ['members.registration_link', 'Member Registration Link', 'members'],
         ['loans', 'Loans', null],
         ['loans.reminders', 'Reminders', 'loans'],
         ['loans.origination', 'Loan Origination', 'loans'],
@@ -63,6 +64,7 @@ it('holds the contract\'s modules, labels and parents, in the side menu\'s order
         ['reports', 'Reports', null],
         ['documents', 'Documents', null],
         ['audit_trail', 'Audit Trail', null],
+        ['data_import', 'Data Import', null],
     ]);
 });
 

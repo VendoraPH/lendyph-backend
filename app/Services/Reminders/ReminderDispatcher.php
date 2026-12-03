@@ -12,6 +12,7 @@ use App\Models\ReminderSetting;
 use App\Models\ReminderTemplate;
 use App\Services\Reminders\Drivers\DriverResolver;
 use App\Services\Reminders\Drivers\DriverResult;
+use App\Services\Reminders\Drivers\LogDriver;
 use App\Services\Reminders\Drivers\OutgoingReminder;
 use App\Services\Reminders\Drivers\ReminderDriver;
 use Illuminate\Database\Eloquent\Collection;
@@ -57,6 +58,19 @@ final class ReminderDispatcher
      * @var array<int, ?ReminderRule>
      */
     private array $rules = [];
+
+    /**
+     * The template types that are transactional (payment reminders and payment
+     * confirmations), sent to every member, outside the consent to electronic
+     * notices. Any other type is an optional notice (kindFor()).
+     */
+    public const TRANSACTIONAL_TYPES = ['upcoming', 'due_today', 'past_due', 'long_past_due', 'partial_payment', 'payment_confirmation'];
+
+    /** What a reminder of $templateType is for (OutgoingReminder::KIND_*). */
+    public static function kindFor(string $templateType): string
+    {
+        return in_array($templateType, self::TRANSACTIONAL_TYPES, true) ? OutgoingReminder::KIND_TRANSACTIONAL : OutgoingReminder::KIND_OPTIONAL_NOTICE;
+    }
 
     public function __construct(
         private readonly ReminderEligibility $eligibility,
@@ -239,6 +253,24 @@ final class ReminderDispatcher
         }
 
         $driver = $this->drivers->for($item->channel);
+
+        // Live sending off: a driver that would reach someone is never handed
+        // the reminder; it is logged as a test message instead.
+        if (config('reminders.live_sending') !== true && ! $driver->reachesNobody()) {
+            $driver = new LogDriver;
+        }
+
+        // Transactional texts are outside the member's consent to electronic
+        // notices; an optional notice (a type added later) goes through a
+        // driver that reaches someone only with that consent.
+        $kind = self::kindFor((string) $item->template_type);
+        $consented = $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE
+            && (bool) $loan->borrower?->acceptsElectronicNotices();
+
+        if (! $driver->reachesNobody() && $kind === OutgoingReminder::KIND_OPTIONAL_NOTICE && ! $consented) {
+            return $this->finish($item, 'skipped', 'no_consent', 'The member has not agreed to receive notices electronically', $decision);
+        }
+
         $smsParts = $item->channel === 'sms' ? SmsParts::count($rendered->body) : null;
         [$message, $slotTaken] = $this->stageMessage($item, $loan, $template, $rendered, $decision, $driver, $smsParts);
 
@@ -266,14 +298,20 @@ final class ReminderDispatcher
                 $rendered->subject,
                 $rendered->body,
                 $smsParts,
+                $kind,
+                $consented,
             ));
         } catch (Throwable $e) {
-            Log::error('A reminder driver threw; the attempt counts as a temporary failure.', [
+            // A driver that reaches someone may have handed the text over
+            // before it threw, so it is never tried again.
+            Log::error('A reminder driver threw.', [
                 'queue_item_id' => $item->id,
                 'driver' => $driver->name(),
                 'exception_class' => $e::class,
             ]);
-            $result = DriverResult::temporaryFailure('driver_error', 'The driver failed');
+            $result = $driver->reachesNobody()
+                ? DriverResult::temporaryFailure('driver_error', 'The driver failed')
+                : DriverResult::notRetried('driver_error', 'The driver failed; not sent again, as it may have been sent', mayHaveSent: true);
         }
 
         return $this->record($item, $message, $loan, $result, $settings, (string) $decision->recipient);
@@ -368,7 +406,7 @@ final class ReminderDispatcher
      */
     private function record(ReminderQueueItem $item, ReminderMessage $message, Loan $loan, DriverResult $result, ReminderSetting $settings, string $recipient): string
     {
-        $sent = ['status' => 'sent', 'sent_at' => now(), 'provider_reference' => $result->reference, 'cost' => $result->cost, 'failure_reason' => null];
+        $sent = ['status' => 'sent', 'sent_at' => now(), 'provider_reference' => $result->reference, 'provider_status' => $result->providerStatus, 'cost' => $result->cost, 'failure_reason' => null];
 
         if (! $this->stillHeld($item)) {
             if ($result->outcome === DriverResult::SENT) {
@@ -404,7 +442,7 @@ final class ReminderDispatcher
             return 'retrying';
         }
 
-        $message->forceFill(['status' => $result->deliveryStatus, 'failure_reason' => $result->reason])->save();
+        $message->forceFill(['status' => $result->deliveryStatus, 'failure_reason' => $result->reason, 'provider_reference' => $result->reference, 'provider_status' => $result->providerStatus])->save();
 
         if ($this->finish($item, 'failed', (string) $result->reasonCode, (string) $result->reason, null, (int) $message->id) === 'lost') {
             return 'lost';
@@ -413,7 +451,7 @@ final class ReminderDispatcher
         if ($result->outcome === DriverResult::PERMANENT) {
             $this->flagContact($loan, $item, $recipient, (string) $result->reason);
             $this->notices->contactInvalid($loan, $item->channel, $recipient, (string) $item->recipient_masked, (string) $result->reason);
-        } elseif ($result->outcome === DriverResult::TEMPORARY) {
+        } elseif (in_array($result->outcome, [DriverResult::TEMPORARY, DriverResult::NOT_RETRIED], true)) {
             $this->notices->failed($loan, $item, (string) $result->reason);
         }
 

@@ -8,6 +8,7 @@ use App\Providers\LoanOriginationServiceProvider;
 use App\Providers\PortalServiceProvider;
 use App\Providers\ReceiptShareServiceProvider;
 use App\Providers\SavingsNoticesServiceProvider;
+use App\Providers\SmsServiceProvider;
 
 return [
     AppServiceProvider::class,
@@ -18,4 +19,5 @@ return [
     ReceiptShareServiceProvider::class,
     CicServiceProvider::class,
     CicRecordsServiceProvider::class,
+    SmsServiceProvider::class,
 ];

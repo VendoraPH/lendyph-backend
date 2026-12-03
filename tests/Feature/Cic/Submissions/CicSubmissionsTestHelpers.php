@@ -10,6 +10,7 @@ use App\Models\User;
 use App\Services\Cic\CicAccess;
 use App\Services\Cic\Contracts\ValidatesCicCapture;
 use FilesystemIterator;
+use Illuminate\Support\Carbon;
 use RuntimeException;
 use SplFileInfo;
 use Symfony\Component\Process\Process;
@@ -134,7 +135,12 @@ trait CicSubmissionsTestHelpers
             '',
         ]));
 
-        $this->gpg($home, ['--batch', '--gen-key', $home.'/params']);
+        // Made a day before the test's own clock, which a test may have frozen
+        // in the past (CicRecordsFixtures::cicOn() freezes it at 2026-11-30):
+        // a key made at the real time would read as created in the future
+        // (CicKeyInspector::NOT_YET_VALID) once the real date passes it.
+        $made = Carbon::now()->utc()->subDay()->format('Ymd\THis');
+        $this->gpg($home, ['--batch', '--faked-system-time', $made, '--gen-key', $home.'/params']);
         $listing = $this->gpg($home, ['--batch', '--with-colons', '--fingerprint', '--list-keys']);
         preg_match('/^fpr:(?:[^:]*:){8}([0-9A-F]{40,64}):/m', $listing, $match);
         $fingerprint = $match[1] ?? throw new RuntimeException('The test key has no fingerprint.');

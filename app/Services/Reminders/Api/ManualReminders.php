@@ -74,7 +74,10 @@ final class ManualReminders
             'blocked_reasons' => array_values(array_unique(array_map(fn (string $reason) => (string) $this->visibility->reason($reason, $contact), [...$assessment['unfit'], ...$assessment['blocked']]))),
             'notes' => $assessment['notes'],
             'allowed_template_types' => $assessment['allowed'],
-            'test_mode' => $this->mode->testMode(),
+            // Logged only when every message this send hands over is logged.
+            'test_mode' => $assessment['channels'] === []
+                ? $this->mode->testMode()
+                : ! in_array(false, array_map(fn (array $one): bool => $this->mode->testMode($one['channel']), $assessment['channels']), true),
         ];
     }
 

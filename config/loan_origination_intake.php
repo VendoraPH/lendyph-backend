@@ -5,10 +5,10 @@
 | Loan origination: the public application's codes and sessions (LO-B2)
 |--------------------------------------------------------------------------
 |
-| No SMS provider is chosen yet (origination question 1), so a code reaches
-| an applicant only through a reminder SMS driver that actually delivers,
-| and only to a number the reminders allow-list permits. Until one exists,
-| no link takes an application.
+| A code reaches an applicant only through a reminder SMS driver that
+| actually delivers (Semaphore, with every gate in config/sms.php open), and
+| only to a number the reminders allow-list permits. Until then, no link
+| takes an application.
 |
 | `LOAN_ORIGINATION_OTP_TEST_CODES` (off by default) is the staging test-code
 | mode: a code asked for on an open link marked as a test by a staff number

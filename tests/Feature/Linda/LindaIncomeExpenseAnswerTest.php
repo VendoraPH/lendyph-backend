@@ -6,6 +6,7 @@ use App\Models\AccountingExpense;
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaPeriod;
 use App\Services\ReportService;
+use Carbon\CarbonImmutable;
 use Tests\Traits\PostsJournals;
 
 /**
@@ -23,6 +24,9 @@ class LindaIncomeExpenseAnswerTest extends LindaTopicTestCase
     protected function setUp(): void
     {
         parent::setUp();
+        // Mid-month, so "this month" is always more than one day: on the 1st it
+        // is that day alone, and Linda rightly reads it "On …", not "From …".
+        $this->travelTo(CarbonImmutable::parse('2026-11-17 10:00', 'Asia/Manila'));
         $this->month = LindaPeriod::named('this_month');
 
         $main = $this->releaseTo($this->member($this->branch, 'Ana', 'Reyes'));

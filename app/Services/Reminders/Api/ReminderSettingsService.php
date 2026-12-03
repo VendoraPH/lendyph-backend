@@ -7,6 +7,7 @@ use App\Models\ReminderBranchSetting;
 use App\Models\ReminderSetting;
 use App\Models\User;
 use App\Services\BranchAccess;
+use App\Services\Sms\SmsGate;
 use Illuminate\Support\Arr;
 use Illuminate\Support\Facades\DB;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -19,7 +20,10 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  * (`has_credentials`), and a blank or absent key keeps the stored one. They
  * are encrypted by the model's casts, hidden from its JSON form and left out
  * of its audit rows. `test_mode` is the deployment's (DeploymentMode), read
- * only: a saved provider never changes a driver, so sending stays log-only.
+ * only: a saved provider never changes a driver. `live_sending` is the
+ * deployment's SMS sign-off state in words (SmsGate::liveSending()): "on",
+ * "off (waiting for sign-off)" or "key missing", from the server's own
+ * environment, never from the settings saved here.
  * `branches` lists the caller's own branches.
  */
 final class ReminderSettingsService
@@ -33,6 +37,7 @@ final class ReminderSettingsService
     public function __construct(
         private readonly DeploymentMode $mode,
         private readonly BranchAccess $branches,
+        private readonly SmsGate $sms,
     ) {}
 
     /**
@@ -45,6 +50,7 @@ final class ReminderSettingsService
         return [
             'enabled' => (bool) $settings->enabled,
             'test_mode' => $this->mode->testMode(),
+            'live_sending' => $this->sms->liveSending(),
             'timezone' => ReminderSetting::TIMEZONE,
             'default_send_time' => ReminderFormat::clock($settings->default_send_time),
             'channels' => ['sms' => (bool) $settings->sms_enabled, 'email' => (bool) $settings->email_enabled],
