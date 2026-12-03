@@ -12,7 +12,10 @@ use App\Services\CsvImport\ImportErrorDigest;
 use App\Services\Linda\LindaHttpError;
 use App\Services\TokenIdleWindow;
 use App\Services\TokenTimeout;
+use App\Support\RateLimiterStore;
+use Illuminate\Cache\RateLimiter as CacheRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\MigrationEnded;
 use Illuminate\Database\Events\MigrationsEnded;
 use Illuminate\Database\Events\MigrationsStarted;
@@ -179,7 +182,14 @@ class AppServiceProvider extends ServiceProvider
 
     public function register(): void
     {
-        //
+        // The rate limiter counts through RateLimiterStore when its cache is the
+        // database, so a deadlock between two requests on the `cache` table is
+        // retried, counting every hit once, instead of answering 500. Built as
+        // CacheServiceProvider builds it, from `cache.limiter`; an extender, so
+        // it applies whenever that deferred provider binds the limiter.
+        $this->app->extend(CacheRateLimiter::class, fn (CacheRateLimiter $limiter, Application $app): CacheRateLimiter => new CacheRateLimiter(
+            RateLimiterStore::for($app->make('cache')->driver($app['config']->get('cache.limiter'))),
+        ));
     }
 
     public function boot(): void
