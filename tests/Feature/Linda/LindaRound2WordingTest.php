@@ -9,6 +9,7 @@ use App\Services\Linda\LindaLookupRequest;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaWording;
 use App\Services\RepaymentService;
+use Carbon\CarbonImmutable;
 
 /**
  * How round 2's answers read: a loan names its product once, an instalment
@@ -19,6 +20,14 @@ use App\Services\RepaymentService;
  */
 class LindaRound2WordingTest extends LindaAnswersTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        // Mid-month, so this month's figures span more than one day: on the 1st
+        // the period is that day alone, and Linda rightly reads it "on …".
+        $this->travelTo(CarbonImmutable::parse('2026-11-17 10:00', 'Asia/Manila'));
+    }
+
     private function answerer(): LindaAnswerer
     {
         return app(LindaAnswerer::class);
