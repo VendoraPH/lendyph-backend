@@ -87,6 +87,9 @@ it('answers 404 for a hidden module\'s prefix and as before once it is shown', f
     'credit-scoring' => ['credit_scoring', fn () => ['GET', '/api/credit-scoring/settings', 'staff']],
     'cda' => ['cda', fn () => ['GET', '/api/cda/periods', 'staff']],
     'portal-admin' => ['member_portal', fn () => ['GET', '/api/portal-admin/settings', 'staff']],
+    'imports' => ['data_import', fn () => ['GET', '/api/imports', 'staff']],
+    'POST imports' => ['data_import', fn () => ['POST', '/api/imports', 'staff', ['kind' => 'members']]],
+    'imports/{run}' => ['data_import', fn () => ['GET', '/api/imports/999999', 'staff']],
     'portal (public)' => ['member_portal', fn () => ['GET', '/api/portal/config', 'none']],
     'portal (member)' => ['member_portal', fn () => ['GET', '/api/portal/dashboard', 'member']],
     'amla' => ['amla', fn () => ['GET', '/api/amla/status', 'staff']],
@@ -163,6 +166,8 @@ it('keeps open what another visible menu needs, with every module hidden', funct
     'roles' => [['GET', '/api/roles', 'staff']],
     'approval workflow settings' => [['GET', '/api/settings/approval-workflow', 'staff']],
     'public branches' => [['GET', '/api/branches/public', 'none']],
+    // Hiding the Member Registration Link hides a button only (ClickUp 14zfbg0fb7r).
+    'public registration' => [['POST', '/api/borrowers', 'none', ['first_name' => 'Rosa']]],
 ]);
 
 it('matches whole segments, never a prefix of one', function () {
