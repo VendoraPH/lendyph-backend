@@ -952,11 +952,11 @@ it('has no path writing an active loan status outside the ones that are accounte
         // lock taken at the top of the transaction. The journal reversal is written before this
         // block and does not move either the lock or the assertion relative to
         // the write. (Sorted as text, so :1054 comes before :430.)
-        'app/Services/RepaymentService.php:1052 — $loan->update([\'status\' => \'defaulted\']);',
-        'app/Services/RepaymentService.php:1054 — $loan->update([\'status\' => $remainingPayments > 0 ? \'ongoing\' : \'released\']);',
+        'app/Services/RepaymentService.php:1059 — $loan->update([\'status\' => \'defaulted\']);',
+        'app/Services/RepaymentService.php:1061 — $loan->update([\'status\' => $remainingPayments > 0 ? \'ongoing\' : \'released\']);',
         // recordRepaymentOnLockedLoan(), which records every payment: released
         // → ongoing. Deliberately UNGUARDED — both are already active, so it
         // cannot add a holder.
-        'app/Services/RepaymentService.php:430 — $loan->update([\'status\' => \'ongoing\']);',
+        'app/Services/RepaymentService.php:437 — $loan->update([\'status\' => \'ongoing\']);',
     ], 'a new writer of an active loan status appeared; open its transaction with CollateralPledgeGuard::lockCollateralsOf() and call CollateralPledgeGuard::assertNoDoublePledge() before the write, or account for it here and say why it cannot add a second active holder');
 });

@@ -13,7 +13,6 @@ use App\Models\Loan;
 use App\Models\Repayment;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchWriteGuard;
-use App\Services\ImportedPaymentsCutoff;
 use App\Services\LikePattern;
 use App\Services\RepaymentService;
 use Illuminate\Http\JsonResponse;
@@ -489,7 +488,7 @@ class RepaymentController extends Controller
                 ]),
             ])),
             new OA\Response(response: 409, description: 'The loan was closed (completed, restructured or voided) since it was read. Reload and try again'),
-            new OA\Response(response: 422, description: 'Validation error, including an `amount_paid` with more than two decimals, a `payment_date` before the loan\'s release date (read in the app timezone), or, on an imported loan, on or before `payments_counted_until`'),
+            new OA\Response(response: 422, description: 'Validation error, including an `amount_paid` with more than two decimals, a `payment_date` after today or before the loan\'s release date (read in the app timezone), or, on an imported loan, on or before `payments_counted_until`'),
             new OA\Response(response: 404, description: 'Loan not found'),
         ],
     )]
@@ -499,7 +498,7 @@ class RepaymentController extends Controller
 
         $validated = request()->validate([
             'amount_paid' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
-            'payment_date' => ['required', 'date', 'date_format:Y-m-d', StoreRepaymentRequest::notBeforeRelease($loan), ImportedPaymentsCutoff::rule($loan)],
+            'payment_date' => StoreRepaymentRequest::paymentDateRules($loan),
         ], DateInputMessages::calendar(['payment_date' => 'payment date']));
 
         $preview = $this->repaymentService->previewAllocation(

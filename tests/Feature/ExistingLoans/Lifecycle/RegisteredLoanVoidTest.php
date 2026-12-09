@@ -246,6 +246,95 @@ class RegisteredLoanVoidTest extends TestCase
         $this->assertFalse($listed[$reversal->id]['reversible']);
     }
 
+    /**
+     * A voided loan owes nothing (D1): its periods stay as history, but every
+     * owed or due figure reads null, as its registration does
+     * (RegistrationPresenter). The contract figures keep their registered
+     * values (D2).
+     */
+    public function test_a_voided_loan_sends_no_owed_or_due_figure_on_the_loan_row(): void
+    {
+        $loan = $this->registered();
+        $before = $this->getJson("/api/loans/{$loan->id}")->assertOk()->json('data');
+        $this->assertSame(2720.0, (float) $before['total_outstanding'], 'setup: the registered loan owes its balances');
+
+        $this->patchJson("/api/loans/{$loan->id}/void")->assertOk();
+
+        $after = $this->getJson("/api/loans/{$loan->id}")->assertOk()->json('data');
+
+        foreach (self::OWED_ON_THE_ROW as $field) {
+            $this->assertArrayHasKey($field, $after);
+            $this->assertNull($after[$field], "{$field} on GET /loans/{id}");
+        }
+
+        $this->assertSame($before['contract_total'], $after['contract_total']);
+        $this->assertSame($before['contract_interest'], $after['contract_interest']);
+        $this->assertNotNull($after['contract_total']);
+    }
+
+    public function test_a_voided_loan_sends_no_owed_or_due_figure_on_the_summary_list_row(): void
+    {
+        $loan = $this->registered();
+        $this->patchJson("/api/loans/{$loan->id}/void")->assertOk();
+
+        $row = collect($this->getJson('/api/loans?view=summary&status=void')->assertOk()->json('data'))->firstWhere('id', $loan->id);
+
+        $this->assertNotNull($row);
+
+        foreach ([...array_diff(self::OWED_ON_THE_ROW, ['outstanding_balance', 'restructurable_balance']), 'next_due_amount', 'insurance_owed'] as $field) {
+            $this->assertArrayHasKey($field, $row);
+            $this->assertNull($row[$field], "{$field} on GET /loans?view=summary");
+        }
+    }
+
+    public function test_a_voided_loan_sends_no_owed_or_due_figure_on_its_summary(): void
+    {
+        $loan = $this->registered();
+        $before = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+        $this->assertSame(2720.0, (float) $before['total_outstanding'], 'setup: the registered loan owes its balances');
+
+        $this->patchJson("/api/loans/{$loan->id}/void")->assertOk();
+
+        $after = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+
+        foreach ([
+            'total_outstanding', 'outstanding_balance', 'outstanding_principal', 'outstanding_interest',
+            'outstanding_penalty', 'penalty_amount', 'insurance_owed', 'restructurable_balance',
+            'overdue_amount', 'next_due_date', 'next_due_amount', 'payoff_amount',
+        ] as $field) {
+            $this->assertArrayHasKey($field, $after);
+            $this->assertNull($after[$field], "{$field} on GET /loans/{id}/summary");
+        }
+
+        $this->assertSame([], $after['advance_presets']);
+        $this->assertSame($before['total_paid'], $after['total_paid'], 'What was paid stays history.');
+    }
+
+    public function test_the_list_totals_leave_a_voided_loan_out(): void
+    {
+        $voided = $this->registered();
+        $this->registered(['external_loan_no' => 'OLD-0002']);
+
+        $this->assertSame(5440.0, (float) $this->getJson('/api/loans')->assertOk()->json('meta.totals.total_outstanding'), 'setup: both loans owe');
+
+        $this->patchJson("/api/loans/{$voided->id}/void")->assertOk();
+
+        $this->assertSame(2720.0, (float) $this->getJson('/api/loans')->assertOk()->json('meta.totals.total_outstanding'));
+        $this->assertSame(2720.0, (float) $this->getJson('/api/loans?view=summary')->assertOk()->json('meta.totals.total_outstanding'));
+
+        $this->getJson('/api/loans?status=void')
+            ->assertOk()
+            ->assertJsonPath('meta.totals.total_outstanding', 0)
+            ->assertJsonPath('meta.totals.overdue_amount', 0)
+            ->assertJsonPath('meta.totals.overdue_count', 0);
+    }
+
+    /** The full row's owed and due figures (D1). */
+    private const OWED_ON_THE_ROW = [
+        'total_outstanding', 'outstanding_principal', 'outstanding_balance', 'penalty_amount', 'overdue_amount',
+        'current_due', 'next_due_date', 'total_payable', 'restructurable_balance', 'insurance_owed',
+    ];
+
     private function assertRefused(Loan $loan, string $sentence): void
     {
         $before = BillableEvent::query()->count();

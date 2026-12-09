@@ -88,6 +88,11 @@ class Loan extends Model
     public const COLLECTIBLE_STATUSES = ['released', 'ongoing', 'defaulted'];
 
     /**
+     * Loans that owe nothing whatever their periods hold (see owesNothing()).
+     */
+    public const OWES_NOTHING_STATUSES = ['void'];
+
+    /**
      * Loans that are out the door and not yet finished with — the portfolio the
      * loans screen's "Active Loans" card counts, and what `?status=active`
      * expands to.
@@ -840,6 +845,14 @@ class Loan extends Model
     public function isRestructure(): bool
     {
         return $this->source_loan_id !== null;
+    }
+
+    /**
+     * A voided loan owes nothing: its periods stay as history, and every owed or due figure on it reads null.
+     */
+    public function owesNothing(): bool
+    {
+        return in_array($this->status, self::OWES_NOTHING_STATUSES, true);
     }
 
     /**
