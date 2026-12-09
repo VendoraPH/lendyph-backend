@@ -81,7 +81,20 @@ final class LoanReleaseFeeService
      */
     public const ITEM_FEE_KEY = 'fee_id';
 
-    /** How onePremiumAtMost()'s refusal counts premiums in words; more reads as digits. */
+    /**
+     * Where a loan stands when its insurance premiums are checked, which
+     * decides the way out a refusal names (premiumClash()): an application
+     * that can still be edited (create, edit, submit, a draft's previews), a
+     * loan in review (each approval step, its previews), or an approved loan
+     * at release.
+     */
+    public const STAGE_APPLICATION = 'application';
+
+    public const STAGE_REVIEW = 'review';
+
+    public const STAGE_RELEASE = 'release';
+
+    /** How premiumClash() counts premiums in words; more reads as digits. */
     private const COUNT_WORDS = [2 => 'two', 3 => 'three', 4 => 'four', 5 => 'five'];
 
     /**
@@ -216,7 +229,7 @@ final class LoanReleaseFeeService
         $net = round((float) $loan->net_proceeds - $charged, 2);
 
         $deductions = array_merge($loan->deductions ?? [], $items);
-        $premiums = self::onePremiumAtMost($deductions);
+        $premiums = self::onePremiumAtMost($deductions, self::stageOf($loan));
 
         $this->assertWithinPrincipal($net, $charged, $total, $loan);
 
@@ -292,36 +305,183 @@ final class LoanReleaseFeeService
      * The insurance premium `$items` carry, refusing more than one (task
      * 14zfbg0fydy, "one insurance premium per release"): a Settings fee and
      * one typed on the application, or two of either. A 422 on `deductions`,
-     * in words, naming each premium, from the release (applyOnRelease()) and
-     * both previews (preview()) alike.
+     * in words, worded for `$stage` (premiumClash()), from the release
+     * (applyOnRelease()) and both previews (preview()) alike.
      *
      * @param  array<array-key, mixed>  $items  a loan's deductions as a release withholds them
      * @return list<array{name: string, centavos: int, fee_id: int|null}> at most one premium
      *
      * @throws ValidationException
      */
-    private static function onePremiumAtMost(array $items): array
+    private static function onePremiumAtMost(array $items, string $stage): array
     {
-        $premiums = self::premiumItems($items);
-        $count = count($premiums);
+        $refusal = self::premiumClash($items, $stage);
 
-        if ($count < 2) {
-            return $premiums;
+        if ($refusal !== null) {
+            throw ValidationException::withMessages(['deductions' => [$refusal]]);
         }
 
-        $each = array_map(
-            fn (array $premium): string => Money::format($premium['centavos']).' from '.($premium['fee_id'] === null ? 'the application' : 'Fees settings'),
-            $premiums,
-        );
-        $last = array_pop($each);
+        return self::premiumItems($items);
+    }
 
-        throw ValidationException::withMessages(['deductions' => [sprintf(
-            "This loan's deductions carry %s insurance premiums (%s and %s). %s",
-            self::COUNT_WORDS[$count] ?? (string) $count,
-            implode(', ', $each),
-            $last,
-            $count === 2 ? 'Remove one before release.' : 'Remove all but one before release.',
-        )]]);
+    /**
+     * Refuse `$loan` while it can still be fixed when its deductions, with the
+     * Settings fees a release of it would add, carry more than one insurance
+     * premium (task 14zfbg0fydy): a 422 on `deductions`, in words, worded for
+     * `$stage`. On create and on an edit that moves the deductions (LoanService,
+     * LoanApprovalEditService), at submit, and at each approval step
+     * (LoanApprovalChainService::approve(), LoanService::approveLocked()), so a
+     * clash never waits until release, when an approved loan can no longer be
+     * edited.
+     *
+     * @throws ValidationException
+     */
+    public function assertOnePremium(Loan $loan, string $stage): void
+    {
+        $refusal = $this->premiumClashFor($loan, $stage);
+
+        if ($refusal !== null) {
+            throw ValidationException::withMessages(['deductions' => [$refusal]]);
+        }
+    }
+
+    /**
+     * assertOnePremium()'s refusal, or null: for the loan form's preview
+     * (LoanService::formPreview()), which shows a refusal in its body while
+     * the form is filled in. `$loan` may be unsaved, carrying what the form
+     * states.
+     */
+    public function premiumClashFor(Loan $loan, string $stage): ?string
+    {
+        return self::premiumClash(array_merge($loan->deductions ?? [], $this->premiumFeeItems($loan)), $stage);
+    }
+
+    /**
+     * The insurance premiums `$loan`'s release would withhold before the
+     * release dialog's own: its deductions' and the Settings fees' a release
+     * adds (premiumItems()). For `insurance:two-premiums-report`'s approved
+     * loans.
+     *
+     * @return list<array{name: string, centavos: int, fee_id: int|null}>
+     */
+    public function premiumsAtRelease(Loan $loan): array
+    {
+        return self::premiumItems(array_merge($loan->deductions ?? [], $this->premiumFeeItems($loan)));
+    }
+
+    /**
+     * The Settings fees named as an insurance premium that a release of
+     * `$loan` would add, as itemsFor() itemises them. Only those are worked
+     * out: a written formula elsewhere in Settings that can't be worked out for
+     * this loan is the release's refusal to make (and its previews'), never a
+     * reason to refuse a create or an edit. One that is a premium itself is
+     * left uncounted here, for the same reason.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function premiumFeeItems(Loan $loan): array
+    {
+        $premiumFees = $this->applicableFees($loan)
+            ->filter(fn (Fee $fee): bool => PostingRules::isInsurancePremium((string) $fee->name))
+            ->values();
+
+        try {
+            return $this->unchargedItems($loan, $premiumFees);
+        } catch (ValidationException $e) {
+            if (! isset($e->errors()['fees'])) {
+                throw $e;
+            }
+
+            return [];
+        }
+    }
+
+    /**
+     * The refusal for `$items` carrying more than one insurance premium, or
+     * null for one or none. Worded for where the loan stands:
+     *
+     * - STAGE_APPLICATION, while it can be edited: what to take out. "This
+     *   product already charges an insurance premium (₱750.00, from Fees
+     *   settings). Remove the one typed in the deductions." Two typed: "The
+     *   deductions carry two insurance premiums (₱750.00 and ₱500.00). Keep
+     *   only one." Two Settings fees: "… Keep only one in Settings → Fees."
+     * - STAGE_REVIEW: the same, plus "Send it back so its deductions can be
+     *   fixed." when a premium typed on the application has to go.
+     * - STAGE_RELEASE: each premium and where it came from, then the way out.
+     *   An approved loan can't be edited: "Void this loan and create it again
+     *   with one premium.", or "Keep only one in Settings → Fees." when every
+     *   premium is a Settings fee.
+     *
+     * @param  array<array-key, mixed>  $items  a loan's deductions, then the Settings fees a release of it adds
+     */
+    private static function premiumClash(array $items, string $stage): ?string
+    {
+        $premiums = self::premiumItems($items);
+
+        if (count($premiums) < 2) {
+            return null;
+        }
+
+        $typed = array_values(array_filter($premiums, fn (array $premium): bool => $premium['fee_id'] === null));
+
+        if ($stage === self::STAGE_RELEASE) {
+            return sprintf(
+                "This loan's deductions carry %s insurance premiums (%s). %s",
+                self::countInWords(count($premiums)),
+                self::joined(array_map(
+                    fn (array $premium): string => Money::format($premium['centavos']).' from '.($premium['fee_id'] === null ? 'the application' : 'Fees settings'),
+                    $premiums,
+                )),
+                $typed === [] ? 'Keep only one in Settings → Fees.' : 'Void this loan and create it again with one premium.',
+            );
+        }
+
+        $settings = array_values(array_filter($premiums, fn (array $premium): bool => $premium['fee_id'] !== null));
+        $amounts = fn (array $list): string => self::joined(array_map(fn (array $premium): string => Money::format($premium['centavos']), $list));
+        $removeTyped = count($typed) === 1 ? 'remove the one typed in the deductions' : 'remove the ones typed in the deductions';
+
+        $refusal = match (count($settings)) {
+            0 => sprintf('The deductions carry %s insurance premiums (%s). Keep only one.', self::countInWords(count($typed)), $amounts($typed)),
+            1 => sprintf('This product already charges an insurance premium (%s, from Fees settings). %s.', $amounts($settings), ucfirst($removeTyped)),
+            default => sprintf(
+                'This product already charges %s insurance premiums (%s, from Fees settings). Keep only one in Settings → Fees%s',
+                self::countInWords(count($settings)),
+                $amounts($settings),
+                $typed === [] ? '.' : ", and {$removeTyped}.",
+            ),
+        };
+
+        return $stage === self::STAGE_REVIEW && $typed !== [] ? $refusal.' Send it back so its deductions can be fixed.' : $refusal;
+    }
+
+    /**
+     * Where `$loan` stands for premiumClash(): a draft is an application, a
+     * loan in review is in review, an approved one is at release.
+     */
+    private static function stageOf(Loan $loan): string
+    {
+        return match ($loan->status) {
+            'draft' => self::STAGE_APPLICATION,
+            'for_review' => self::STAGE_REVIEW,
+            default => self::STAGE_RELEASE,
+        };
+    }
+
+    private static function countInWords(int $count): string
+    {
+        return self::COUNT_WORDS[$count] ?? (string) $count;
+    }
+
+    /**
+     * "₱500.00 and ₱750.00"; three or more: "₱500.00, ₱750.00 and ₱300.00".
+     *
+     * @param  non-empty-list<string>  $parts
+     */
+    private static function joined(array $parts): string
+    {
+        $last = array_pop($parts);
+
+        return $parts === [] ? $last : implode(', ', $parts).' and '.$last;
     }
 
     /**
@@ -339,7 +499,7 @@ final class LoanReleaseFeeService
      */
     public function refuseASecondPremium(Loan $loan): void
     {
-        $premium = self::onePremiumAtMost(array_merge($loan->deductions ?? [], $this->itemsFor($loan)))[0] ?? null;
+        $premium = self::onePremiumAtMost(array_merge($loan->deductions ?? [], $this->itemsFor($loan)), self::STAGE_RELEASE)[0] ?? null;
 
         if ($premium === null) {
             return;
@@ -440,7 +600,7 @@ final class LoanReleaseFeeService
         $items = $this->unchargedItems($loan, $fees);
 
         // One insurance premium per release, fees or not (task 14zfbg0fydy).
-        self::onePremiumAtMost(array_merge($loan->deductions ?? [], $items));
+        self::onePremiumAtMost(array_merge($loan->deductions ?? [], $items), self::STAGE_RELEASE);
 
         if ($items === []) {
             return;

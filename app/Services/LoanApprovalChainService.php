@@ -187,6 +187,13 @@ class LoanApprovalChainService
         return LoanWriteTransaction::run(function () use ($loan, $step, $user, $remarks, $forwardToUserId, $namedStepId) {
             [$loan, $step] = $this->lockAndGuard($loan, $step, $user, $namedStepId);
 
+            // One insurance premium per loan (task 14zfbg0fydy), at every
+            // sign-off, while the loan can still be sent back and fixed.
+            // Re-submitting after a send-back is the application again.
+            app(LoanReleaseFeeService::class)->assertOnePremium($loan, $step->kind === LoanApprovalStep::KIND_SUBMIT
+                ? LoanReleaseFeeService::STAGE_APPLICATION
+                : LoanReleaseFeeService::STAGE_REVIEW);
+
             // Re-submitting after a send-back: a restructure's figures are
             // taken again from what its source owes now.
             if ($step->kind === LoanApprovalStep::KIND_SUBMIT) {

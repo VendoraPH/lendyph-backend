@@ -124,6 +124,10 @@ class LoanService
             'account_officer_id' => $validated['account_officer_id'] ?? null,
         ]);
 
+        // One insurance premium per loan (task 14zfbg0fydy), refused while the
+        // application can still be fixed, never first at release.
+        app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
+
         // `co_maker_ids` are MEMBER ids here — see coMakerIdsForMembers().
         if (! empty($validated['co_maker_ids'])) {
             $coMakerIds = $this->coMakerIdsForMembers($validated['co_maker_ids']);
@@ -806,6 +810,13 @@ class LoanService
 
             $loan->update($validated);
 
+            // One insurance premium per loan (task 14zfbg0fydy), when the edit
+            // moves what decides them: an edit that leaves them alone stays
+            // allowed, as for a rate the product's range has since left.
+            if ($needsRecompute || isset($validated['start_date'])) {
+                app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
+            }
+
             // MEMBER ids only, exactly as createLoan() reads them — see
             // coMakerIdsForMembers(). UpdateLoanRequest previously left this
             // field unvalidated as bare co-maker record ids.
@@ -1090,6 +1101,7 @@ class LoanService
         return LoanWriteTransaction::run(function () use ($loan, $submitter): Loan {
             $this->lockLoanInStatus($loan, 'draft');
             $this->retakeRestructureTerms($loan, 'submission', $submitter ?? auth()->user());
+            app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
 
             $loan->update(['status' => 'for_review']);
 
@@ -1145,6 +1157,7 @@ class LoanService
     {
         $this->guardApproval($loan, $approver);
         $this->retakeRestructureTerms($loan, 'approval', $approver);
+        app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_REVIEW);
 
         $loan->update([
             'status' => 'approved',
@@ -2825,6 +2838,10 @@ class LoanService
      *   items alone would understate it). In the body rather than as a 422,
      *   so the rest of the preview still shows while the form is filled in;
      *   the release and its previews answer that fee's 422.
+     * - `error` also carries the create's and the edit's refusal of more than
+     *   one insurance premium, the stated ones and the configured fees'
+     *   together (LoanReleaseFeeService::premiumClashFor(), task
+     *   14zfbg0fydy), with `net_proceeds` null.
      *
      * @param  array<string, mixed>  $input
      * @return array{items: list<array<string, mixed>>, stated_total: float|int, configured_fees: list<array<string, mixed>>, configured_total: float|int, total_deductions: float|int|null, net_proceeds: float|int|null, error: string|null}
@@ -2842,29 +2859,35 @@ class LoanService
             $stated += $this->toCentavos((float) $item['amount']);
         }
 
+        $fees = app(LoanReleaseFeeService::class);
+        $unsaved = (new Loan)->forceFill([
+            'loan_product_id' => $product->id,
+            'principal_amount' => $principal / 100,
+            // The term a per-month formula fee multiplies by: the form's, in
+            // the unit the saved loan will carry it in.
+            'term' => $input['term'] ?? null,
+            'term_unit' => $terms['term_unit'],
+            // The rate a written formula's Interest Rate reads: the form's,
+            // else the one the saved loan keeps (an edited loan's own, a new
+            // loan's product's), per the rate period it carries.
+            'interest_rate' => $input['interest_rate'] ?? $edited?->interest_rate ?? $product->interest_rate,
+            'interest_rate_frequency' => $terms['interest_rate_frequency'],
+            'start_date' => $input['start_date'] ?? null,
+            'maturity_date' => $maturity?->toDateString(),
+            'deductions' => $items,
+        ]);
         $feeError = null;
 
         try {
-            $configuredFees = app(LoanReleaseFeeService::class)->itemsFor((new Loan)->forceFill([
-                'loan_product_id' => $product->id,
-                'principal_amount' => $principal / 100,
-                // The term a per-month formula fee multiplies by: the form's, in
-                // the unit the saved loan will carry it in.
-                'term' => $input['term'] ?? null,
-                'term_unit' => $terms['term_unit'],
-                // The rate a written formula's Interest Rate reads: the form's,
-                // else the one the saved loan keeps (an edited loan's own, a new
-                // loan's product's), per the rate period it carries.
-                'interest_rate' => $input['interest_rate'] ?? $edited?->interest_rate ?? $product->interest_rate,
-                'interest_rate_frequency' => $terms['interest_rate_frequency'],
-                'start_date' => $input['start_date'] ?? null,
-                'maturity_date' => $maturity?->toDateString(),
-                'deductions' => $items,
-            ]));
+            $configuredFees = $fees->itemsFor($unsaved);
         } catch (ValidationException $e) {
             $feeError = $e->errors()['fees'][0] ?? throw $e;
             $configuredFees = [];
         }
+
+        // What a save of the form refuses (task 14zfbg0fydy), shown here as
+        // the save words it.
+        $twoPremiums = $fees->premiumClashFor($unsaved, LoanReleaseFeeService::STAGE_APPLICATION);
 
         $configured = 0;
 
@@ -2876,6 +2899,7 @@ class LoanService
 
         $error = match (true) {
             $stated > $principal => self::DEDUCTIONS_EXCEED_PRINCIPAL,
+            $twoPremiums !== null => $twoPremiums,
             $feeError !== null => $feeError,
             $total > $principal => LoanReleaseFeeService::overrunMessage($configured / 100, $total / 100, $principal / 100),
             default => null,
@@ -3288,6 +3312,7 @@ class LoanService
 
             $this->lockLoanInStatus($loan, 'draft');
             $this->retakeRestructureTerms($loan, 'submission', $submitter ?? auth()->user());
+            app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
 
             $loan->update(['status' => 'for_review']);
 

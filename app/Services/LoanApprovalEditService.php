@@ -176,7 +176,7 @@ class LoanApprovalEditService
      * @param  array<string, mixed>  $validated  ApprovalEditLoanRequest
      * @return array{loan: Loan, step: LoanApprovalStep, changed: bool, amortization: array<string, mixed>}
      *
-     * @throws ValidationException 422 when the loan isn't in review, is a restructure, or a figure is outside the product's limits
+     * @throws ValidationException 422 when the loan isn't in review, is a restructure, a figure is outside the product's limits, or the edited deductions would carry more than one insurance premium (on `deductions`)
      * @throws AuthorizationException 403 when the pending step isn't the caller's
      */
     public function edit(Loan $loan, array $validated, User $user): array
@@ -211,6 +211,13 @@ class LoanApprovalEditService
 
             if ($new !== []) {
                 $this->save($locked, $new, $coMakerIds, $user);
+            }
+
+            // One insurance premium per loan (task 14zfbg0fydy), when the edit
+            // moves what decides them: the deductions, or the principal, term
+            // or maturity a Settings fee's amount and conditions read.
+            if (array_intersect_key($new, array_flip(['deductions', 'principal_amount', 'term', 'maturity_date'])) !== []) {
+                app(LoanReleaseFeeService::class)->assertOnePremium($locked, LoanReleaseFeeService::STAGE_APPLICATION);
             }
 
             $collateralsChanged = $lockedCollaterals !== null

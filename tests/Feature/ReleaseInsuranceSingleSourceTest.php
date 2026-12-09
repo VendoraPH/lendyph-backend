@@ -9,6 +9,7 @@ use App\Models\Loan;
 use App\Models\LoanProduct;
 use App\Services\DisclosureService;
 use App\Services\LoanService;
+use Illuminate\Support\Facades\DB;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 use Tests\Traits\PostsJournals;
@@ -30,7 +31,9 @@ use Tests\Traits\SetupLendyPH;
  * (`insurance_in_deductions`), and a second premium typed in the dialog is
  * refused (422 on `insurance_premium_percentage`) by the release and by its
  * preview. Deductions that already carry more than one premium are refused
- * at release and in both previews (422 on `deductions`).
+ * at release and in both previews (422 on `deductions`), naming the way out
+ * for an approved loan; create, edit, submit and approval refuse them
+ * earlier (TwoInsurancePremiumsRefusedBeforeReleaseTest).
  */
 class ReleaseInsuranceSingleSourceTest extends TestCase
 {
@@ -148,7 +151,10 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
 
     /**
      * More than one premium in the deductions is refused at release and in
-     * both previews, naming each ("one insurance premium per release").
+     * both previews, naming each ("one insurance premium per release"), and
+     * the way out of an approved loan, which can't be edited any more. Staged
+     * as a loan approved before create, submit and approval refused them:
+     * approved with neither, then given both.
      *
      * @param  list<array{name: string, amount: int, type: string}>|null  $typed  deductions typed on the application
      * @param  array<string, int>  $fees  Settings fees, name => pesos (names are unique, so the second one is spelt differently)
@@ -156,10 +162,20 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
     #[DataProvider('twoPremiums')]
     public function test_deductions_carrying_two_premiums_are_refused_at_release_and_in_both_previews(?array $typed, array $fees, string $refusal): void
     {
+        $loan = $this->approvedLoan(50000);
+
+        if ($typed !== null) {
+            $total = array_sum(array_column($typed, 'amount'));
+            DB::table('loans')->where('id', $loan->id)->update([
+                'deductions' => json_encode(array_map(fn (array $item): array => [...$item, 'original_value' => $item['amount']], $typed)),
+                'total_deductions' => $total,
+                'net_proceeds' => 50000 - $total,
+            ]);
+        }
+
         foreach ($fees as $name => $amount) {
             Fee::create(['name' => $name, 'type' => 'fixed', 'value' => $amount]);
         }
-        $loan = $this->approvedLoan(50000, $typed);
 
         $this->getJson("/api/loans/{$loan->id}/deductions-preview")
             ->assertUnprocessable()
@@ -183,15 +199,15 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
         return [
             'a Settings fee and one typed on the application' => [
                 [$typed(500)], ['Insurance Premium' => 750],
-                "This loan's deductions carry two insurance premiums (₱500.00 from the application and ₱750.00 from Fees settings). Remove one before release.",
+                "This loan's deductions carry two insurance premiums (₱500.00 from the application and ₱750.00 from Fees settings). Void this loan and create it again with one premium.",
             ],
             'two typed on the application' => [
                 [$typed(750), $typed(500)], [],
-                "This loan's deductions carry two insurance premiums (₱750.00 from the application and ₱500.00 from the application). Remove one before release.",
+                "This loan's deductions carry two insurance premiums (₱750.00 from the application and ₱500.00 from the application). Void this loan and create it again with one premium.",
             ],
             'two Settings fees' => [
                 null, ['Insurance Premium' => 750, 'Insurance-Premium' => 300],
-                "This loan's deductions carry two insurance premiums (₱750.00 from Fees settings and ₱300.00 from Fees settings). Remove one before release.",
+                "This loan's deductions carry two insurance premiums (₱750.00 from Fees settings and ₱300.00 from Fees settings). Keep only one in Settings → Fees.",
             ],
         ];
     }
