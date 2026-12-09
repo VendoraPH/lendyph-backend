@@ -19,7 +19,7 @@ final class RegistrationPlan
      * @param  array<string, mixed>  $details  step 2, as saved
      * @param  list<array<string, mixed>>  $engineRows
      * @param  list<array{period_number: int, due_date: string, principal_due: int, interest_due: int}>  $rows
-     * @param  list<array{name: string, type: string, amount: int, status: string}>  $fees
+     * @param  list<array{fee_id: ?int, name: string, type: string, amount: int, status: string}>  $fees  `fee_id` for a catalog fee
      * @param  list<array{index: int, sequence: int, payment_date: string, amount: int, method: string, reference_number: ?string, remarks: ?string}>  $payments
      * @param  list<array{period_number: int, charged_on: string, amount: int, remarks: ?string}>  $penalties
      */
@@ -38,6 +38,26 @@ final class RegistrationPlan
         public readonly string $asOf,
         public readonly int $scbCentavos,
     ) {}
+
+    /**
+     * Step 2's co-makers, as member ids.
+     *
+     * @return list<int>
+     */
+    public function coMakerIds(): array
+    {
+        return RegistrationSecurity::ids($this->details['co_maker_ids'] ?? []);
+    }
+
+    /**
+     * Step 2's collateral, as entered.
+     *
+     * @return list<int>
+     */
+    public function collateralIds(): array
+    {
+        return RegistrationSecurity::ids($this->details['collateral_ids'] ?? []);
+    }
 
     public function principalCentavos(): int
     {
