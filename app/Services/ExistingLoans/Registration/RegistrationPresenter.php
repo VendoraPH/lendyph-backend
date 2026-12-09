@@ -92,14 +92,17 @@ final class RegistrationPresenter
 
     /**
      * One list row. A registered row reads its loan's figures now, from the
-     * loan summary, so it agrees with the loan page.
+     * loan summary, so it agrees with the loan page. A voided row owes nothing
+     * in Lendy, so its `total_outstanding` is null.
      *
      * @return array<string, mixed>
      */
     public function row(ExistingLoanRegistration $registration, ?Loan $loan): array
     {
         $details = $registration->payload['details'] ?? [];
-        $summary = $loan === null ? null : $this->repayments->getLoanSummary($loan);
+        // A voided registration owes nothing in Lendy: no outstanding.
+        $owes = $loan !== null && $registration->status !== ExistingLoanRegistration::STATUS_VOIDED && $loan->status !== 'void';
+        $summary = $owes ? $this->repayments->getLoanSummary($loan) : null;
         $displayStatus = $loan?->displayStatus();
 
         return [
