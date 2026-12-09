@@ -11,6 +11,7 @@ use Illuminate\Database\QueryException;
 use Illuminate\Filesystem\FilesystemAdapter;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use PDOException;
 use ReflectionProperty;
@@ -137,14 +138,39 @@ class StaffAddMemberValidIdRollbackTest extends TestCase
         ];
     }
 
+    /**
+     * The unsaved picture is logged once, naming only the owner and the path
+     * it came from: never a file name or path.
+     */
+    private function assertLoggedOnce(string $source, ?int $ownerId = null): void
+    {
+        Log::shouldHaveReceived('error')->once()->withArgs(
+            function (string $message, array $context) use ($source, $ownerId): bool {
+                $this->assertSame(['owner', 'owner_id', 'source'], array_keys($context));
+                $this->assertSame('member', $context['owner']);
+                $this->assertIsInt($context['owner_id']);
+                if ($ownerId !== null) {
+                    $this->assertSame($ownerId, $context['owner_id']);
+                }
+                $this->assertSame($source, $context['source']);
+                $this->assertStringNotContainsString('.jpg', $message.json_encode($context));
+
+                return true;
+            }
+        );
+    }
+
     public function test_a_disk_that_answers_false_fails_the_create_in_words_and_keeps_nothing(): void
     {
         $before = $this->state();
         $real = $this->diskFailingOnSecondWrite(throws: false);
+        Log::spy();
 
         $this->postJson('/api/borrowers', $this->memberPayload([$this->frontAndBack()]))
             ->assertStatus(503)
             ->assertExactJson(['message' => ValidIdService::STORAGE_FAILED]);
+
+        $this->assertLoggedOnce(ValidIdService::SOURCE_STAFF_CREATE);
 
         $this->assertSame($before, $this->state());
         $this->assertSame([], $real->allFiles());
@@ -173,10 +199,13 @@ class StaffAddMemberValidIdRollbackTest extends TestCase
         $member = Borrower::factory()->create(['branch_id' => $this->branch->id]);
         $before = $this->state();
         $real = $this->diskFailingOnSecondWrite(throws: false);
+        Log::spy();
 
         $this->postJson("/api/borrowers/{$member->id}/valid-ids", $this->frontAndBack())
             ->assertStatus(503)
             ->assertExactJson(['message' => ValidIdService::STORAGE_FAILED]);
+
+        $this->assertLoggedOnce(ValidIdService::SOURCE_ADDED_LATER, $member->id);
 
         $this->assertSame($before, $this->state());
         $this->assertSame([], $real->allFiles());
@@ -193,11 +222,14 @@ class StaffAddMemberValidIdRollbackTest extends TestCase
 
         $before = $this->state();
         $real = $this->diskFailingOnSecondWrite(throws: false);
+        Log::spy();
 
         $this->withHeader('X-Submission-Token', $token)
             ->postJson("/api/borrowers/{$memberId}/valid-ids", $this->frontAndBack())
             ->assertStatus(503)
             ->assertExactJson(['message' => ValidIdService::STORAGE_FAILED]);
+
+        $this->assertLoggedOnce(ValidIdService::SOURCE_PUBLIC_REGISTRATION, $memberId);
 
         $this->assertSame($before, $this->state());
         $this->assertSame([], $real->allFiles());

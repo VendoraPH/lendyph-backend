@@ -159,6 +159,23 @@ class StaffAddMemberValidIdTest extends TestCase
         $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => $ids]))->assertCreated();
     }
 
+    public function test_an_upload_php_refused_is_refused_in_words_never_a_500(): void
+    {
+        // Over upload_max_filesize: PHP keeps no file, so there is nothing to measure.
+        $refused = new UploadedFile('/nonexistent/upload', 'id.pdf', 'application/pdf', UPLOAD_ERR_INI_SIZE, true);
+
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [
+                ['type' => 'passport', 'id_number' => 'P1', 'front_file' => UploadedFile::fake()->image('a.jpg'), 'back_file' => $refused],
+            ],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors', ['valid_ids.0.back_file' => ['The ID\'s back didn\'t upload. Try again with a file of at most 10 MB.']]);
+
+        $this->assertSame(0, $this->memberCount());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
     public function test_one_id_listed_twice_is_refused_on_the_repeated_rows_number(): void
     {
         $this->postJson('/api/borrowers', $this->memberPayload([

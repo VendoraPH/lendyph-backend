@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Borrower;
 use App\Models\CoMaker;
 use App\Models\Document;
+use App\Rules\UniqueWalkInIdNumber;
 use App\Services\Portal\Read\MemberWords;
 use Closure;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -14,6 +15,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
@@ -133,6 +135,12 @@ class ValidIdService
      * A file the disk didn't write (the private disk answers false rather than
      * throwing): nothing of the save is kept.
      */
+    public const SOURCE_STAFF_CREATE = 'staff_create';
+
+    public const SOURCE_ADDED_LATER = 'added_later';
+
+    public const SOURCE_PUBLIC_REGISTRATION = 'public_registration';
+
     public const STORAGE_FAILED = 'We couldn\'t save the ID pictures, so nothing was saved. Please try again.';
 
     /**
@@ -174,7 +182,9 @@ class ValidIdService
         foreach (is_array($ids) ? $ids : [] as $id) {
             foreach (['front_file', 'back_file'] as $side) {
                 $file = is_array($id) ? ($id[$side] ?? null) : null;
-                if ($file instanceof UploadedFile) {
+                // An upload PHP refused (over its size limit, or a full temp
+                // disk) has no file to measure: the per-file rule reports it.
+                if ($file instanceof UploadedFile && $file->isValid()) {
                     $total += (int) $file->getSize();
                 }
             }
@@ -198,7 +208,7 @@ class ValidIdService
         foreach (is_array($ids) ? array_values($ids) : [] as $row => $id) {
             $type = is_array($id) && is_string($id['type'] ?? null) ? mb_strtolower(trim($id['type'])) : '';
             $number = is_array($id) && is_string($id['id_number'] ?? null)
-                ? mb_strtoupper((string) preg_replace('/[\s-]+/u', '', $id['id_number']))
+                ? UniqueWalkInIdNumber::normalise($id['id_number'])
                 : '';
             if ($type === '' || $number === '') {
                 continue;
@@ -294,17 +304,20 @@ class ValidIdService
         $idNumber = $request->input('id_number');
         $isLegacy = $request->hasFile('file');
         $directory = self::directoryFor($owner);
+        // Upload routes take a staff sign-in or a public registration's
+        // submission token (AllowAuthOrSubmissionToken); only staff have a user.
+        $source = $request->user() === null ? self::SOURCE_PUBLIC_REGISTRATION : self::SOURCE_ADDED_LATER;
         $storedPaths = [];
         $documents = [];
 
         try {
-            DB::transaction(function () use ($owner, $request, $directory, $type, $customTypeName, $idNumber, $isLegacy, &$storedPaths, &$documents) {
+            DB::transaction(function () use ($owner, $request, $directory, $type, $customTypeName, $idNumber, $isLegacy, $source, &$storedPaths, &$documents) {
                 if ($isLegacy) {
-                    $documents[] = $this->storeFile($owner, $directory, $request->file('file'), $type, $customTypeName, $idNumber, null, $storedPaths);
+                    $documents[] = $this->storeFile($owner, $directory, $request->file('file'), $type, $customTypeName, $idNumber, null, $storedPaths, $source);
                 } else {
-                    $documents[] = $this->storeFile($owner, $directory, $request->file('front_file'), $type, $customTypeName, $idNumber, 'front', $storedPaths);
+                    $documents[] = $this->storeFile($owner, $directory, $request->file('front_file'), $type, $customTypeName, $idNumber, 'front', $storedPaths, $source);
                     if ($request->hasFile('back_file')) {
-                        $documents[] = $this->storeFile($owner, $directory, $request->file('back_file'), $type, $customTypeName, $idNumber, 'back', $storedPaths);
+                        $documents[] = $this->storeFile($owner, $directory, $request->file('back_file'), $type, $customTypeName, $idNumber, 'back', $storedPaths, $source);
                     }
                 }
             });
@@ -342,9 +355,9 @@ class ValidIdService
             $customTypeName = $type === 'others' ? ($id['custom_type_name'] ?? null) : null;
             $idNumber = (string) $id['id_number'];
 
-            $documents[] = $this->storeFile($member, $directory, $id['front_file'], $type, $customTypeName, $idNumber, 'front', $storedPaths);
+            $documents[] = $this->storeFile($member, $directory, $id['front_file'], $type, $customTypeName, $idNumber, 'front', $storedPaths, self::SOURCE_STAFF_CREATE);
             if (($id['back_file'] ?? null) instanceof UploadedFile) {
-                $documents[] = $this->storeFile($member, $directory, $id['back_file'], $type, $customTypeName, $idNumber, 'back', $storedPaths);
+                $documents[] = $this->storeFile($member, $directory, $id['back_file'], $type, $customTypeName, $idNumber, 'back', $storedPaths, self::SOURCE_STAFF_CREATE);
             }
 
             AuditLogService::log(
@@ -462,13 +475,21 @@ class ValidIdService
     /**
      * @param  list<string>  $storedPaths  every path written so far, removed again if the transaction fails
      */
-    private function storeFile(Borrower|CoMaker $owner, string $directory, UploadedFile $file, string $type, ?string $customTypeName, ?string $idNumber, ?string $side, array &$storedPaths): Document
+    private function storeFile(Borrower|CoMaker $owner, string $directory, UploadedFile $file, string $type, ?string $customTypeName, ?string $idNumber, ?string $side, array &$storedPaths, string $source): Document
     {
         $path = $file->store($directory, 'private');
 
         // The private disk is set not to throw, so a full or unwritable disk
         // answers false. Saving the row anyway would keep an ID with no picture.
         if (! is_string($path) || $path === '') {
+            // A full or unwritable disk is otherwise silent: the 503 isn't
+            // reported. Ids only, never the file's name or path.
+            Log::error('A valid ID picture was not saved: the private disk refused the write.', [
+                'owner' => $owner instanceof Borrower ? 'member' : 'co_maker',
+                'owner_id' => $owner->getKey(),
+                'source' => $source,
+            ]);
+
             throw self::storageFailed();
         }
         $storedPaths[] = $path;
