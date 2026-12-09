@@ -118,7 +118,7 @@ class ExistingLoanRequest extends FormRequest
             'borrower_id' => [
                 'bail', 'required', 'integer',
                 new NotAFormerMember,
-                $this->activeMemberRule(),
+                self::activeMemberRule(),
                 new MemberHasBranch,
                 new MemberBranchTakesNew(BranchWriteGuard::LOANS, $this->user()),
             ],
@@ -208,9 +208,10 @@ class ExistingLoanRequest extends FormRequest
 
     /**
      * An approved member who can take a new loan: never one still waiting for
-     * approval, rejected, inactive or blacklisted.
+     * approval, rejected, inactive or blacklisted. Shared with the Existing
+     * Loans Registration wizard's member step.
      */
-    private function activeMemberRule(): Closure
+    public static function activeMemberRule(): Closure
     {
         return function (string $attribute, mixed $value, Closure $fail): void {
             $member = Borrower::query()->whereKey((int) $value)->first(['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code', 'status']);

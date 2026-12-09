@@ -14,6 +14,7 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use App\Services\Accounting\AutomaticPoster;
 use App\Services\Accounting\Money;
+use App\Services\Billing\BillableEvents;
 use App\Services\Penalties\PenaltyTerms;
 use Brick\Math\BigDecimal;
 use Carbon\Carbon;
@@ -1620,6 +1621,10 @@ class LoanService
             // Placed before the assertion below so that guard stays the last
             // statement in the transaction, as its comment requires.
             app(LoanApprovalChainService::class)->markReleased($loan, $releaser);
+
+            // The CRM's pay-per-loan usage (plan D7): one `loan_release`
+            // event per loan, in this transaction, so a failed release bills nothing.
+            app(BillableEvents::class)->recordRelease($loan);
 
             // `approved` → `released` is a transition INTO Loan::PLEDGING_STATUSES,
             // and it writes no `loan_collaterals` row, so the guard on
