@@ -400,11 +400,13 @@ final class LoanReleaseFeeService
      * The refusal for `$items` carrying more than one insurance premium, or
      * null for one or none. Worded for where the loan stands:
      *
-     * - STAGE_APPLICATION, while it can be edited: what to take out. "This
+     * - STAGE_APPLICATION, while it can be edited: what to take out, naming
+     *   each premium typed on the application by its name and amount. "This
      *   product already charges an insurance premium (₱750.00, from Fees
-     *   settings). Remove the one typed in the deductions." Two typed: "The
-     *   deductions carry two insurance premiums (₱750.00 and ₱500.00). Keep
-     *   only one." Two Settings fees: "… Keep only one in Settings → Fees."
+     *   settings). Remove the one typed in the deductions (Insurance Premium,
+     *   ₱500.00)." Two typed: "The deductions carry two insurance premiums
+     *   (Insurance Premium, ₱750.00; Insurance Premium, ₱500.00). Keep only
+     *   one." Two Settings fees: "… Keep only one in Settings → Fees."
      * - STAGE_REVIEW: the same, plus "Send it back so its deductions can be
      *   fixed." when a premium typed on the application has to go.
      * - STAGE_RELEASE: each premium and where it came from, then the way out.
@@ -438,10 +440,13 @@ final class LoanReleaseFeeService
 
         $settings = array_values(array_filter($premiums, fn (array $premium): bool => $premium['fee_id'] !== null));
         $amounts = fn (array $list): string => self::joined(array_map(fn (array $premium): string => Money::format($premium['centavos']), $list));
-        $removeTyped = count($typed) === 1 ? 'remove the one typed in the deductions' : 'remove the ones typed in the deductions';
+        // Each typed premium by its own name and amount, so the one to take out
+        // is plain; several are set apart by semicolons, as each holds a comma.
+        $typedNamed = implode('; ', array_map(fn (array $premium): string => $premium['name'].', '.Money::format($premium['centavos']), $typed));
+        $removeTyped = (count($typed) === 1 ? 'remove the one typed in the deductions' : 'remove the ones typed in the deductions')." ({$typedNamed})";
 
         $refusal = match (count($settings)) {
-            0 => sprintf('The deductions carry %s insurance premiums (%s). Keep only one.', self::countInWords(count($typed)), $amounts($typed)),
+            0 => sprintf('The deductions carry %s insurance premiums (%s). Keep only one.', self::countInWords(count($typed)), $typedNamed),
             1 => sprintf('This product already charges an insurance premium (%s, from Fees settings). %s.', $amounts($settings), ucfirst($removeTyped)),
             default => sprintf(
                 'This product already charges %s insurance premiums (%s, from Fees settings). Keep only one in Settings → Fees%s',

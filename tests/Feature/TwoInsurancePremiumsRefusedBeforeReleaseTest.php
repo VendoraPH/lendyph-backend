@@ -30,12 +30,12 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
 {
     use SetupLendyPH;
 
-    private const PRODUCT_CHARGES_ONE = 'This product already charges an insurance premium (₱750.00, from Fees settings). Remove the one typed in the deductions.';
+    private const PRODUCT_CHARGES_ONE = 'This product already charges an insurance premium (₱750.00, from Fees settings). Remove the one typed in the deductions (Insurance Premium, ₱500.00).';
 
     private const SEND_IT_BACK = ' Send it back so its deductions can be fixed.';
 
     /** draftUnderAFormulaPremium() once its rate is 4%: the formula premium charges ₱500.00. */
-    private const FORMULA_CHARGES_ONE = 'This product already charges an insurance premium (₱500.00, from Fees settings). Remove the one typed in the deductions.';
+    private const FORMULA_CHARGES_ONE = 'This product already charges an insurance premium (₱500.00, from Fees settings). Remove the one typed in the deductions (Insurance Premium, ₱500.00).';
 
     private Borrower $borrower;
 
@@ -115,11 +115,12 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
         return [
             'two typed' => [
                 [$typed(750), $typed(500)], [],
-                'The deductions carry two insurance premiums (₱750.00 and ₱500.00). Keep only one.',
+                'The deductions carry two insurance premiums (Insurance Premium, ₱750.00; Insurance Premium, ₱500.00). Keep only one.',
             ],
+            // Each typed one by its own name, as stored.
             'one Settings fee and two typed' => [
-                [$typed(500), $typed(200)], ['Insurance Premium' => 750],
-                'This product already charges an insurance premium (₱750.00, from Fees settings). Remove the ones typed in the deductions.',
+                [$typed(500), ['name' => 'INSURANCE PREMIUM', 'amount' => 200, 'type' => 'fixed']], ['Insurance Premium' => 750],
+                'This product already charges an insurance premium (₱750.00, from Fees settings). Remove the ones typed in the deductions (Insurance Premium, ₱500.00; INSURANCE PREMIUM, ₱200.00).',
             ],
             'two Settings fees' => [
                 null, ['Insurance Premium' => 750, 'Insurance-Premium' => 300],
@@ -127,7 +128,7 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
             ],
             'two Settings fees and one typed' => [
                 [$typed(500)], ['Insurance Premium' => 750, 'Insurance-Premium' => 300],
-                'This product already charges two insurance premiums (₱750.00 and ₱300.00, from Fees settings). Keep only one in Settings → Fees, and remove the one typed in the deductions.',
+                'This product already charges two insurance premiums (₱750.00 and ₱300.00, from Fees settings). Keep only one in Settings → Fees, and remove the one typed in the deductions (Insurance Premium, ₱500.00).',
             ],
         ];
     }
