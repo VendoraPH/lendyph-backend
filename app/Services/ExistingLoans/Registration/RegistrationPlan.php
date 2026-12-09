@@ -2,8 +2,11 @@
 
 namespace App\Services\ExistingLoans\Registration;
 
+use App\Enums\TermUnit;
 use App\Models\Loan;
 use App\Models\LoanProduct;
+use App\Services\LoanTermSchedule;
+use Carbon\Carbon;
 
 /**
  * What a registration's saved steps describe, read and checked, before
@@ -42,11 +45,20 @@ final class RegistrationPlan
     /**
      * The day of the month the schedule is anchored to (ScheduleAnchor): the
      * registered schedule's first due date's day, so it follows the First
-     * Payment Date and any Step 4 edit of the due dates.
+     * Payment Date and any Step 4 edit of the due dates. A first due date on
+     * its month's last day may be a capped later day (Feb 28 for the 31st),
+     * so a schedule stepped by calendar month then takes its largest day.
      */
     public function anchorDay(): int
     {
-        return (int) substr((string) $this->rows[0]['due_date'], 8, 2);
+        $first = Carbon::parse((string) $this->rows[0]['due_date']);
+        $termUnit = $this->stub->term_unit instanceof TermUnit ? $this->stub->term_unit->value : (string) $this->stub->term_unit;
+
+        if (! $first->isLastOfMonth() || ! LoanTermSchedule::stepsByCalendarMonth($termUnit, (string) $this->stub->frequency)) {
+            return $first->day;
+        }
+
+        return max(array_map(static fn (array $row): int => Carbon::parse((string) $row['due_date'])->day, $this->rows));
     }
 
     /**

@@ -937,7 +937,7 @@ final class RegistrationRegistrar
      * through Money::toCentavos (which refuses negatives). Never reads an
      * unusable amount as ₱0.00.
      */
-    private static function signedCentavos(string $pesos): int
+    public static function signedCentavos(string $pesos): int
     {
         $pesos = trim($pesos);
         $negative = str_starts_with($pesos, '-');

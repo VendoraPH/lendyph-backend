@@ -8,7 +8,6 @@ use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
 use App\Models\LoanProduct;
 use App\Models\User;
-use App\Services\Accounting\Money;
 use App\Services\Billing\BillableEvents;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\LoanService;
@@ -198,8 +197,8 @@ final class RegistrationPresenter
             'reconciliation' => [
                 'confirmed' => $confirmed !== null && self::same($figures, $confirmed) && RegistrationRegistrar::sameDeductions($plan, $confirmed),
                 'components' => array_map(static function (string $component) use ($figures, $recorded): array {
-                    $computed = (int) Money::toCentavos((string) $figures[RegistrationReplay::COMPONENT_FIGURES[$component]]);
-                    $record = isset($recorded[$component]) ? (int) Money::toCentavos((string) $recorded[$component]) : null;
+                    $computed = RegistrationRegistrar::signedCentavos((string) $figures[RegistrationReplay::COMPONENT_FIGURES[$component]]);
+                    $record = isset($recorded[$component]) ? RegistrationRegistrar::signedCentavos((string) $recorded[$component]) : null;
 
                     return [
                         'component' => $component,

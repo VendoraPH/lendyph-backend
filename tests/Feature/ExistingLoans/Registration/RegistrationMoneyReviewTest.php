@@ -92,9 +92,10 @@ class RegistrationMoneyReviewTest extends TestCase
      * A loan registered with no past payments, so a rebuild starts from the
      * beginning: twelve ₱1,000.00 + ₱360.00 periods, the first unpaid.
      */
-    private function registeredUnpaid(string $released, string $firstPayment): Loan
+    private function registeredUnpaid(string $released, ?string $firstPayment): Loan
     {
-        $id = $this->draft(['date_released' => $released, 'first_payment_date' => $firstPayment], payments: []);
+        $details = ['date_released' => $released] + ($firstPayment === null ? [] : ['first_payment_date' => $firstPayment]);
+        $id = $this->draft($details, payments: []);
         $this->reconcile($id, ['principal' => '12000.00', 'interest' => '4320.00', 'penalty' => '0.00', 'insurance' => '0.00'])->assertOk();
 
         return Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
@@ -306,6 +307,63 @@ class RegistrationMoneyReviewTest extends TestCase
         $this->reconcile($id, $this->matchingRecord())->assertUnprocessable()->assertJsonPath('errors.component.0', $message);
         $this->confirm($id)->assertUnprocessable();
         $this->assertSame(0, Loan::query()->where('registration_id', $id)->count());
+    }
+
+    public function test_a_first_row_capped_at_month_end_anchors_on_the_schedules_largest_day(): void
+    {
+        // Released Jan 31, no First Payment Date: Feb 28, then the 31st, capped.
+        $loan = $this->registeredUnpaid('2026-01-31', null);
+        $this->assertSame(31, (int) $loan->schedule_anchor_day);
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'term_extension',
+            'new_values' => ['additional_terms' => 1],
+            'description' => 'Extend the term',
+        ]);
+
+        $this->assertSame(
+            ['2026-02-28', '2026-03-31', '2026-04-30', '2026-05-31', '2026-06-30'],
+            array_slice($this->rebuiltDueDates($loan, 0), 0, 5),
+        );
+    }
+
+    public function test_a_reduction_to_exactly_zero_is_accepted(): void
+    {
+        $id = $this->draft();
+
+        $this->postJson("/api/existing-loans/registrations/{$id}/adjustments", [
+            'component' => 'interest',
+            'recorded' => '0.00',
+            'reason' => 'The ledger card shows the interest waived in full.',
+            'document_id' => $this->ledgerCard()->id,
+        ])->assertCreated()->assertJsonPath('data.difference', '-720.00');
+
+        $this->assertSame('0.00', $this->preview($id)->assertOk()->json('data.figures.outstanding_interest'));
+        $this->reconcile($id, [...$this->matchingRecord(), 'interest' => '0.00'])->assertOk();
+        $loan = Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+        $this->assertEquals(0.0, $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data.outstanding_interest'));
+    }
+
+    public function test_an_insurance_reduction_below_zero_is_refused_in_words(): void
+    {
+        $id = $this->draft();
+
+        ExistingLoanAdjustment::query()->create([
+            'registration_id' => $id,
+            'component' => 'insurance',
+            'computed' => '75.00',
+            'recorded' => '0.00',
+            'difference' => '-75.00',
+            'reason' => 'The ledger card shows the premium settled.',
+            'document_id' => $this->ledgerCard()->id,
+            'approved_by' => $this->admin->id,
+        ]);
+
+        $this->preview($id)->assertUnprocessable()->assertJsonPath(
+            'errors.component.0',
+            'Lendy\'s insurance premium owed is already ₱0.00, so it can\'t be lowered by ₱75.00. Check the payments and the schedule, then record the adjustment again.',
+        );
+        $this->confirm($id)->assertUnprocessable();
     }
 
     private function ledgerCard(): Document
