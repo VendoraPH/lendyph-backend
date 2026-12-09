@@ -37,6 +37,10 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
  * payment that older data recorded with no void date has no void row, so it
  * stays, or the closing would miss the loan's.
  *
+ * A registered existing loan's history lines come through as its Ledger
+ * states them, marked `historical`: a past payment reads by the cooperative's
+ * own reference and carries its amount and premium like a payment.
+ *
  * Within a day the rows run loan by loan, in release order, each in its own
  * Ledger order, which leaves the day's closing balance the same.
  */
@@ -44,6 +48,9 @@ final class MemberLedgerService
 {
     /** The loan Ledger's kinds that are a payment. */
     private const PAYMENT_KINDS = ['repayment', 'extension_payment'];
+
+    /** A registered existing loan's past payment (LoanLedgerService). */
+    private const HISTORICAL_PAYMENT = 'historical_payment';
 
     public function __construct(private LoanLedgerService $loanLedger) {}
 
@@ -125,25 +132,37 @@ final class MemberLedgerService
 
             $repayment = $row['repayment_id'] === null ? null : $repayments->get($row['repayment_id']);
 
+            $historical = $row['kind'] === self::HISTORICAL_PAYMENT;
+
             $entries[] = [
                 'date' => $row['date'],
                 'order' => $order,
                 'index' => $index,
                 'moved' => $moved,
                 'description' => $row['description'],
-                'reference' => $repayment->receipt_number ?? $reference,
+                // A past payment of a registered existing loan reads by the
+                // cooperative's own reference, when it has one.
+                'reference' => $historical ? ($row['reference_number'] ?? $reference) : ($repayment->receipt_number ?? $reference),
                 'loan_id' => $loan->id,
                 'loan_account_number' => $loan->loan_account_number,
                 'display_number' => $loan->displayNumber(),
                 'kind' => $row['kind'],
                 'repayment_id' => $row['repayment_id'],
-                'payment' => in_array($row['kind'], self::PAYMENT_KINDS, true)
-                    ? [
+                'payment' => match (true) {
+                    $historical => [
+                        'amount_paid' => $row['amount_paid'],
+                        'insurance' => $row['insurance'],
+                        ...($shareCapitalVisible ? ['scb' => $row['scb']] : []),
+                    ],
+                    in_array($row['kind'], self::PAYMENT_KINDS, true) => [
                         'amount_paid' => LoanService::toCentavos((float) $repayment?->amount_paid) / 100,
                         'insurance' => $row['insurance'],
                         ...($shareCapitalVisible ? ['scb' => $row['scb']] : []),
-                    ]
-                    : [],
+                    ],
+                    default => [],
+                },
+                // A registered existing loan's history lines (LoanLedgerService).
+                'historical' => ($row['historical'] ?? false) ? ['historical' => true] : [],
             ];
         }
 
@@ -178,6 +197,7 @@ final class MemberLedgerService
                 'kind' => $entry['kind'],
                 'repayment_id' => $entry['repayment_id'],
                 ...$entry['payment'],
+                ...$entry['historical'],
             ];
         }
 

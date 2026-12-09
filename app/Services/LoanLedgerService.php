@@ -4,6 +4,9 @@ namespace App\Services;
 
 use App\Models\AmortizationSchedule;
 use App\Models\AuditLog;
+use App\Models\ExistingLoanAdjustment;
+use App\Models\HistoricalPayment;
+use App\Models\HistoricalPenaltyCharge;
 use App\Models\Loan;
 use App\Models\LoanAdjustment;
 use App\Models\LoanLedgerEntry;
@@ -14,6 +17,7 @@ use App\Services\Penalties\PenaltyTerms;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
+use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -38,7 +42,16 @@ use Illuminate\Support\Facades\Log;
  *  - `adjustment`: a penalty waiver, the penalty a closure wrote off with a
  *    period, a balance adjustment, a restructure or term extension of the
  *    schedule, a balance moved to a restructured loan, what an imported loan
- *    was paid before the import, and a balance restated to the schedule.
+ *    was paid before the import, and a balance restated to the schedule;
+ *  - on a registered existing loan (Loan::isRegisteredExisting()), its
+ *    history, each line marked `historical`: `historical_payment` (a past
+ *    payment's own parts, from the replay that allocated it, with its method,
+ *    reference and amount) and `historical_penalty` (a penalty the
+ *    cooperative's record shows), each on its own date and titled "Recorded
+ *    at registration", then `reconciliation_adjustment` (each documented
+ *    adjustment's signed change, on the as-of date), then Lendy's own
+ *    activity. The penalty lines Lendy works out leave out what those lines
+ *    already state.
  *
  * Every figure is whole centavos. Payment, void and charge rows state their
  * figures as positive amounts and `kind` says which way they move the
@@ -67,14 +80,17 @@ final class LoanLedgerService
     private const RANKS = [
         'release' => 0,
         'penalty_charge' => 1,
+        'historical_penalty' => 1,
         'imported' => 2,
-        'repayment' => 3,
-        'extension_payment' => 3,
+        'historical_payment' => 2,
+        'reconciliation_adjustment' => 3,
+        'repayment' => 4,
+        'extension_payment' => 4,
         // An extension closes its periods (a write-off row) before it charges
         // the fresh interest, and both carry the same posting time.
-        'adjustment' => 4,
-        'extension_charge' => 5,
-        'void' => 6,
+        'adjustment' => 5,
+        'extension_charge' => 6,
+        'void' => 7,
     ];
 
     /** Adjustments that rebuild the schedule and record no interest figure. */
@@ -84,6 +100,15 @@ final class LoanLedgerService
 
     /** The row of what an imported loan was paid before the import (importedEvents()). */
     public const PAID_BEFORE_IMPORT = 'Paid before the loan was imported';
+
+    /** The title of a registered existing loan's history lines. */
+    public const RECORDED_AT_REGISTRATION = 'Recorded at registration';
+
+    /** The title of a registered existing loan's reconciliation lines. */
+    public const RECONCILED_AT_REGISTRATION = 'Reconciliation adjustment at registration';
+
+    /** @var array<int, array<string, mixed>|null> registrationHistory() by loan id */
+    private array $histories = [];
 
     public function __construct(private LoanService $loanService) {}
 
@@ -108,11 +133,12 @@ final class LoanLedgerService
         $repayments = $loan->repayments()->orderBy('id')->get();
         $closures = $this->closures($adjustments);
         $debits = $entries->where('type', 'debit')->values();
+        $history = $this->registrationHistory($loan);
 
         $events = [
             $this->releaseEvent($loan, $schedules, $adjustments, $debits),
-            ...$this->importedEvents($loan, $schedules, $repayments),
-            ...$this->penaltyEvents($loan, $schedules, $adjustments, $closures),
+            ...($history === null ? $this->importedEvents($loan, $schedules, $repayments) : $this->historyEvents($loan, $history)),
+            ...$this->penaltyEvents($loan, $schedules, $adjustments, $closures, $history),
             ...$this->paymentEvents($repayments, $adjustments, $entries),
             ...$this->extensionChargeEvents($debits),
             ...$this->adjustmentEvents($loan, $adjustments, $closures),
@@ -193,8 +219,11 @@ final class LoanLedgerService
         $firstRebuild = $adjustments->first(fn (LoanAdjustment $a) => in_array($a->adjustment_type, self::REBUILD_TYPES, true));
 
         if ($firstRebuild === null && $loan->restructured_at === null) {
+            // A registered loan's interest reconciliation moved its open
+            // periods' interest: its own Ledger line states it.
             return $schedules->sum(fn (AmortizationSchedule $s): int => $this->centavos($s->interest_due))
-                - $debits->sum(fn (LoanLedgerEntry $e): int => $this->centavos($e->amount));
+                - $debits->sum(fn (LoanLedgerEntry $e): int => $this->centavos($e->amount))
+                - ($this->registrationHistory($loan)['reconciled']['interest'] ?? 0);
         }
 
         $original = $loan->replicate();
@@ -216,7 +245,7 @@ final class LoanLedgerService
 
     /**
      * On a loan migrated in from an existing book, what its periods were paid
-     * before the import, which no repayment here records: PaidBeforeImport,
+     * before the import, which no repayment here records: PaidBeforeLendy,
      * the figure Total Paid adds on every screen.
      *
      * @param  EloquentCollection<int, AmortizationSchedule>  $schedules
@@ -225,7 +254,7 @@ final class LoanLedgerService
      */
     private function importedEvents(Loan $loan, EloquentCollection $schedules, EloquentCollection $repayments): array
     {
-        $paid = PaidBeforeImport::forLoan($loan, $schedules, $repayments);
+        $paid = PaidBeforeLendy::forLoan($loan, $schedules, $repayments);
         $effect = [];
 
         foreach (['principal', 'interest', 'penalty'] as $column) {
@@ -257,12 +286,17 @@ final class LoanLedgerService
      * deleted is charged what its waiver or closure recorded, on that
      * adjustment's day.
      *
+     * On a registered existing loan the periods also carry the penalties
+     * stated before Lendy (lessStatedBeforeLendy()), which their own lines show, so
+     * only what Lendy charged is laid out here.
+     *
      * @param  EloquentCollection<int, AmortizationSchedule>  $schedules
      * @param  EloquentCollection<int, LoanAdjustment>  $adjustments
      * @param  array<int, array{waived: array<int, int>, written_off: array<int, int>, periods: array<int, int>}>  $closures
+     * @param  array<string, mixed>|null  $history  registrationHistory()
      * @return list<array<string, mixed>>
      */
-    private function penaltyEvents(Loan $loan, EloquentCollection $schedules, EloquentCollection $adjustments, array $closures): array
+    private function penaltyEvents(Loan $loan, EloquentCollection $schedules, EloquentCollection $adjustments, array $closures, ?array $history = null): array
     {
         $recorded = [];
         $periodNumbers = [];
@@ -283,10 +317,20 @@ final class LoanLedgerService
         $today = Carbon::today();
         $releasedAt = Carbon::parse($loan->released_at);
         $schedules->loadMissing(['postedPrincipalPayments', 'voidedPrincipalPayments', 'principalChanges']);
+        $ordered = $schedules->sortBy('period_number')->values();
+        $charges = [];
 
-        foreach ($schedules->sortBy('period_number') as $schedule) {
-            $charged = $this->centavos($schedule->penalty_amount) + ($recorded[$schedule->id] ?? 0);
+        foreach ($ordered as $schedule) {
+            $charges[$schedule->id] = $this->centavos($schedule->penalty_amount) + ($recorded[$schedule->id] ?? 0);
             unset($recorded[$schedule->id]);
+        }
+
+        if ($history !== null) {
+            $charges = $this->lessStatedBeforeLendy($loan, $ordered, $charges, $history);
+        }
+
+        foreach ($ordered as $schedule) {
+            $charged = $charges[$schedule->id];
 
             if ($charged <= 0) {
                 continue;
@@ -309,6 +353,53 @@ final class LoanLedgerService
         }
 
         return $events;
+    }
+
+    /**
+     * Each period's penalty total less what was stated before Lendy, so what
+     * is left is what Lendy charged: the penalties the cooperative's record
+     * shows (their own `historical_penalty` lines), and the penalty
+     * reconciliation (its `reconciliation_adjustment` line).
+     *
+     * The reconciliation spread its difference over the open periods by what
+     * each still owed, and only its total is recorded. A period due before
+     * the as-of date is never charged by Lendy, so whatever it carries beyond
+     * its recorded penalties is the reconciliation's share. What is left of
+     * the difference comes off the later periods in period order, never
+     * taking one below zero; anything beyond that lands on the schedule's
+     * restated row (landOnTheSchedule()).
+     *
+     * @param  Collection<int, AmortizationSchedule>  $ordered  the periods in period order
+     * @param  array<int, int>  $charges  centavos by schedule id
+     * @param  array<string, mixed>  $history  registrationHistory()
+     * @return array<int, int> centavos by schedule id
+     */
+    private function lessStatedBeforeLendy(Loan $loan, Collection $ordered, array $charges, array $history): array
+    {
+        $baseline = $loan->imported_arrears_baseline === null ? null : Carbon::parse($loan->imported_arrears_baseline);
+        $reconciled = $history['reconciled']['penalty'];
+
+        foreach ($ordered as $schedule) {
+            $charges[$schedule->id] -= $history['penalties_by_period'][(int) $schedule->period_number] ?? 0;
+
+            if (! AmortizationSchedule::isPenalisable($baseline, $schedule->due_date)) {
+                $reconciled -= $charges[$schedule->id];
+                $charges[$schedule->id] = 0;
+            }
+        }
+
+        foreach ($ordered as $schedule) {
+            if ($reconciled === 0) {
+                break;
+            }
+
+            $charged = $charges[$schedule->id];
+            $share = $reconciled > 0 ? min($reconciled, max(0, $charged)) : max($reconciled, min(0, $charged));
+            $charges[$schedule->id] -= $share;
+            $reconciled -= $share;
+        }
+
+        return $charges;
     }
 
     /**
@@ -448,6 +539,118 @@ final class LoanLedgerService
             'description' => $description,
             'penalty' => $charged,
         ], ['penalty' => $charged]);
+    }
+
+    /**
+     * A registered existing loan's history, or null for any other loan: its
+     * past payments and recorded penalties, and its documented
+     * reconciliation adjustments with each component's signed difference
+     * (centavos). Written once at registration and never changed, so it is
+     * read once per loan.
+     *
+     * @return array{payments: EloquentCollection<int, HistoricalPayment>, penalties: EloquentCollection<int, HistoricalPenaltyCharge>, penalties_by_period: array<int, int>, adjustments: EloquentCollection<int, ExistingLoanAdjustment>, reconciled: array{principal: int, interest: int, penalty: int, insurance: int}}|null
+     */
+    public function registrationHistory(Loan $loan): ?array
+    {
+        if (! $loan->isRegisteredExisting() || $loan->registration_id === null) {
+            return null;
+        }
+
+        if (array_key_exists($loan->id, $this->histories)) {
+            return $this->histories[$loan->id];
+        }
+
+        $penalties = HistoricalPenaltyCharge::query()->where('loan_id', $loan->id)->orderBy('charged_on')->orderBy('id')->get();
+        $adjustments = ExistingLoanAdjustment::query()->where('registration_id', $loan->registration_id)->orderBy('id')->get();
+        $byPeriod = [];
+        $reconciled = ['principal' => 0, 'interest' => 0, 'penalty' => 0, 'insurance' => 0];
+
+        foreach ($penalties as $penalty) {
+            $byPeriod[(int) $penalty->period_number] = ($byPeriod[(int) $penalty->period_number] ?? 0) + $this->centavos($penalty->amount);
+        }
+
+        foreach ($adjustments as $adjustment) {
+            $reconciled[$adjustment->component] += $this->centavos($adjustment->difference);
+        }
+
+        return $this->histories[$loan->id] = [
+            'payments' => HistoricalPayment::query()->where('loan_id', $loan->id)->orderBy('sequence')->get(),
+            'penalties' => $penalties,
+            'penalties_by_period' => $byPeriod,
+            'adjustments' => $adjustments,
+            'reconciled' => $reconciled,
+        ];
+    }
+
+    /**
+     * A registered existing loan's history lines (plan §6.1): each past
+     * payment and each penalty the record shows, on its own date, titled
+     * "Recorded at registration"; then each documented reconciliation
+     * adjustment on the as-of date, after anything recorded that day and
+     * before Lendy's own activity.
+     *
+     * @param  array<string, mixed>  $history  registrationHistory()
+     * @return list<array<string, mixed>>
+     */
+    private function historyEvents(Loan $loan, array $history): array
+    {
+        $events = [];
+
+        foreach ($history['penalties'] as $penalty) {
+            $amount = $this->centavos($penalty->amount);
+            $events[] = $this->event($penalty->charged_on, null, 'historical_penalty', (int) $penalty->id, [
+                'kind' => 'historical_penalty',
+                'historical' => true,
+                'description' => self::RECORDED_AT_REGISTRATION.": late penalty, period {$penalty->period_number}",
+                'remarks' => $penalty->remarks,
+                'penalty' => $amount,
+            ], ['penalty' => $amount]);
+        }
+
+        foreach ($history['payments'] as $payment) {
+            $parts = [
+                'principal' => $this->centavos($payment->principal_applied),
+                'interest' => $this->centavos($payment->interest_applied),
+                'penalty' => $this->centavos($payment->penalty_applied),
+                'insurance' => $this->centavos($payment->insurance_applied),
+            ];
+
+            $events[] = $this->event($payment->payment_date, null, 'historical_payment', (int) $payment->sequence, [
+                'kind' => 'historical_payment',
+                'historical' => true,
+                'historical_payment_id' => (int) $payment->id,
+                'description' => trim(self::RECORDED_AT_REGISTRATION.': payment '.($payment->reference_number ?? '')),
+                'payment_method' => $payment->method,
+                'payment_method_label' => ReportService::paymentMethodLabel($payment->method),
+                'reference_number' => $payment->reference_number,
+                'remarks' => $payment->remarks,
+                'amount_paid' => $this->centavos($payment->amount),
+                'overpayment' => $this->centavos($payment->overpayment),
+                ...$parts,
+            ], ['principal' => -$parts['principal'], 'interest' => -$parts['interest'], 'penalty' => -$parts['penalty']]);
+        }
+
+        // On the as-of date, after the day's history: at the registration
+        // itself when it was made that day, else at the day's end.
+        $asOf = Carbon::parse($loan->imported_arrears_baseline)->startOfDay();
+        $registeredAt = $loan->registered_at === null ? null : Carbon::parse($loan->registered_at);
+        $at = $registeredAt !== null && $registeredAt->isSameDay($asOf) ? $registeredAt : $asOf->copy()->endOfDay();
+
+        foreach ($history['adjustments'] as $adjustment) {
+            $difference = $this->centavos($adjustment->difference);
+            $effect = $adjustment->component === 'insurance' ? [] : [$adjustment->component => $difference];
+
+            $events[] = $this->event($asOf, $at, 'reconciliation_adjustment', (int) $adjustment->id, [
+                'kind' => 'reconciliation_adjustment',
+                'historical' => true,
+                'existing_loan_adjustment_id' => (int) $adjustment->id,
+                'description' => self::RECONCILED_AT_REGISTRATION.': '.ExistingLoanAdjustment::COMPONENT_WORDS[$adjustment->component],
+                'remarks' => $adjustment->reason,
+                $adjustment->component => $difference,
+            ], $effect);
+        }
+
+        return $events;
     }
 
     /**
@@ -700,6 +903,7 @@ final class LoanLedgerService
                 'penalty' => $row['penalty'] / 100,
                 'insurance' => $row['insurance'] / 100,
                 'scb' => $row['scb'] / 100,
+                ...$this->historyFields($row),
                 'balances' => [
                     'principal' => $balance['principal'] / 100,
                     'interest' => $balance['interest'] / 100,
@@ -718,6 +922,39 @@ final class LoanLedgerService
                 'scb' => max(0, $balance['scb']) / 100,
             ],
         ];
+    }
+
+    /**
+     * A history line's own fields (historyEvents()), money in pesos. Other
+     * rows carry none of them.
+     *
+     * @param  array<string, mixed>  $row
+     * @return array<string, mixed>
+     */
+    private function historyFields(array $row): array
+    {
+        if (! ($row['historical'] ?? false)) {
+            return [];
+        }
+
+        $fields = ['historical' => true, 'remarks' => $row['remarks'] ?? null];
+
+        if ($row['kind'] === 'historical_payment') {
+            $fields += [
+                'historical_payment_id' => $row['historical_payment_id'],
+                'payment_method' => $row['payment_method'],
+                'payment_method_label' => $row['payment_method_label'],
+                'reference_number' => $row['reference_number'],
+                'amount_paid' => $row['amount_paid'] / 100,
+                'overpayment' => $row['overpayment'] / 100,
+            ];
+        }
+
+        if ($row['kind'] === 'reconciliation_adjustment') {
+            $fields['existing_loan_adjustment_id'] = $row['existing_loan_adjustment_id'];
+        }
+
+        return $fields;
     }
 
     /**

@@ -26,7 +26,7 @@ use App\Models\User;
  * - `total_paid`: every posted (not voided) payment on the member's loans,
  *   insurance premium included; `insurance_paid` is the premium inside it.
  *   On a loan the CSV importer brought in, it adds what the file says was paid
- *   before the import (PaidBeforeImport), as each loan's Total Paid does;
+ *   before the import (PaidBeforeLendy), as each loan's Total Paid does;
  *   `paid_before_import` is that part.
  * - `counts`: the member's loans per status, every status present, and
  *   `current_loans`, the loans in Loan::ACTIVE_STATUSES.
@@ -108,9 +108,10 @@ class BorrowerLoanSummaryService
             ->selectRaw('COALESCE(SUM(amount_paid), 0) as amount_paid, COALESCE(SUM(insurance_applied), 0) as insurance_applied')
             ->first();
 
-        $paidBeforeImport = array_sum(PaidBeforeImport::totalsByLoan(
+        $before = PaidBeforeLendy::partsByLoan(
             $visible($borrower->loans())->reorder()->pluck('loans.id')->map(fn (mixed $id): int => (int) $id)->all(),
-        ));
+        );
+        $paidBeforeImport = array_sum(array_column($before, 'total'));
 
         return [
             'total_borrowed' => $borrowed / 100,
@@ -119,7 +120,8 @@ class BorrowerLoanSummaryService
             'overdue_amount' => $owed['overdue_amount'],
             'total_paid' => (LoanService::toCentavos((float) $paid->amount_paid) + $paidBeforeImport) / 100,
             'paid_before_import' => $paidBeforeImport / 100,
-            'insurance_paid' => LoanService::toCentavos((float) $paid->insurance_applied) / 100,
+            // A registered existing loan's past payments collected premium too.
+            'insurance_paid' => (LoanService::toCentavos((float) $paid->insurance_applied) + array_sum(array_column($before, 'insurance'))) / 100,
             'current_loans' => array_sum(array_intersect_key($counts, array_flip(Loan::ACTIVE_STATUSES))),
             'counts' => $counts,
         ];

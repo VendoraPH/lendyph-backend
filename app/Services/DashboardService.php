@@ -220,6 +220,9 @@ class DashboardService
             ->join('borrowers', 'loans.borrower_id', '=', 'borrowers.id')
             ->whereDate('amortization_schedules.due_date', $targetDate)
             ->whereIn('loans.status', ['released', 'ongoing'])
+            // A registered existing loan's periods before its as-of date were
+            // due under the old books (ReportService::outsideRegisteredHistorySql()).
+            ->whereRaw(ReportService::outsideRegisteredHistorySql())
             ->when($branchIds !== null, fn ($q) => $q->whereIn('loans.branch_id', $branchIds))
             // A period with nothing due (closed by an adjustment) is not a due.
             ->where('amortization_schedules.total_due', '>', 0)

@@ -6,7 +6,9 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Concerns\DateInputMessages;
 use App\Http\Requests\Repayment\StoreRepaymentRequest;
 use App\Http\Requests\Repayment\VoidRepaymentRequest;
+use App\Http\Resources\HistoricalPaymentResource;
 use App\Http\Resources\RepaymentResource;
+use App\Models\HistoricalPayment;
 use App\Models\Loan;
 use App\Models\Repayment;
 use App\Services\BranchAccess;
@@ -44,6 +46,24 @@ class RepaymentController extends Controller
                 description: 'Paginated global repayment list, newest payment date first. Every row is the full `Repayment`, allocation breakdown included — the same object GET /api/repayments/{repayment} returns — so rows never need fetching one by one. `per_page` is clamped at 100.',
                 content: new OA\JsonContent(properties: [
                     new OA\Property(property: 'data', type: 'array', items: new OA\Items(ref: '#/components/schemas/Repayment')),
+                    new OA\Property(property: 'historical_payments', type: 'array', items: new OA\Items(properties: [
+                        new OA\Property(property: 'id', type: 'integer'),
+                        new OA\Property(property: 'historical', type: 'boolean', example: true),
+                        new OA\Property(property: 'label', type: 'string', example: 'Recorded at registration'),
+                        new OA\Property(property: 'sequence', type: 'integer'),
+                        new OA\Property(property: 'payment_date', type: 'string', format: 'date'),
+                        new OA\Property(property: 'amount', type: 'string', example: '1600.00'),
+                        new OA\Property(property: 'method', type: 'string'),
+                        new OA\Property(property: 'method_label', type: 'string'),
+                        new OA\Property(property: 'reference_number', type: 'string', nullable: true),
+                        new OA\Property(property: 'remarks', type: 'string', nullable: true),
+                        new OA\Property(property: 'principal_applied', type: 'string'),
+                        new OA\Property(property: 'interest_applied', type: 'string'),
+                        new OA\Property(property: 'penalty_applied', type: 'string'),
+                        new OA\Property(property: 'insurance_applied', type: 'string'),
+                        new OA\Property(property: 'overpayment', type: 'string'),
+                        new OA\Property(property: 'allocations', type: 'array', items: new OA\Items(type: 'object')),
+                    ])),
                     new OA\Property(property: 'links', type: 'object', properties: [
                         new OA\Property(property: 'first', type: 'string', nullable: true),
                         new OA\Property(property: 'last', type: 'string', nullable: true),
@@ -219,7 +239,7 @@ class RepaymentController extends Controller
         responses: [
             new OA\Response(
                 response: 200,
-                description: "Paginated list of the loan's repayments, OLDEST payment date first. Every row is the full `Repayment`, allocation breakdown included — the same object GET /api/repayments/{repayment} returns — so rows never need fetching one by one. `per_page` defaults to 15 and is clamped at 100; follow `meta.last_page` to read them all.",
+                description: "Paginated list of the loan's repayments, OLDEST payment date first. Every row is the full `Repayment`, allocation breakdown included — the same object GET /api/repayments/{repayment} returns — so rows never need fetching one by one, with `historical` false. `per_page` defaults to 15 and is clamped at 100; follow `meta.last_page` to read them all. `historical_payments` lists, unpaginated and oldest first, a registered existing loan's payments from before Lendy (`historical` true, label \"Recorded at registration\"): its own dates, amounts, method, reference and the parts the release engine allocated. They are never receipts: GET /api/repayments and receipts never list them. Empty on any other loan.",
                 content: new OA\JsonContent(properties: [
                     new OA\Property(property: 'data', type: 'array', items: new OA\Items(ref: '#/components/schemas/Repayment')),
                     new OA\Property(property: 'links', type: 'object', properties: [
@@ -270,7 +290,16 @@ class RepaymentController extends Controller
             ->orderBy('id')
             ->paginate(min($perPage, 100));
 
-        return RepaymentResource::collection($repayments);
+        // A registered existing loan's past payments (plan §6.1), oldest
+        // first, beside its receipts: never receipts themselves, so never
+        // paginated with them. Empty on any other loan.
+        return RepaymentResource::collection($repayments)->additional([
+            'historical_payments' => HistoricalPaymentResource::collection(
+                $loan->isRegisteredExisting()
+                    ? HistoricalPayment::query()->where('loan_id', $loan->id)->orderBy('sequence')->get()
+                    : collect(),
+            )->resolve(),
+        ]);
     }
 
     #[OA\Post(
