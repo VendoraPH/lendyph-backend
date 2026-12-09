@@ -25,6 +25,12 @@ use Carbon\Carbon;
  * its own figure, `totals.insurance_owed`, and `totals.balance` is the
  * periods' balance plus it: the footer equals Current Outstanding
  * (`summary.outstanding_balance`), premium included.
+ *
+ * A voided loan owes nothing (Loan::owesNothing()): its periods stay as
+ * history, so each period's and the totals' due, charged and paid figures keep
+ * their values, while every still-owed figure (each `balance`,
+ * `totals.insurance_owed` and `totals.overdue`) reads null and no period is
+ * late, as the loan summary sends them.
  */
 class AmortizationBalanceService
 {
@@ -36,19 +42,19 @@ class AmortizationBalanceService
      *         due_date: string,
      *         status: string,
      *         is_late: bool,
-     *         principal: array{due: float, paid: float, balance: float},
-     *         interest: array{due: float, paid: float, balance: float},
-     *         penalty: array{charged: float, paid: float, balance: float},
-     *         balance: float,
+     *         principal: array{due: float, paid: float, balance: ?float},
+     *         interest: array{due: float, paid: float, balance: ?float},
+     *         penalty: array{charged: float, paid: float, balance: ?float},
+     *         balance: ?float,
      *     }>,
      *     totals: array{
-     *         principal: array{due: float, paid: float, balance: float},
-     *         interest: array{due: float, paid: float, balance: float},
-     *         penalty: array{charged: float, paid: float, balance: float},
+     *         principal: array{due: float, paid: float, balance: ?float},
+     *         interest: array{due: float, paid: float, balance: ?float},
+     *         penalty: array{charged: float, paid: float, balance: ?float},
      *         paid: float,
-     *         insurance_owed: float,
-     *         balance: float,
-     *         overdue: float,
+     *         insurance_owed: ?float,
+     *         balance: ?float,
+     *         overdue: ?float,
      *     },
      * }
      */
@@ -61,8 +67,9 @@ class AmortizationBalanceService
             ->selectRaw(AmortizationSchedule::remainingPenaltySql().' as penalty_balance')
             ->get();
 
-        $late = AmortizationSchedule::lateUnpaid($schedules, $loan->grace_period_days, Carbon::today())
-            ->keyBy('id');
+        $late = $loan->owesNothing()
+            ? collect()
+            : AmortizationSchedule::lateUnpaid($schedules, $loan->grace_period_days, Carbon::today())->keyBy('id');
 
         $periods = $schedules->map(fn (AmortizationSchedule $schedule): array => [
             'id' => $schedule->id,
@@ -96,7 +103,7 @@ class AmortizationBalanceService
         $penaltyBalance = (float) $schedules->sum(fn (AmortizationSchedule $s) => (float) $s->penalty_balance);
         $insuranceOwed = max(0, LoanService::toCentavos((float) $loan->insurance_remaining_balance));
 
-        return [
+        $balances = [
             'periods' => $periods,
             'totals' => [
                 'principal' => [
@@ -119,6 +126,36 @@ class AmortizationBalanceService
                 'balance' => (LoanService::toCentavos($principalBalance) + LoanService::toCentavos($interestBalance)
                     + LoanService::toCentavos($penaltyBalance) + $insuranceOwed) / 100,
                 'overdue' => round($late->sum(fn (AmortizationSchedule $s) => $this->periodBalance($s)), 2),
+            ],
+        ];
+
+        return $loan->owesNothing() ? $this->withNothingOwed($balances) : $balances;
+    }
+
+    /**
+     * The same figures with every still-owed one null: each component's and
+     * each period's `balance`, the premium owed and the overdue total.
+     *
+     * @param  array{periods: list<array<string, mixed>>, totals: array<string, mixed>}  $balances
+     * @return array{periods: list<array<string, mixed>>, totals: array<string, mixed>}
+     */
+    private function withNothingOwed(array $balances): array
+    {
+        $owesNothing = static function (array $figures): array {
+            foreach (['principal', 'interest', 'penalty'] as $part) {
+                $figures[$part]['balance'] = null;
+            }
+            $figures['balance'] = null;
+
+            return $figures;
+        };
+
+        return [
+            'periods' => array_map($owesNothing, $balances['periods']),
+            'totals' => [
+                ...$owesNothing($balances['totals']),
+                'insurance_owed' => null,
+                'overdue' => null,
             ],
         ];
     }

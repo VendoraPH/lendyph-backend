@@ -22,7 +22,9 @@ use App\Services\RepaymentService;
  * (Loan::displayStatus()), product, principal and its latest posted payment
  * (or, on an imported loan with none since, what was paid before the import).
  * A loan that was never released shows its status and amount and says it has
- * no balance yet. The member shows by name and code only.
+ * no balance yet. A voided loan (Loan::owesNothing()), released or not, shows
+ * its status and amount and says it owes nothing, with no owed or due figure.
+ * The member shows by name and code only.
  *
  * It mirrors the loan page, so it needs `loans:view`.
  */
@@ -80,7 +82,9 @@ final class LoanLookupAnswer extends LookupAnswer
 
         if (! in_array($loan->status, Loan::EVER_RELEASED_STATUSES, true)) {
             return $this->reply(
-                $intro.' It hasn\'t been released, so it has no balance yet.',
+                $intro.($loan->owesNothing()
+                    ? ' It was voided, so it owes nothing.'
+                    : ' It hasn\'t been released, so it has no balance yet.'),
                 'answered',
                 [LindaReply::stats($stats)],
                 [['label' => 'Open Loan', 'url' => '/loans/'.$loan->id]],

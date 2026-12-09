@@ -1673,14 +1673,65 @@ DESC,
     #[OA\Get(
         path: '/api/loans/{id}/amortization-balances',
         summary: 'What is still owed on each amortization period',
-        description: 'Per period, the principal, interest and penalty still owed (due minus what the payment allocation recorded against that period, floored at zero) and their total, plus whether the period is late past its grace period. The totals equal the outstanding, paid and overdue figures of GET /api/loans/{id}/summary. Read-only: nothing is allocated here.',
+        description: 'Per period, the principal, interest and penalty still owed (due minus what the payment allocation recorded against that period, floored at zero) and their total, plus whether the period is late past its grace period. The totals equal the outstanding, paid and overdue figures of GET /api/loans/{id}/summary. On a voided loan, which owes nothing, every still-owed figure is null (each period\'s and each total\'s `balance`, `totals.insurance_owed` and `totals.overdue`) and no period is late; what each period was due, charged and paid stays as history. Read-only: nothing is allocated here.',
         tags: ['Amortization Schedule'],
         security: [['sanctum' => []]],
         parameters: [
             new OA\Parameter(name: 'id', in: 'path', required: true, schema: new OA\Schema(type: 'integer')),
         ],
         responses: [
-            new OA\Response(response: 200, description: 'Per-period balances and their totals'),
+            new OA\Response(
+                response: 200,
+                description: 'Per-period balances and their totals. The owed figures are null on a voided loan.',
+                content: new OA\JsonContent(properties: [
+                    new OA\Property(property: 'data', type: 'object', properties: [
+                        new OA\Property(property: 'periods', type: 'array', items: new OA\Items(type: 'object', properties: [
+                            new OA\Property(property: 'id', type: 'integer'),
+                            new OA\Property(property: 'period_number', type: 'integer'),
+                            new OA\Property(property: 'due_date', type: 'string', format: 'date'),
+                            new OA\Property(property: 'status', type: 'string'),
+                            new OA\Property(property: 'is_late', type: 'boolean', description: 'Past its due date and grace period with something unpaid; false on a voided loan'),
+                            new OA\Property(property: 'principal', type: 'object', properties: [
+                                new OA\Property(property: 'due', type: 'number', format: 'float'),
+                                new OA\Property(property: 'paid', type: 'number', format: 'float'),
+                                new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Still owed; null on a voided loan'),
+                            ]),
+                            new OA\Property(property: 'interest', type: 'object', properties: [
+                                new OA\Property(property: 'due', type: 'number', format: 'float'),
+                                new OA\Property(property: 'paid', type: 'number', format: 'float'),
+                                new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Still owed; null on a voided loan'),
+                            ]),
+                            new OA\Property(property: 'penalty', type: 'object', properties: [
+                                new OA\Property(property: 'charged', type: 'number', format: 'float'),
+                                new OA\Property(property: 'paid', type: 'number', format: 'float'),
+                                new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Still owed; null on a voided loan'),
+                            ]),
+                            new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Principal, interest and penalty still owed on the period; null on a voided loan'),
+                        ])),
+                        new OA\Property(property: 'totals', type: 'object', properties: [
+                            new OA\Property(property: 'principal', type: 'object', properties: [
+                                new OA\Property(property: 'due', type: 'number', format: 'float'),
+                                new OA\Property(property: 'paid', type: 'number', format: 'float'),
+                                new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Still owed; null on a voided loan'),
+                            ]),
+                            new OA\Property(property: 'interest', type: 'object', properties: [
+                                new OA\Property(property: 'due', type: 'number', format: 'float'),
+                                new OA\Property(property: 'paid', type: 'number', format: 'float'),
+                                new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Still owed; null on a voided loan'),
+                            ]),
+                            new OA\Property(property: 'penalty', type: 'object', properties: [
+                                new OA\Property(property: 'charged', type: 'number', format: 'float'),
+                                new OA\Property(property: 'paid', type: 'number', format: 'float'),
+                                new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Still owed; null on a voided loan'),
+                            ]),
+                            new OA\Property(property: 'paid', type: 'number', format: 'float', description: 'Principal, interest and penalty paid'),
+                            new OA\Property(property: 'insurance_owed', type: 'number', format: 'float', nullable: true, description: 'Insurance premium still owed, outside every period; null on a voided loan'),
+                            new OA\Property(property: 'balance', type: 'number', format: 'float', nullable: true, description: 'Everything still owed (the periods plus the premium owed), equal to the summary\'s outstanding_balance; null on a voided loan'),
+                            new OA\Property(property: 'overdue', type: 'number', format: 'float', nullable: true, description: 'Still owed on late periods, equal to the summary\'s overdue_amount; null on a voided loan'),
+                        ]),
+                    ]),
+                ]),
+            ),
             new OA\Response(response: 403, description: 'Missing loans:view permission'),
             new OA\Response(response: 404, description: 'Loan not found'),
             new OA\Response(response: 422, description: 'Loan was never released, so it has no schedule. A released loan with no periods left (a closed restructure source) gets 200 with no periods.'),
