@@ -4,8 +4,9 @@ use App\Models\Borrower;
 use App\Models\Branch;
 use App\Models\User;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 
-uses(TestCase::class);
+uses(TestCase::class, AddsMemberValidIds::class);
 
 beforeEach(function () {
     $this->branch = Branch::first();
@@ -98,10 +99,10 @@ it('allows fuzzy spelling match when birthdate differs', function () {
     ]);
 
     // Same typo but different DOB → allowed (different person)
-    $this->postJson('/api/borrowers', registerPayload([
+    $this->postJson('/api/borrowers', $this->withValidId(registerPayload([
         'first_name' => 'Jaun',
         'birthdate' => '1992-05-20',
-    ]))->assertCreated();
+    ])))->assertCreated();
 });
 
 it('allows clearly different names even on matching birthdate', function () {
@@ -113,27 +114,27 @@ it('allows clearly different names even on matching birthdate', function () {
     ]);
 
     // Distance > 2 → not a fuzzy match, allowed
-    $this->postJson('/api/borrowers', registerPayload([
+    $this->postJson('/api/borrowers', $this->withValidId(registerPayload([
         'first_name' => 'Roberto',
         'middle_name' => 'Pedro',
         'last_name' => 'Reyes',
         'birthdate' => '1990-01-15',
-    ]))->assertCreated();
+    ])))->assertCreated();
 });
 
 it('allows duplicate creation when force=true is sent', function () {
     createBorrower();
 
-    $this->postJson('/api/borrowers', registerPayload(['force' => true]))
+    $this->postJson('/api/borrowers', $this->withValidId(registerPayload(['force' => true])))
         ->assertCreated();
 });
 
 it('does not store the force flag on the borrower row', function () {
-    $response = $this->postJson('/api/borrowers', registerPayload([
+    $response = $this->postJson('/api/borrowers', $this->withValidId(registerPayload([
         'first_name' => 'Unique',
         'last_name' => 'Person',
         'force' => true,
-    ]))->assertCreated();
+    ])))->assertCreated();
 
     $borrower = Borrower::find($response->json('data.id'));
 

@@ -8,6 +8,7 @@ use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
@@ -17,7 +18,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class MemberWriteRulesTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     private Borrower $member;
 
@@ -109,7 +110,7 @@ class MemberWriteRulesTest extends TestCase
 
     public function test_creating_with_only_a_street_address_fills_address(): void
     {
-        $id = $this->postJson('/api/borrowers', [
+        $id = $this->postJson('/api/borrowers', $this->withValidId([
             'first_name' => 'Rosalinda',
             'last_name' => 'Macaraeg',
             'branch_id' => $this->branch->id,
@@ -120,7 +121,7 @@ class MemberWriteRulesTest extends TestCase
             'street_address' => '9 Rizal Ave',
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
-        ])->assertCreated()->json('data.id');
+        ]))->assertCreated()->json('data.id');
 
         $this->assertSame('9 Rizal Ave', Borrower::find($id)->address);
     }

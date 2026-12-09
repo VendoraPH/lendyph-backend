@@ -5,6 +5,7 @@ namespace App\Services;
 use App\Models\Borrower;
 use App\Models\CoMaker;
 use App\Models\Document;
+use App\Services\Portal\Read\MemberWords;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
@@ -101,6 +102,72 @@ class ValidIdService
     ];
 
     /**
+     * Staff Add Member (POST /borrowers, signed in) carries the new member's
+     * valid IDs in the same multipart request, as `valid_ids[n][...]`
+     * (ClickUp 14zfbg0fyd8, Arvin 2026-12-09: "Required for new members").
+     */
+    public const NEW_MEMBER_FIELD = 'valid_ids';
+
+    /**
+     * At most this many IDs ride along with the create; more are added from
+     * the member's page afterwards, through POST /borrowers/{id}/valid-ids.
+     */
+    public const NEW_MEMBER_MAX_IDS = 5;
+
+    public const NEW_MEMBER_REQUIRED = 'Add at least one valid ID: its type, its number and a picture of it.';
+
+    /**
+     * The rules for the IDs a staff create carries: at least one, each with
+     * its type, its number and a picture of its front (the back is optional),
+     * held to the same file checks as the upload endpoint (rules()).
+     *
+     * @return array<string, list<string>>
+     */
+    public static function newMemberRules(): array
+    {
+        $prefix = self::NEW_MEMBER_FIELD.'.*.';
+        $file = ['file', 'max:10240', 'mimes:jpg,jpeg,png,pdf', self::EXTENSIONS];
+
+        return [
+            self::NEW_MEMBER_FIELD => ['bail', 'required', 'array', 'list', 'min:1', 'max:'.self::NEW_MEMBER_MAX_IDS],
+            self::NEW_MEMBER_FIELD.'.*' => ['array'],
+            $prefix.'type' => ['required', 'string', 'max:100'],
+            $prefix.'custom_type_name' => ['nullable', 'string', 'max:100', 'required_if:'.$prefix.'type,others'],
+            $prefix.'id_number' => ['required', 'string', 'max:100'],
+            $prefix.'front_file' => ['bail', 'required', ...$file],
+            $prefix.'back_file' => ['bail', 'nullable', ...$file],
+        ];
+    }
+
+    /**
+     * newMemberRules()' refusals in words: the upload's own sentences, keyed
+     * under `valid_ids.*.`, so the form marks the row's field.
+     *
+     * @return array<string, string>
+     */
+    public static function newMemberMessages(): array
+    {
+        $messages = [
+            self::NEW_MEMBER_FIELD.'.required' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.array' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.list' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.min' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.max' => 'Add at most '.self::NEW_MEMBER_MAX_IDS.' valid IDs here. Add more from the member\'s page once they\'re saved.',
+            self::NEW_MEMBER_FIELD.'.*.array' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.*.front_file.required' => 'Choose a picture of the ID\'s front.',
+        ];
+
+        foreach (self::MESSAGES as $key => $message) {
+            if (str_starts_with($key, 'file.')) {
+                continue;
+            }
+            $messages[self::NEW_MEMBER_FIELD.'.*.'.$key] = $message;
+        }
+
+        return $messages;
+    }
+
+    /**
      * The valid ID upload's rules: a member's ID needs its number, a
      * co-maker's may leave it out. Each file stops at its first refusal
      * (`bail`), so it answers one sentence.
@@ -176,6 +243,59 @@ class ValidIdService
         }
 
         return ['legacy' => $isLegacy, 'documents' => $documents];
+    }
+
+    /**
+     * Store a new member's valid IDs (validated by newMemberRules()) inside
+     * the create's own transaction, with one `uploaded` audit row per ID that
+     * names the member in words and the ID by its type, never its file name.
+     *
+     * The filesystem has no rollback, so every path written is appended to
+     * $storedPaths as it's written: the caller deletes them if the create
+     * fails, here or after this returns.
+     *
+     * @param  list<array<string, mixed>>  $ids
+     * @param  list<string>  $storedPaths
+     * @return list<Document>
+     */
+    public function storeForNewMember(Borrower $member, array $ids, array &$storedPaths): array
+    {
+        $directory = self::directoryFor($member);
+        $documents = [];
+
+        foreach ($ids as $id) {
+            $type = (string) $id['type'];
+            $customTypeName = $type === 'others' ? ($id['custom_type_name'] ?? null) : null;
+            $idNumber = (string) $id['id_number'];
+
+            $documents[] = $this->storeFile($member, $directory, $id['front_file'], $type, $customTypeName, $idNumber, 'front', $storedPaths);
+            if (($id['back_file'] ?? null) instanceof UploadedFile) {
+                $documents[] = $this->storeFile($member, $directory, $id['back_file'], $type, $customTypeName, $idNumber, 'back', $storedPaths);
+            }
+
+            AuditLogService::log(
+                'uploaded',
+                $member,
+                description: 'Valid ID ('.self::typeInWords($type, $customTypeName).") uploaded for Member #{$member->id}",
+            );
+        }
+
+        return $documents;
+    }
+
+    /**
+     * An ID's type as the member forms name it ("Passport"), the name staff
+     * typed for an "others" ID, or the stored key when it's none of those.
+     */
+    private static function typeInWords(string $type, ?string $customTypeName): string
+    {
+        if ($type === 'others') {
+            $name = trim((string) $customTypeName);
+
+            return $name !== '' ? $name : 'Other ID';
+        }
+
+        return MemberWords::ID_TYPE[$type] ?? $type;
     }
 
     /**

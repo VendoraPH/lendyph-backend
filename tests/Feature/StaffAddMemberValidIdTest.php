@@ -1,0 +1,251 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AuditLog;
+use App\Models\Borrower;
+use App\Models\Document;
+use App\Services\ValidIdService;
+use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Storage;
+use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
+use Tests\Traits\SetupLendyPH;
+
+/**
+ * ClickUp 14zfbg0fyd8 (Arvin, 2026-12-09, "Required for new members"): Staff
+ * Add Member needs at least one valid ID (type, number and picture), sent with
+ * the create and stored with the member in one transaction. Existing members,
+ * their edits, public registration, Data Import and the hand-off are unchanged.
+ */
+class StaffAddMemberValidIdTest extends TestCase
+{
+    use AddsMemberValidIds, SetupLendyPH;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seedAndLogin();
+        Storage::fake('private');
+    }
+
+    /** @return array<string, mixed> */
+    private function memberPayload(array $overrides = []): array
+    {
+        return array_merge([
+            'first_name' => 'Lorna',
+            'last_name' => 'Villanueva',
+            'birthdate' => '1988-04-02',
+            'gender' => 'female',
+            'civil_status' => 'single',
+            'contact_number' => '09171234567',
+            'street_address' => '12 Rizal St.',
+            'address' => '12 Rizal St.',
+            'city' => 'Butuan',
+            'province' => 'Agusan del Norte',
+            'branch_id' => $this->branch->id,
+        ], $overrides);
+    }
+
+    private function memberCount(): int
+    {
+        return Borrower::query()->where('last_name', 'Villanueva')->count();
+    }
+
+    public function test_a_staff_create_without_a_valid_id_is_refused_and_saves_nothing(): void
+    {
+        $this->postJson('/api/borrowers', $this->memberPayload())
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.valid_ids.0', ValidIdService::NEW_MEMBER_REQUIRED);
+
+        $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => []]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.valid_ids.0', ValidIdService::NEW_MEMBER_REQUIRED);
+
+        $this->assertSame(0, $this->memberCount());
+        $this->assertSame(0, Document::query()->count());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_each_part_of_the_id_is_required_in_words(): void
+    {
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [['type' => '', 'id_number' => '']],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors', fn (array $errors) => $errors['valid_ids.0.type'] === ['Choose the ID type.']
+                && $errors['valid_ids.0.id_number'] === ['Enter the ID number.']
+                && $errors['valid_ids.0.front_file'] === ['Choose a picture of the ID\'s front.']);
+
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [[
+                'type' => 'others',
+                'id_number' => 'X-1',
+                'front_file' => UploadedFile::fake()->image('front.jpg'),
+            ]],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids.0.custom_type_name' => 'Enter the ID type\'s name.']);
+
+        $this->assertSame(0, $this->memberCount());
+    }
+
+    public function test_the_file_is_checked_by_content_and_by_name(): void
+    {
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [[
+                'type' => 'passport',
+                'id_number' => 'P1',
+                'front_file' => UploadedFile::fake()->createWithContent('id.bat', '%PDF-1.4 test'),
+            ]],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids.0.front_file']);
+
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [[
+                'type' => 'passport',
+                'id_number' => 'P1',
+                'front_file' => UploadedFile::fake()->create('id.jpg', 10, 'application/vnd.ms-excel'),
+            ]],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids.0.front_file']);
+
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [[
+                'type' => 'passport',
+                'id_number' => 'P1',
+                'front_file' => UploadedFile::fake()->image('front.jpg')->size(10241),
+            ]],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids.0.front_file' => 'The ID\'s front can be at most 10 MB.']);
+
+        $this->assertSame(0, $this->memberCount());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_at_most_five_ids_ride_along(): void
+    {
+        $ids = [];
+        for ($i = 1; $i <= ValidIdService::NEW_MEMBER_MAX_IDS + 1; $i++) {
+            $ids[] = ['type' => 'passport', 'id_number' => "P{$i}", 'front_file' => UploadedFile::fake()->image("f{$i}.jpg")];
+        }
+
+        $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => $ids]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids']);
+
+        $this->assertSame(0, $this->memberCount());
+    }
+
+    public function test_a_staff_create_stores_the_member_and_its_ids_with_audit_rows(): void
+    {
+        $response = $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [
+                [
+                    'type' => 'passport',
+                    'id_number' => 'P7654321B',
+                    'front_file' => UploadedFile::fake()->image('lorna-passport-front.jpg'),
+                    'back_file' => UploadedFile::fake()->image('lorna-passport-back.png'),
+                ],
+                [
+                    'type' => 'others',
+                    'custom_type_name' => 'Barangay ID',
+                    'id_number' => 'BRGY-22',
+                    'front_file' => UploadedFile::fake()->createWithContent('brgy.pdf', "%PDF-1.4\n%%EOF"),
+                ],
+            ],
+        ]))->assertCreated();
+
+        $member = Borrower::findOrFail($response->json('data.id'));
+        $documents = $member->documents()->where('type', 'valid_id')->orderBy('id')->get();
+
+        $this->assertSame(
+            [['passport', 'P7654321B', 'front', null], ['passport', 'P7654321B', 'back', null], ['others', 'BRGY-22', 'front', 'Barangay ID']],
+            $documents->map(fn (Document $d) => [$d->label, $d->id_number, $d->side, $d->custom_type_name])->all(),
+        );
+        foreach ($documents as $document) {
+            Storage::disk('private')->assertExists($document->file_path);
+            $this->assertStringStartsWith(ValidIdService::directoryFor($member).'/', $document->file_path);
+        }
+        $this->assertCount(3, Storage::disk('private')->allFiles());
+
+        $this->getJson("/api/borrowers/{$member->id}/valid-ids")
+            ->assertOk()
+            ->assertJsonCount(2, 'data');
+
+        $uploads = AuditLog::query()
+            ->where('action', 'uploaded')
+            ->where('auditable_type', Borrower::class)
+            ->where('auditable_id', $member->id)
+            ->orderBy('id')
+            ->pluck('description')
+            ->all();
+        $this->assertSame([
+            "Valid ID (Passport) uploaded for Member #{$member->id}",
+            "Valid ID (Barangay ID) uploaded for Member #{$member->id}",
+        ], $uploads);
+        foreach ($uploads as $description) {
+            $this->assertStringNotContainsString('lorna', $description);
+            $this->assertStringNotContainsString('.jpg', $description);
+        }
+
+        $this->assertDatabaseHas('share_capital_pledges', ['borrower_id' => $member->id]);
+    }
+
+    public function test_create_anyway_still_needs_an_id_and_stores_it(): void
+    {
+        Borrower::factory()->create(['branch_id' => $this->branch->id, 'first_name' => 'Lorna', 'last_name' => 'Villanueva', 'birthdate' => '1988-04-02']);
+
+        $this->postJson('/api/borrowers', $this->memberPayload(['force' => true]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids']);
+
+        $response = $this->postJson('/api/borrowers', $this->withValidId($this->memberPayload(['force' => true])))
+            ->assertCreated();
+
+        $this->assertSame(1, Borrower::findOrFail($response->json('data.id'))->documents()->where('type', 'valid_id')->count());
+    }
+
+    public function test_a_public_registration_is_unchanged_and_ignores_valid_ids(): void
+    {
+        $this->app['auth']->forgetGuards();
+        $this->assertNull(auth()->user());
+
+        $response = $this->postJson('/api/borrowers', $this->memberPayload([
+            'status' => 'pending',
+            'valid_ids' => [['type' => 'passport', 'id_number' => 'P1', 'front_file' => UploadedFile::fake()->image('a.jpg')]],
+        ]))->assertCreated();
+
+        $member = Borrower::findOrFail($response->json('data.id'));
+        $this->assertSame('pending', $member->status);
+        $this->assertSame(0, $member->documents()->count());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_an_edit_never_needs_an_id(): void
+    {
+        $member = Borrower::factory()->create(['branch_id' => $this->branch->id]);
+        $this->assertSame(0, $member->documents()->count());
+
+        $this->putJson("/api/borrowers/{$member->id}", ['first_name' => 'Renamed'])
+            ->assertOk()
+            ->assertJsonPath('data.first_name', 'Renamed');
+    }
+
+    public function test_ids_can_still_be_added_after_the_create(): void
+    {
+        $response = $this->postJson('/api/borrowers', $this->withValidId($this->memberPayload()))->assertCreated();
+        $id = $response->json('data.id');
+
+        $this->postJson("/api/borrowers/{$id}/valid-ids", [
+            'type' => 'sss',
+            'id_number' => '33-1234567-8',
+            'front_file' => UploadedFile::fake()->image('sss.jpg'),
+        ])->assertCreated();
+
+        $this->getJson("/api/borrowers/{$id}/valid-ids")->assertOk()->assertJsonCount(2, 'data');
+    }
+}

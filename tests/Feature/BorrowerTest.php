@@ -4,11 +4,12 @@ namespace Tests\Feature;
 
 use App\Models\Borrower;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 class BorrowerTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     protected function setUp(): void
     {
@@ -18,7 +19,7 @@ class BorrowerTest extends TestCase
 
     public function test_create_borrower(): void
     {
-        $response = $this->postJson('/api/borrowers', [
+        $response = $this->postJson('/api/borrowers', $this->withValidId([
             'first_name' => 'Maria',
             'last_name' => 'Santos',
             'address' => '123 Main St, Butuan City',
@@ -32,7 +33,7 @@ class BorrowerTest extends TestCase
             'branch_id' => $this->branch->id,
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
-        ]);
+        ]));
 
         $response->assertCreated()
             ->assertJsonPath('data.first_name', 'Maria')
