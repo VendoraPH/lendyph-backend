@@ -22,6 +22,10 @@ export AMLA_MONITORING_ENABLED=true
 # Receipt share links also need the frontend proxy secret, loaded below
 # (ReceiptShareLinks::enabled()); without it they stay off and log a warning once.
 export RECEIPT_SHARE_LINKS_ENABLED=true
+# Production (Arvin, 2026-12-10, "do what is recommended"): the Existing Loans Registration wizard
+# (Kevin's 14zfbg0fjzv; approved for all five sites). Each registration records one billable event at
+# EXISTING_LOAN_REGISTRATION_FEE (default 20.00); nothing is charged from Lendy itself.
+export EXISTING_LOANS_ENABLED=true
 # The proxy secret, delivered by the step above (production). Exported so deploy.sh's
 # children inherit it: never echoed, never on a command line (sed gets only the path).
 # Line 1 is the secret, line 2 the source addresses the API accepts it from (empty: any).
