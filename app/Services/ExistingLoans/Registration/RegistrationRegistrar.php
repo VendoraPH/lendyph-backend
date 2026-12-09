@@ -235,7 +235,7 @@ final class RegistrationRegistrar
 
         $replay = $this->replay($registration, $user)['replay'];
         $component = (string) $validated['component'];
-        $computed = (int) Money::toCentavos((string) $replay['before'][RegistrationReplay::COMPONENT_FIGURES[$component]]);
+        $computed = self::signedCentavos((string) $replay['before'][RegistrationReplay::COMPONENT_FIGURES[$component]]);
         $recorded = (int) Money::toCentavos((string) $validated['recorded']);
 
         return DB::transaction(function () use ($registration, $component, $computed, $recorded, $validated, $document, $user): ExistingLoanAdjustment {
@@ -563,7 +563,7 @@ final class RegistrationRegistrar
         $names = [];
 
         foreach (RegistrationReplay::COMPONENT_FIGURES as $component => $key) {
-            $computed = (int) Money::toCentavos((string) $figures[$key]);
+            $computed = self::signedCentavos((string) $figures[$key]);
             $recorded = (int) Money::toCentavos((string) $validated['recorded'][$component]);
 
             if ($computed !== $recorded) {
@@ -933,6 +933,24 @@ final class RegistrationRegistrar
     }
 
     /**
+     * A signed peso amount in exact centavos: the sign, then the amount
+     * through Money::toCentavos (which refuses negatives). Never reads an
+     * unusable amount as ₱0.00.
+     */
+    private static function signedCentavos(string $pesos): int
+    {
+        $pesos = trim($pesos);
+        $negative = str_starts_with($pesos, '-');
+        $centavos = Money::toCentavos($negative ? substr($pesos, 1) : $pesos);
+
+        if ($centavos === null) {
+            throw new \UnexpectedValueException('Not a peso amount.');
+        }
+
+        return $negative ? -$centavos : $centavos;
+    }
+
+    /**
      * The documented adjustments' differences, in centavos.
      *
      * @return list<array{component: string, difference: int}>
@@ -945,7 +963,7 @@ final class RegistrationRegistrar
             ->get(['component', 'difference'])
             ->map(static fn (ExistingLoanAdjustment $a): array => [
                 'component' => $a->component,
-                'difference' => (int) Money::toCentavos((string) $a->difference),
+                'difference' => self::signedCentavos((string) $a->difference),
             ])
             ->all();
     }
@@ -1064,13 +1082,18 @@ final class RegistrationRegistrar
 
     /**
      * Whether the fees deducted from proceeds are still those the balances
-     * were confirmed with.
+     * were confirmed with. Figures confirmed before the deductions were
+     * recorded with them carry none, and are never refused for it.
      *
      * @param  array<string, mixed>  $confirmed
      */
     public static function sameDeductions(RegistrationPlan $plan, array $confirmed): bool
     {
-        return ($confirmed['total_deductions'] ?? null) === ImportedLoanWriter::pesos($plan->deductedCentavos());
+        if (! array_key_exists('total_deductions', $confirmed)) {
+            return true;
+        }
+
+        return $confirmed['total_deductions'] === ImportedLoanWriter::pesos($plan->deductedCentavos());
     }
 
     /**

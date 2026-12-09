@@ -41,13 +41,12 @@ final class RegistrationPlan
 
     /**
      * The day of the month the schedule is anchored to (ScheduleAnchor): the
-     * First Payment Date's, or the release date's when none was entered.
+     * registered schedule's first due date's day, so it follows the First
+     * Payment Date and any Step 4 edit of the due dates.
      */
     public function anchorDay(): int
     {
-        $first = $this->details['first_payment_date'] ?? null;
-
-        return (int) substr((string) ($first ?? $this->releaseDate()), 8, 2);
+        return (int) substr((string) $this->rows[0]['due_date'], 8, 2);
     }
 
     /**

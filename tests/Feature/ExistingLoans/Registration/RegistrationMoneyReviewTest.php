@@ -4,6 +4,10 @@ namespace Tests\Feature\ExistingLoans\Registration;
 
 use App\Models\AmortizationSchedule;
 use App\Models\BillableEvent;
+use App\Models\Borrower;
+use App\Models\Document;
+use App\Models\ExistingLoanAdjustment;
+use App\Models\ExistingLoanRegistration;
 use App\Models\Fee;
 use App\Models\Loan;
 use App\Services\ExistingLoans\Registration\RegistrationRegistrar;
@@ -12,6 +16,7 @@ use App\Services\ExistingLoans\Registration\RegistrationTransaction;
 use App\Services\ScheduleAnchor;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Carbon;
 use PDOException;
 use Tests\TestCase;
 use Tests\Traits\BuildsRegistrations;
@@ -145,6 +150,177 @@ class RegistrationMoneyReviewTest extends TestCase
         $this->assertCount(12, $dates);
         $this->assertSame(['2026-12-05', '2027-01-05', '2027-02-05'], array_slice($dates, 0, 3));
         $this->assertSame('2027-11-05', $dates[11]);
+    }
+
+    /**
+     * Released Jan 5 with no First Payment Date, but Step 4 moves every due
+     * date to the 15th (Feb 15, 2026 to Jan 15, 2027); nothing paid.
+     */
+    private function registeredOnStep4sFifteenth(): Loan
+    {
+        $id = $this->draft(['date_released' => '2026-01-05'], payments: []);
+        $rows = [];
+
+        for ($i = 0; $i < 12; $i++) {
+            $rows[] = [
+                'period_number' => $i + 1,
+                'due_date' => Carbon::parse('2026-02-15')->addMonthsNoOverflow($i)->toDateString(),
+                'principal_due' => '1000.00',
+                'interest_due' => '360.00',
+            ];
+        }
+
+        $this->step($id, 'schedule', ['rows' => $rows])->assertOk();
+        $this->reconcile($id, ['principal' => '12000.00', 'interest' => '4320.00', 'penalty' => '0.00', 'insurance' => '0.00'])->assertOk();
+
+        return Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+    }
+
+    public function test_the_anchor_is_the_registered_schedules_first_due_day_after_step_4_edits(): void
+    {
+        $loan = $this->registeredOnStep4sFifteenth();
+        $this->assertSame(15, (int) $loan->schedule_anchor_day);
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'term_extension',
+            'new_values' => ['additional_terms' => 2],
+            'description' => 'Extend the term',
+        ]);
+
+        $dates = $this->rebuiltDueDates($loan, 0);
+        $this->assertCount(14, $dates);
+        $this->assertSame(['2026-02-15', '2026-03-15', '2026-04-15'], array_slice($dates, 0, 3));
+        $this->assertSame('2027-03-15', $dates[13]);
+    }
+
+    public function test_a_first_row_on_the_31st_anchors_on_the_31st_capped_in_short_months(): void
+    {
+        $loan = $this->registeredUnpaid('2026-10-05', '2026-10-31');
+        $this->assertSame(31, (int) $loan->schedule_anchor_day);
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'term_extension',
+            'new_values' => ['additional_terms' => 1],
+            'description' => 'Extend the term',
+        ]);
+
+        $this->assertSame(
+            ['2026-10-31', '2026-11-30', '2026-12-31', '2027-01-31', '2027-02-28', '2027-03-31', '2027-04-30'],
+            array_slice($this->rebuiltDueDates($loan, 0), 0, 7),
+        );
+    }
+
+    public function test_a_restructure_in_place_keeps_the_registered_anchor(): void
+    {
+        $loan = $this->registeredOnStep4sFifteenth();
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'restructure',
+            'new_values' => ['term' => 12],
+            'description' => 'Reschedule the outstanding balance',
+        ]);
+
+        $dates = $this->rebuiltDueDates($loan, 0);
+        $this->assertCount(12, $dates);
+        $this->assertSame([15], array_values(array_unique(array_map(fn (string $date): int => (int) substr($date, 8, 2), $dates))));
+        $this->assertSame('2026-02-15', $dates[0]);
+    }
+
+    public function test_a_balance_adjustment_leaves_every_due_date_as_registered(): void
+    {
+        $loan = $this->registeredOnStep4sFifteenth();
+        $before = $this->rebuiltDueDates($loan, 0);
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'balance_adjustment',
+            'new_values' => ['target_principal_balance' => 11000, 'reason' => 'Agreed settlement'],
+            'description' => 'Reduce the balance',
+        ]);
+
+        $this->assertSame($before, $this->rebuiltDueDates($loan, 0));
+    }
+
+    public function test_figures_confirmed_before_deductions_were_recorded_still_confirm(): void
+    {
+        $id = $this->draft();
+        $this->reconcile($id, $this->matchingRecord())->assertOk();
+
+        // As a draft reconciled before the deductions joined the figures.
+        $registration = ExistingLoanRegistration::query()->findOrFail($id);
+        $figures = $registration->confirmed_figures;
+        unset($figures['total_deductions']);
+        $registration->forceFill(['confirmed_figures' => $figures])->saveQuietly();
+
+        $this->confirm($id)->assertCreated();
+    }
+
+    public function test_downward_principal_and_interest_adjustments_reconcile_confirm_and_open_the_loan_at_them(): void
+    {
+        $id = $this->draft();
+        $document = $this->ledgerCard();
+
+        foreach (['principal' => ['1900.00', '-100.00'], 'interest' => ['650.50', '-69.50']] as $component => [$recorded, $difference]) {
+            $this->postJson("/api/existing-loans/registrations/{$id}/adjustments", [
+                'component' => $component,
+                'recorded' => $recorded,
+                'reason' => 'The ledger card shows a payment the schedule never received.',
+                'document_id' => $document->id,
+            ])->assertCreated()->assertJsonPath('data.difference', $difference);
+        }
+
+        $preview = $this->preview($id)->assertOk();
+        $this->assertSame('1900.00', $preview->json('data.figures.outstanding_principal'));
+        $this->assertSame('650.50', $preview->json('data.figures.outstanding_interest'));
+
+        $this->reconcile($id, [...$this->matchingRecord(), 'principal' => '1900.00', 'interest' => '650.50'])->assertOk();
+        $loan = Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+
+        $summary = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+        $this->assertEquals(1900.0, $summary['outstanding_principal']);
+        $this->assertEquals(650.5, $summary['outstanding_interest']);
+        $this->assertEquals(2550.5, $summary['total_outstanding']);
+        $confirmed = ExistingLoanRegistration::query()->findOrFail($id)->confirmed_figures;
+        $this->assertSame('1900.00', $confirmed['outstanding_principal']);
+        $this->assertSame('2550.50', $confirmed['total_outstanding']);
+    }
+
+    public function test_a_reduction_on_a_balance_already_at_zero_is_refused_in_words_never_skipped(): void
+    {
+        $id = $this->draft();
+
+        // As a step changed after the adjustment was documented leaves it:
+        // Lendy's penalty is ₱0.00, and the record lowers it by ₱50.00.
+        ExistingLoanAdjustment::query()->create([
+            'registration_id' => $id,
+            'component' => 'penalty',
+            'computed' => '50.00',
+            'recorded' => '0.00',
+            'difference' => '-50.00',
+            'reason' => 'The ledger card shows the penalty waived.',
+            'document_id' => $this->ledgerCard()->id,
+            'approved_by' => $this->admin->id,
+        ]);
+
+        $message = 'Lendy\'s unpaid penalty is already ₱0.00, so it can\'t be lowered by ₱50.00. Check the payments and the schedule, then record the adjustment again.';
+        $this->preview($id)->assertUnprocessable()->assertJsonPath('errors.component.0', $message);
+        $this->reconcile($id, $this->matchingRecord())->assertUnprocessable()->assertJsonPath('errors.component.0', $message);
+        $this->confirm($id)->assertUnprocessable();
+        $this->assertSame(0, Loan::query()->where('registration_id', $id)->count());
+    }
+
+    private function ledgerCard(): Document
+    {
+        return Document::query()->create([
+            'documentable_type' => Borrower::class,
+            'documentable_id' => $this->member->id,
+            'type' => 'other',
+            'label' => 'Ledger card',
+            'file_path' => 'documents/ledger-card.pdf',
+            'original_filename' => 'ledger-card.pdf',
+            'mime_type' => 'application/pdf',
+            'file_size' => 1024,
+            'uploaded_by' => $this->admin->id,
+        ]);
     }
 
     public function test_the_same_settings_fee_cant_be_picked_twice(): void

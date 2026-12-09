@@ -7,8 +7,8 @@ use Illuminate\Support\Facades\Schema;
 /**
  * The day of the month a loan's calendar-month due dates fall on, when it
  * isn't its start date's day (ScheduleAnchor). Set only for loans registered
- * through the Existing Loans wizard, whose First Payment Date sets the day
- * (plan §3.1); NULL everywhere else, which keeps every other loan on its
+ * through the Existing Loans wizard: the day of its registered schedule's
+ * first due date (plan §3.1); NULL everywhere else, which keeps every other loan on its
  * start day exactly as before. No backfill.
  */
 return new class extends Migration

@@ -9,9 +9,9 @@ use App\Models\Loan;
  * every rebuild and roll-forward of its schedule (LoanTermSchedule): the
  * stored `schedule_anchor_day` when set, else its start date's day.
  *
- * Only a loan registered through the Existing Loans wizard stores one: its
- * First Payment Date's day (or its release date's, when none was entered),
- * since its due dates need not fall on its release day. Every other loan has
+ * Only a loan registered through the Existing Loans wizard stores one: the
+ * day of its registered schedule's first due date (set by its First Payment
+ * Date or Step 4), since its due dates need not fall on its release day. Every other loan has
  * NULL and keeps its start day, exactly as before.
  */
 final class ScheduleAnchor
