@@ -20,11 +20,11 @@ use App\Services\Branches\MemberLock;
 use App\Services\CollateralAttacher;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\ExistingLoans\LoanNumberDuplicates;
-use App\Services\LoanWriteTransaction;
 use Carbon\Carbon;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
  * The Existing Loans Registration wizard's writes (plan §5): drafts, step
@@ -63,6 +63,28 @@ final class RegistrationRegistrar
     public const MEMBER_FIRST = 'Fill in the Member step first.';
 
     public const DEDUCTIONS_CHANGED = 'The fees deducted from proceeds changed since the balances were compared with your record (a Settings → Fees rule may have changed). Open the Fees step and check them, then compare the balances again.';
+
+    public const MEMBER_CHANGED = 'This member changed while the loan was being saved. Reload and try again.';
+
+    /**
+     * Every wizard 409 carries one of these `code`s beside its `message`
+     * (conflict()), so the screen acts on the code, never the sentence.
+     */
+    public const CODE_ALREADY_REGISTERED = 'registration_already_registered';
+
+    public const CODE_BUSY = 'registration_busy';
+
+    public const CODE_FEES_CHANGED = 'registration_fees_changed';
+
+    public const CODE_BALANCES_CHANGED = 'registration_balances_changed';
+
+    public const CODE_LOAN_NO_TAKEN = 'registration_loan_no_taken';
+
+    public const CODE_CHANGED_WHILE_SAVING = 'registration_changed_while_saving';
+
+    public const CODE_MEMBER_CHANGED = 'registration_member_changed';
+
+    public const CODE_NOT_A_DRAFT = 'registration_not_a_draft';
 
     /** The step-2 fields that change the schedule the engine makes. */
     private const SCHEDULE_FIELDS = ['loan_product_id', 'principal_amount', 'interest_rate', 'term', 'frequency', 'date_released', 'first_payment_date', 'scb_amount'];
@@ -204,7 +226,7 @@ final class RegistrationRegistrar
     public function replay(ExistingLoanRegistration $registration, User $user): array
     {
         if ($registration->status === ExistingLoanRegistration::STATUS_REGISTERED) {
-            throw LoanWriteTransaction::conflict(self::registeredAs($registration));
+            throw self::conflict(self::registeredAs($registration), self::CODE_ALREADY_REGISTERED);
         }
 
         $plan = $this->planner->plan($registration, $user);
@@ -303,7 +325,7 @@ final class RegistrationRegistrar
                 ->where('registration_id', $registration->id)
                 ->whereKey($adjustment->id)
                 ->lockForUpdate()
-                ->first() ?? throw LoanWriteTransaction::conflict(self::NO_LONGER_A_DRAFT);
+                ->first() ?? throw self::conflict(self::NO_LONGER_A_DRAFT, self::CODE_NOT_A_DRAFT);
 
             AuditLogService::log(
                 action: 'existing_loan_adjustment_removed',
@@ -367,21 +389,41 @@ final class RegistrationRegistrar
         // checked again under the draft's lock.
         $collateralIds = RegistrationSecurity::ids($registration->payload['details']['collateral_ids'] ?? []);
 
-        return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds): array {
-            try {
-                return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): array => RegistrationTransaction::run(
-                    fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds),
-                ));
-            } catch (ValidationException $refused) {
-                $errors = $refused->errors();
+        try {
+            return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds): array {
+                try {
+                    return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): array => RegistrationTransaction::run(
+                        fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds),
+                    ));
+                } catch (ValidationException $refused) {
+                    $errors = $refused->errors();
 
-                if (isset($errors['branch'])) {
-                    throw ValidationException::withMessages(['borrower_id' => $errors['branch']]);
+                    if (isset($errors['branch'])) {
+                        throw ValidationException::withMessages(['borrower_id' => $errors['branch']]);
+                    }
+
+                    throw $refused;
                 }
-
-                throw $refused;
+            });
+        } catch (HttpException $busy) {
+            // The member's or the branch's lock wait ran out (MemberLock,
+            // BranchWriteGuard): the same words, with the wizard's code.
+            if ($busy->getStatusCode() === 409) {
+                throw self::conflict($busy->getMessage(), self::CODE_BUSY);
             }
-        });
+
+            throw $busy;
+        }
+    }
+
+    /**
+     * A wizard 409: the sentence the user reads, and the `code` the screen
+     * acts on (the CODE_ constants), in the shape of the app's other coded
+     * answers (`{message, code}`). Nothing is written.
+     */
+    public static function conflict(string $message, string $code): HttpResponseException
+    {
+        return new HttpResponseException(response()->json(['message' => $message, 'code' => $code], 409));
     }
 
     /**
@@ -401,7 +443,7 @@ final class RegistrationRegistrar
 
         if ($registration->status === ExistingLoanRegistration::STATUS_REGISTERED) {
             if (! hash_equals((string) $registration->idempotency_key, $key)) {
-                throw LoanWriteTransaction::conflict(self::alreadyRegistered($registration));
+                throw self::conflict(self::alreadyRegistered($registration), self::CODE_ALREADY_REGISTERED);
             }
 
             // The key's body: a repeat must give the same answer.
@@ -416,7 +458,7 @@ final class RegistrationRegistrar
 
         if (! $registration->isDraft() || $registration->confirmed_figures === null
             || array_diff($lockedIds, $collateralIds) !== [] || array_diff($collateralIds, $lockedIds) !== []) {
-            throw LoanWriteTransaction::conflict(self::CHANGED_WHILE_SAVING);
+            throw self::conflict(self::CHANGED_WHILE_SAVING, self::CODE_CHANGED_WHILE_SAVING);
         }
 
         // Locked on the unique index, so two drafts confirmed with one key
@@ -435,7 +477,7 @@ final class RegistrationRegistrar
             ->first(['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code', 'status', 'branch_id']);
 
         if ($member === null || $member->status !== 'active' || (int) $member->branch_id !== $branchId || (int) $registration->borrower_id !== $memberId) {
-            throw LoanWriteTransaction::conflict('This member changed while the loan was being saved. Reload and try again.');
+            throw self::conflict(self::MEMBER_CHANGED, self::CODE_MEMBER_CHANGED);
         }
 
         $plan = $this->planner->plan($registration, $user, writing: true);
@@ -452,11 +494,11 @@ final class RegistrationRegistrar
         }
 
         if (! self::sameDeductions($plan, (array) $registration->confirmed_figures)) {
-            throw LoanWriteTransaction::conflict(self::DEDUCTIONS_CHANGED);
+            throw self::conflict(self::DEDUCTIONS_CHANGED, self::CODE_FEES_CHANGED);
         }
 
         if (! self::sameFigures($replay['figures'], (array) $registration->confirmed_figures)) {
-            throw LoanWriteTransaction::conflict(self::BALANCES_CHANGED);
+            throw self::conflict(self::BALANCES_CHANGED, self::CODE_BALANCES_CHANGED);
         }
 
         $now = Carbon::now();
@@ -502,7 +544,7 @@ final class RegistrationRegistrar
 
         // The registered loan opens exactly at the confirmed position (§3.4).
         if (! self::sameFigures($this->replay->figures($loan), (array) $registration->confirmed_figures)) {
-            throw LoanWriteTransaction::conflict(self::BALANCES_CHANGED);
+            throw self::conflict(self::BALANCES_CHANGED, self::CODE_BALANCES_CHANGED);
         }
 
         return ['loan' => $loan, 'replayed' => false];
@@ -519,7 +561,7 @@ final class RegistrationRegistrar
         $registration = ExistingLoanRegistration::query()->whereKey($registrationId)->lockForUpdate()->first();
 
         if ($registration === null || ! $registration->isDraft()) {
-            throw LoanWriteTransaction::conflict(self::NO_LONGER_A_DRAFT);
+            throw self::conflict(self::NO_LONGER_A_DRAFT, self::CODE_NOT_A_DRAFT);
         }
 
         return $registration;

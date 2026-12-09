@@ -3,7 +3,6 @@
 namespace App\Services\ExistingLoans\Registration;
 
 use App\Services\GeneratedNumberWrite;
-use App\Services\LoanWriteTransaction;
 use Closure;
 use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\UniqueConstraintViolationException;
@@ -13,7 +12,8 @@ use PDOException;
 
 /**
  * Confirm & Save's transaction (RegistrationRegistrar::register()), as
- * LoanWriteTransaction::run() with one answer per cause:
+ * LoanWriteTransaction::run() with one answer per cause, each with its code
+ * (RegistrationRegistrar::conflict()):
  *
  * - the same Loan No. registered at the same moment (the unique index on
  *   `loans.external_loan_no`): RegistrationRegistrar::CONFLICT;
@@ -47,11 +47,11 @@ final class RegistrationTransaction
             return DB::transaction($callback);
         } catch (UniqueConstraintViolationException $e) {
             if ($e->index === self::LOAN_NO_INDEX) {
-                throw LoanWriteTransaction::conflict(RegistrationRegistrar::CONFLICT);
+                throw RegistrationRegistrar::conflict(RegistrationRegistrar::CONFLICT, RegistrationRegistrar::CODE_LOAN_NO_TAKEN);
             }
 
             if (GeneratedNumberWrite::isCollision($e) || $e->index === RegistrationSecurity::CO_MAKER_MEMBER_INDEX) {
-                throw LoanWriteTransaction::conflict(RegistrationRegistrar::BUSY);
+                throw RegistrationRegistrar::conflict(RegistrationRegistrar::BUSY, RegistrationRegistrar::CODE_BUSY);
             }
 
             throw $e;
@@ -60,7 +60,7 @@ final class RegistrationTransaction
                 throw $e;
             }
 
-            throw LoanWriteTransaction::conflict(RegistrationRegistrar::BUSY);
+            throw RegistrationRegistrar::conflict(RegistrationRegistrar::BUSY, RegistrationRegistrar::CODE_BUSY);
         }
     }
 }
