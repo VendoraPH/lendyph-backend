@@ -3,8 +3,10 @@
 namespace Tests\Feature\ExistingLoans\Lifecycle;
 
 use App\Models\AccountingJournal;
+use App\Models\AccountingPeriod;
 use App\Models\AuditLog;
 use App\Models\BillableEvent;
+use App\Models\Collateral;
 use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
 use App\Models\LoanAdjustment;
@@ -85,6 +87,44 @@ class RegisteredLoanVoidTest extends TestCase
             AuditLog::query()->where('action', 'existing_loan_voided')->sole()->description,
         );
         $this->assertSame(2, BillableEvent::query()->where('loan_id', $loan->id)->count());
+    }
+
+    public function test_pledged_collateral_reads_free_after_the_void(): void
+    {
+        $loan = $this->registered();
+        $collateral = Collateral::factory()->create(['borrower_id' => $loan->borrower_id]);
+        $loan->collaterals()->attach($collateral->id, ['snapshot_value' => 50000, 'attached_at' => now()]);
+
+        $this->assertSame([$loan->id], array_column($this->getJson("/api/collaterals/{$collateral->id}")->assertOk()->json('data.active_loans'), 'id'));
+
+        $this->patchJson("/api/loans/{$loan->id}/void")->assertOk();
+
+        $this->assertSame([], $this->getJson("/api/collaterals/{$collateral->id}")->assertOk()->json('data.active_loans'));
+        $this->assertDatabaseHas('loan_collaterals', ['loan_id' => $loan->id, 'collateral_id' => $collateral->id]);
+    }
+
+    public function test_a_void_dated_in_a_closed_month_is_refused_in_words_and_changes_nothing(): void
+    {
+        $this->seedChartOfAccounts();
+        $this->finaliseOpeningBalances('2026-06-30');
+        $loan = $this->registeredOutsideOpeningBalances();
+        $opening = AccountingJournal::query()->where('source', 'existing_loan')->sole();
+
+        $this->getJson('/api/accounting/periods?per_page=100')->assertOk();
+        AccountingPeriod::query()->where('code', '2026-12')->update(['status' => 'closed', 'closed_at' => now(), 'closed_by' => $this->admin->id]);
+        $events = BillableEvent::query()->count();
+
+        $message = $this->patchJson("/api/loans/{$loan->id}/void")
+            ->assertUnprocessable()
+            ->json('errors.date.0');
+
+        $this->assertStringContainsString('is dated Dec 9, 2026, which falls in December 2026 — a period that was closed', $message);
+        $this->assertStringContainsString('Reopen it on the Period Closing screen', $message);
+        $this->assertSame('ongoing', $loan->fresh()->status);
+        $this->assertSame('posted', $opening->fresh()->status);
+        $this->assertSame('registered', ExistingLoanRegistration::query()->findOrFail($loan->registration_id)->status);
+        $this->assertSame($events, BillableEvent::query()->count());
+        $this->assertSame(0, AuditLog::query()->where('action', 'existing_loan_voided')->count());
     }
 
     public function test_a_payment_recorded_in_lendy_refuses_the_void(): void

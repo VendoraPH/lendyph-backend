@@ -10,6 +10,7 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Artisan;
 use Illuminate\Support\Facades\DB;
+use RuntimeException;
 use Tests\TestCase;
 use Tests\Traits\BuildsRegistrations;
 
@@ -74,6 +75,36 @@ class PruneExistingLoanDraftsTest extends TestCase
         // Nothing left to prune: no second row.
         $this->assertSame(0, Artisan::call('existing-loans:prune-drafts'));
         $this->assertSame(1, AuditLog::query()->where('action', 'existing_loan_drafts_pruned')->count());
+    }
+
+    public function test_a_draft_that_fails_is_skipped_and_listed_and_the_others_are_still_deleted_and_audited(): void
+    {
+        $first = $this->startDraft();
+        $failing = $this->startDraft();
+        $last = $this->startDraft();
+        foreach ([$first, $failing, $last] as $id) {
+            $this->lastUsed($id, '2026-08-01 09:00');
+        }
+
+        ExistingLoanRegistration::deleting(function (ExistingLoanRegistration $draft) use ($failing): void {
+            if ((int) $draft->id === $failing) {
+                throw new RuntimeException('Lock wait timeout exceeded');
+            }
+        });
+
+        $this->assertSame(1, Artisan::call('existing-loans:prune-drafts'));
+        $this->assertStringContainsString("Skipped draft #{$failing}: could not be deleted; it is tried again on the next run.", Artisan::output());
+
+        $this->assertFalse(ExistingLoanRegistration::query()->whereKey($first)->exists());
+        $this->assertTrue(ExistingLoanRegistration::query()->whereKey($failing)->exists(), 'Its transaction rolled back.');
+        $this->assertFalse(ExistingLoanRegistration::query()->whereKey($last)->exists());
+
+        $audit = AuditLog::query()->where('action', 'existing_loan_drafts_pruned')->sole();
+        $this->assertSame(
+            "Deleted 2 existing loan drafts unused for 90 days (draft #{$first}, draft #{$last}). Skipped 1: draft #{$failing} (could not be deleted; it is tried again on the next run).",
+            $audit->description,
+        );
+        $this->assertEquals([['draft_id' => $failing, 'reason' => 'could not be deleted; it is tried again on the next run']], $audit->new_values['skipped']);
     }
 
     public function test_it_runs_daily_at_0350_manila(): void
