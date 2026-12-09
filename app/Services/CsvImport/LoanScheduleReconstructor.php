@@ -147,6 +147,16 @@ class LoanScheduleReconstructor
      * For the four fixed-length frequencies the two approaches are identical
      * anyway, since every step is a constant number of days.
      */
+    /**
+     * The number of periods the dates give, as reconstruct() counts them (an
+     * upon-maturity loan's in months); null when they give none. Records no
+     * notes.
+     */
+    public function periodCount(LoanReconstructionInput $input): ?int
+    {
+        return $this->derivePeriodCount($input, new RowNoteBag);
+    }
+
     private function derivePeriodCount(LoanReconstructionInput $input, RowNoteBag $notes): ?int
     {
         $start = Carbon::parse($input->dateReleased)->startOfDay();

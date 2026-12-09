@@ -3,6 +3,7 @@
 namespace App\Services\ExistingLoans;
 
 use App\Enums\TermUnit;
+use App\Http\Requests\Loan\ExistingLoanRequest;
 use App\Models\Borrower;
 use App\Models\Loan;
 use App\Models\LoanProduct;
@@ -17,6 +18,7 @@ use App\Services\CsvImport\ImportedLoanFigures;
 use App\Services\CsvImport\ImportedLoanPlan;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\CsvImport\LoanReconstructionInput;
+use App\Services\CsvImport\LoanScheduleReconstructor;
 use App\Services\CsvImport\ReconstructedPeriod;
 use App\Services\CsvImport\RowNote;
 use App\Services\LoanService;
@@ -50,6 +52,19 @@ final class ExistingLoanEntry
 
     /** The unique index a racing save with the same Loan No. hits. */
     private const LOAN_NO_INDEX = 'loans_external_loan_no_unique';
+
+    /**
+     * A payment frequency's instalments in words, one and many.
+     *
+     * @var array<string, array{0: string, 1: string}>
+     */
+    private const PAYMENT_WORDS = [
+        'daily' => ['daily payment', 'daily payments'],
+        'weekly' => ['weekly payment', 'weekly payments'],
+        'bi_weekly' => ['payment every 2 weeks', 'payments every 2 weeks'],
+        'semi_monthly' => ['twice-a-month payment', 'twice-a-month payments'],
+        'monthly' => ['monthly payment', 'monthly payments'],
+    ];
 
     /**
      * Where each of LoanScheduleReconstructor's fields answers, by the form's
@@ -109,6 +124,7 @@ final class ExistingLoanEntry
         private readonly LoanService $loans,
         private readonly BranchWriteGuard $branches,
         private readonly ImportedLoanWriter $writer = new ImportedLoanWriter,
+        private readonly LoanScheduleReconstructor $schedules = new LoanScheduleReconstructor,
     ) {}
 
     /**
@@ -279,12 +295,13 @@ final class ExistingLoanEntry
         $loanNo = trim((string) $validated['external_loan_no']);
         $frequency = (string) $validated['payment_frequency'];
         $rate = trim((string) $validated['interest_rate']);
-        $principal = (int) Money::toCentavos($validated['principal_amount']);
+        $principal = $this->requiredCentavos($validated, 'principal_amount');
         $dateReleased = (string) $validated['date_released'];
         $termInMonths = (int) $validated['term_in_months'];
 
         $maturity = $validated['maturity_date'] ?? null;
-        $interest = isset($validated['interest_amount']) ? Money::toCentavos($validated['interest_amount']) : null;
+        $interest = $this->centavos($validated, 'interest_amount');
+        $maturityGiven = $maturity !== null;
 
         if ($maturity === null || $interest === null) {
             $fromTerms = $this->fromTerms($product, $principal, $rate, $frequency, $termInMonths, $dateReleased);
@@ -294,8 +311,31 @@ final class ExistingLoanEntry
             $interest ??= $fromTerms['interest'];
         }
 
-        $principalBalance = (int) Money::toCentavos($validated['principal_balance']);
-        $interestBalance = (int) Money::toCentavos($validated['interest_balance']);
+        $principalBalance = $this->requiredCentavos($validated, 'principal_balance');
+        $interestBalance = $this->requiredCentavos($validated, 'interest_balance');
+        $processingFee = $this->centavos($validated, 'processing_fee');
+        $serviceFee = $this->centavos($validated, 'service_fee');
+        $otherFee = $this->centavos($validated, 'other_fee_amount');
+
+        $other = isset($validated['other_fee_detail']) ? trim((string) $validated['other_fee_detail']) : null;
+        $purpose = isset($validated['purpose']) ? trim((string) $validated['purpose']) : null;
+
+        $input = new LoanReconstructionInput(
+            principalCentavos: $principal,
+            balanceCentavos: $principalBalance,
+            interestCentavos: $interest,
+            interestBalanceCentavos: $interestBalance,
+            interestRate: $rate,
+            frequency: $frequency,
+            interestMethod: $product->interest_method,
+            dateReleased: $dateReleased,
+            maturityDate: (string) $maturity,
+            termInMonths: $termInMonths,
+        );
+
+        if ($maturityGiven && ($interestFromTerms ?? false)) {
+            $this->refusePeriodMismatch($this->schedules->periodCount($input), $fromTerms['periods'], $frequency, $termInMonths);
+        }
 
         if ($interestBalance > $interest) {
             throw ValidationException::withMessages(['interest_balance' => [sprintf(
@@ -311,28 +351,14 @@ final class ExistingLoanEntry
 
         $this->refuseDuplicate($loanNo, $user);
 
-        $other = isset($validated['other_fee_detail']) ? trim((string) $validated['other_fee_detail']) : null;
-        $purpose = isset($validated['purpose']) ? trim((string) $validated['purpose']) : null;
-
         $plan = $this->writer->plan(new ImportedLoanFigures(
             loanNo: $loanNo,
-            input: new LoanReconstructionInput(
-                principalCentavos: $principal,
-                balanceCentavos: $principalBalance,
-                interestCentavos: $interest,
-                interestBalanceCentavos: $interestBalance,
-                interestRate: $rate,
-                frequency: $frequency,
-                interestMethod: $product->interest_method,
-                dateReleased: $dateReleased,
-                maturityDate: (string) $maturity,
-                termInMonths: $termInMonths,
-            ),
+            input: $input,
             purpose: $purpose === '' ? null : $purpose,
             deductions: ImportedLoanWriter::deductions(
-                $this->centavosOrNull($validated['processing_fee'] ?? null),
-                $this->centavosOrNull($validated['service_fee'] ?? null),
-                $this->centavosOrNull($validated['other_fee_amount'] ?? null),
+                $processingFee,
+                $serviceFee,
+                $otherFee,
                 $other === '' ? null : $other,
             ),
         ), $product);
@@ -363,7 +389,10 @@ final class ExistingLoanEntry
      * months term, the product's interest method, and the rate in the period
      * the Data Import stores it in (CsvRatePeriod).
      *
-     * @return array{maturity_date: string, interest: int}
+     * `periods` is the engine's count in the reconstructor's units: rows for an
+     * instalment loan, months for an upon-maturity one (which has one row).
+     *
+     * @return array{maturity_date: string, interest: int, periods: int}
      *
      * @throws ValidationException when the engine can't build these terms
      */
@@ -403,7 +432,53 @@ final class ExistingLoanEntry
         return [
             'maturity_date' => (string) end($rows)['due_date'],
             'interest' => LoanService::toCentavos((float) $totals['interest_due']),
+            'periods' => $frequency === 'upon_maturity' ? $termInMonths : count($rows),
         ];
+    }
+
+    /**
+     * A typed maturity date with the total interest left blank: the interest
+     * comes from the term, but the schedule's periods come from the dates. The
+     * two must count the same periods, or the interest is spread over a
+     * schedule it wasn't worked out for. `$fromDates` is the reconstructor's
+     * own count (null when the dates give none; the schedule's own errors
+     * answer that).
+     *
+     * @throws ValidationException
+     */
+    private function refusePeriodMismatch(?int $fromDates, int $fromTerm, string $frequency, int $termInMonths): void
+    {
+        if ($fromDates === null || $fromDates === $fromTerm) {
+            return;
+        }
+
+        $fix = 'Correct the term or the maturity date, or type the Total Interest.';
+
+        if ($frequency === 'upon_maturity') {
+            $message = sprintf(
+                'The maturity date gives a %d-month term, but the term is %s. %s',
+                $fromDates,
+                $this->months($termInMonths),
+                $fix,
+            );
+        } else {
+            $words = self::PAYMENT_WORDS[$frequency] ?? ['payment', 'payments'];
+            $message = sprintf(
+                'The maturity date gives %d %s, but a %d-month term gives %d. %s',
+                $fromDates,
+                $words[$fromDates === 1 ? 0 : 1],
+                $termInMonths,
+                $fromTerm,
+                $fix,
+            );
+        }
+
+        throw ValidationException::withMessages(['maturity_date' => [$message]]);
+    }
+
+    private function months(int $count): string
+    {
+        return $count === 1 ? '1 month' : "{$count} months";
     }
 
     /**
@@ -524,8 +599,45 @@ final class ExistingLoanEntry
         };
     }
 
-    private function centavosOrNull(mixed $value): ?int
+    /**
+     * A money field in whole centavos; blank is null. A typed amount Money
+     * can't read is refused on its own field, never read as ₱0.00. The
+     * request's format rule refuses these first; this keeps a value that slips
+     * past it from being saved as nothing.
+     *
+     * @param  array<string, mixed>  $validated
+     *
+     * @throws ValidationException
+     */
+    private function centavos(array $validated, string $field): ?int
     {
-        return $value === null || $value === '' ? null : Money::toCentavos($value);
+        $value = $validated[$field] ?? null;
+
+        if ($value === null || $value === '') {
+            return null;
+        }
+
+        return Money::toCentavos(is_string($value) || is_int($value) || is_float($value) ? $value : null)
+            ?? throw $this->unreadableAmount($field);
+    }
+
+    /**
+     * A required money field in whole centavos.
+     *
+     * @param  array<string, mixed>  $validated
+     *
+     * @throws ValidationException
+     */
+    private function requiredCentavos(array $validated, string $field): int
+    {
+        return $this->centavos($validated, $field) ?? throw $this->unreadableAmount($field);
+    }
+
+    private function unreadableAmount(string $field): ValidationException
+    {
+        return ValidationException::withMessages([$field => [sprintf(
+            ExistingLoanRequest::AMOUNT_IN_FIGURES,
+            ExistingLoanRequest::MONEY_FIELDS[$field] ?? 'amount',
+        )]]);
     }
 }

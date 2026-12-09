@@ -34,6 +34,27 @@ class ExistingLoanRequest extends FormRequest
 
     public const MEMBER_NOT_FOUND = 'Member not found.';
 
+    /**
+     * An amount written in a form Money::toCentavos() can't read (".75",
+     * "12500.", "+500", "1e3"). ExistingLoanEntry refuses the same way.
+     */
+    public const AMOUNT_IN_FIGURES = 'Enter the %s in figures, like 12500 or 12500.50.';
+
+    /**
+     * The money fields, with the words their messages name them by.
+     *
+     * @var array<string, string>
+     */
+    public const MONEY_FIELDS = [
+        'principal_amount' => 'loan amount',
+        'interest_amount' => 'total interest',
+        'processing_fee' => 'processing fee',
+        'service_fee' => 'service fee',
+        'other_fee_amount' => 'other fee',
+        'principal_balance' => 'principal balance',
+        'interest_balance' => 'interest balance',
+    ];
+
     /** The largest amount the loan's money columns hold. */
     private const MAX_MONEY = '9999999999.99';
 
@@ -91,7 +112,7 @@ class ExistingLoanRequest extends FormRequest
     /** @return array<string, mixed> */
     public function rules(): array
     {
-        $money = ['numeric', 'decimal:0,2', 'max:'.self::MAX_MONEY];
+        $money = ['numeric', 'decimal:0,2', 'regex:/^\d+(\.\d{1,2})?$/', 'max:'.self::MAX_MONEY];
 
         return [
             'borrower_id' => [
@@ -105,7 +126,7 @@ class ExistingLoanRequest extends FormRequest
             'external_loan_no' => ['required', 'string', 'min:1', 'max:50'],
             'purpose' => ['nullable', 'string', 'max:500'],
             'principal_amount' => ['required', ...$money, 'gt:0'],
-            'interest_rate' => ['required', 'numeric', 'decimal:0,4', 'min:0', 'max:100'],
+            'interest_rate' => ['required', 'numeric', 'decimal:0,4', 'regex:/^\d+(\.\d{1,4})?$/', 'min:0', 'max:100'],
             'payment_frequency' => ['required', LoanFrequency::rule()],
             'term_in_months' => ['required', 'integer', 'min:1', 'max:'.LoanRowNormalizer::MAX_TERM_MONTHS],
             'date_released' => ['required', 'date', 'date_format:Y-m-d', 'before_or_equal:today'],
@@ -127,6 +148,7 @@ class ExistingLoanRequest extends FormRequest
         $money = fn (string $words): array => [
             "{$words}.numeric" => 'Enter the %s as an amount in pesos, such as 1500.00.',
             "{$words}.decimal" => 'The %s can have at most two decimals (centavos).',
+            "{$words}.regex" => self::AMOUNT_IN_FIGURES,
             "{$words}.max" => 'The %s can be at most ₱9,999,999,999.99.',
             "{$words}.min" => 'The %s can\'t be below ₱0.00.',
         ];
@@ -153,6 +175,7 @@ class ExistingLoanRequest extends FormRequest
             'interest_rate.required' => 'Enter the interest rate.',
             'interest_rate.numeric' => 'Enter the interest rate as a number, such as 3 or 2.5.',
             'interest_rate.decimal' => 'The interest rate can have at most four decimals.',
+            'interest_rate.regex' => 'Enter the interest rate in figures, like 3 or 2.5.',
             'interest_rate.min' => 'The interest rate can\'t be below 0%.',
             'interest_rate.max' => 'The interest rate can be at most 100%.',
             'payment_frequency.required' => 'Choose the payment frequency.',
@@ -174,15 +197,7 @@ class ExistingLoanRequest extends FormRequest
             'interest_balance.required' => 'Enter the interest balance as of that date.',
         ];
 
-        foreach ([
-            'principal_amount' => 'loan amount',
-            'interest_amount' => 'total interest',
-            'processing_fee' => 'processing fee',
-            'service_fee' => 'service fee',
-            'other_fee_amount' => 'other fee',
-            'principal_balance' => 'principal balance',
-            'interest_balance' => 'interest balance',
-        ] as $field => $words) {
+        foreach (self::MONEY_FIELDS as $field => $words) {
             foreach ($money($field) as $key => $sentence) {
                 $messages[$key] ??= sprintf($sentence, $words);
             }
