@@ -172,9 +172,11 @@ final class LoanWriteTransaction
      * A duplicate-key error on `$racedUniqueIndex`, or on a generated number,
      * answers run()'s 409, thrown while the transaction is still open so it
      * rolls back whole. A deadlock or lock wait timeout is left to the
-     * caller's transaction runner (GeneratedNumberWrite::run() tries a
-     * deadlock again in a fresh transaction, and answers a lock wait timeout
-     * with 409). A savepoint of its own here would turn a deadlock into a 500:
+     * caller's transaction runner: GeneratedNumberWrite::run() tries either
+     * again in a fresh transaction, up to its MAX_TRIES, then answers 409 (a
+     * lock wait timeout too, as IdempotentWrite's nested transaction hands it
+     * on without the driver's code; LoanCreateIdempotencyRetryTest). A
+     * savepoint of its own here would turn a deadlock into a 500:
      * InnoDB rolls the whole transaction back, savepoints included, so the
      * caller's rollback to the savepoint would then fail.
      *

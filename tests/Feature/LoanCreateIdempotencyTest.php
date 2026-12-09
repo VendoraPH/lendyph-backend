@@ -3,8 +3,10 @@
 namespace Tests\Feature;
 
 use App\Models\Borrower;
+use App\Models\Branch;
 use App\Models\Loan;
 use App\Models\LoanProduct;
+use App\Models\Role;
 use App\Models\SavingsIdempotencyKey;
 use App\Models\User;
 use App\Services\Branches\MemberLock;
@@ -19,8 +21,12 @@ use Tests\Traits\SetupLendyPH;
  * A double click on New Loan → Submit created two identical applications
  * (ClickUp 14zfbg0fydb). The form sends both clicks with one Idempotency-Key,
  * as the savings posts do, so the server creates one loan and answers the
- * second request with the first one's reply (B1a: the header is optional and
- * used when sent; B2a: the whole loan is stored; B3a: keys don't expire).
+ * second request with it (B1a: the header is optional and used when sent;
+ * B3a: keys don't expire).
+ *
+ * The key keeps only the new loan's id (the money review of #444, replacing
+ * B2a's stored loan): a resend gets the loan as it is now, shown as
+ * GET /loans/{id} shows it to the caller now.
  */
 class LoanCreateIdempotencyTest extends TestCase
 {
@@ -53,10 +59,95 @@ class LoanCreateIdempotencyTest extends TestCase
                 .$first->json('data.application_number').' and '.$second->json('data.application_number').'.',
         );
         $this->assertSame($first->json('data.id'), $second->json('data.id'));
-        // The whole loan again (B2a). Stored as JSON, it comes back in MySQL's key order.
-        $this->assertEquals($first->json('data'), $second->json('data'));
+        // The same loan, read again: nothing changed in between.
+        $this->assertSame($first->json('data'), $second->json('data'));
         $first->assertHeaderMissing('Idempotent-Replayed');
         $second->assertHeader('Idempotent-Replayed', 'true');
+        // The key keeps the loan's id, never the loan as it read then.
+        $this->assertSame(['loan_id' => $first->json('data.id')], SavingsIdempotencyKey::query()->where('key', $key)->sole()->response_body);
+    }
+
+    public function test_a_resend_after_an_edit_answers_the_loan_as_it_is_now(): void
+    {
+        $payload = $this->payload();
+        $key = (string) Str::uuid();
+        $first = $this->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])->assertCreated();
+
+        $edited = $this->putJson('/api/loans/'.$first->json('data.id'), ['principal_amount' => 12000])->assertOk();
+
+        $resent = $this->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])
+            ->assertCreated()
+            ->assertHeader('Idempotent-Replayed', 'true');
+        $this->assertSame($edited->json('data.principal_amount'), $resent->json('data.principal_amount'));
+        $this->assertNotSame($first->json('data.principal_amount'), $resent->json('data.principal_amount'));
+        $this->assertSame(1, $this->loans());
+    }
+
+    /** The round fz member rule, read now: without `borrowers:view` the member shows by name and code only. */
+    public function test_a_resend_after_the_user_lost_borrowers_view_shows_only_the_members_name(): void
+    {
+        $officer = $this->officer();
+        $payload = $this->payload();
+        $key = (string) Str::uuid();
+
+        $first = $this->actingAs($officer)->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])->assertCreated();
+        $this->assertArrayHasKey('contact_number', $first->json('data.borrower'));
+
+        Role::where('name', 'loan_officer')->firstOrFail()->revokePermissionTo('borrowers:view');
+
+        $resent = $this->actingAs($officer->fresh())->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])
+            ->assertCreated()
+            ->assertHeader('Idempotent-Replayed', 'true');
+        $this->assertSame($first->json('data.id'), $resent->json('data.id'));
+        $this->assertSame(['id', 'full_name', 'borrower_code'], array_keys($resent->json('data.borrower')));
+    }
+
+    /** A loan outside the caller's branches answers the 404 of a missing one, as GET /loans/{id} does. */
+    public function test_a_resend_whose_loan_left_the_users_branches_answers_404(): void
+    {
+        $officer = $this->officer();
+        $payload = $this->payload();
+        $key = (string) Str::uuid();
+        $first = $this->actingAs($officer)->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])->assertCreated();
+
+        DB::table('loans')->where('id', $first->json('data.id'))->update(['branch_id' => Branch::factory()->create()->id]);
+
+        $this->actingAs($officer->fresh())->getJson('/api/loans/'.$first->json('data.id'))->assertNotFound();
+        $this->actingAs($officer->fresh())->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])
+            ->assertNotFound()
+            ->assertHeaderMissing('Idempotent-Replayed')
+            ->assertJsonMissingPath('data');
+        $this->assertSame(1, $this->loans());
+    }
+
+    /** When the member left the caller's branches too, the create's own member check answers first. */
+    public function test_a_resend_after_the_members_branch_left_the_users_branches_shows_nothing_of_the_loan(): void
+    {
+        $officer = $this->officer();
+        $payload = $this->payload();
+        $key = (string) Str::uuid();
+        $this->actingAs($officer)->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])->assertCreated();
+
+        $elsewhere = Branch::factory()->create();
+        $officer->branches()->sync([$elsewhere->id]);
+        $officer->update(['branch_id' => $elsewhere->id]);
+
+        $this->actingAs($officer->fresh())->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors('borrower_id')
+            ->assertJsonMissingPath('data');
+        $this->assertSame(1, $this->loans());
+    }
+
+    public function test_a_resend_after_the_draft_was_deleted_answers_404(): void
+    {
+        $payload = $this->payload();
+        $key = (string) Str::uuid();
+        $first = $this->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])->assertCreated();
+        $this->deleteJson('/api/loans/'.$first->json('data.id'))->assertOk();
+
+        $this->postJson('/api/loans', $payload, ['Idempotency-Key' => $key])->assertNotFound();
+        $this->assertSame(0, $this->loans());
     }
 
     public function test_the_same_key_with_a_different_body_is_refused_and_creates_nothing(): void
@@ -199,5 +290,14 @@ class LoanCreateIdempotencyTest extends TestCase
     private function loans(): int
     {
         return Loan::query()->where('borrower_id', $this->borrower->id)->count();
+    }
+
+    /** A loan officer in the member's branch: `loans:create` and `borrowers:view`, without `branches:view_all`. */
+    private function officer(): User
+    {
+        $officer = User::factory()->inBranches($this->branch)->create();
+        $officer->assignRole('loan_officer');
+
+        return $officer;
     }
 }

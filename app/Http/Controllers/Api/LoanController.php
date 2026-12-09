@@ -586,7 +586,7 @@ DESC,
     #[OA\Post(
         path: '/api/loans',
         summary: 'Create loan application',
-        description: 'An optional `Idempotency-Key` header (a UUID, one per submit) makes a resend safe: the same key with the same body creates nothing and answers the first 201 again, the whole loan, with `Idempotent-Replayed: true`, before the member is locked. The same key with another body is a 422 on `idempotency_key`; a key that is not a UUID is a 422 on `idempotency_key` too. A refused create (422 or 409) keeps no key, so it can be sent again. Keys are per user. Without the header, nothing changes. Deductions that, with the Settings fees a release of the loan would add, carry more than one insurance premium are refused (422 on `deductions`, in words: "This product already charges an insurance premium (₱750.00, from Fees settings). Remove the one typed in the deductions."; two typed: "The deductions carry two insurance premiums (₱750.00 and ₱500.00). Keep only one."; two Settings fees: "This product already charges two insurance premiums (₱750.00 and ₱300.00, from Fees settings). Keep only one in Settings → Fees.").',
+        description: 'An optional `Idempotency-Key` header (a UUID, one per submit) makes a resend safe: the same key with the same body creates nothing and answers 201 again with `Idempotent-Replayed: true`, before the member is locked. The key keeps only the loan\'s id, so a resend gets the loan as it is now, shown as GET /api/loans/{id} shows it: 404 when it is gone or outside the caller\'s branches, and the member in full only with `borrowers:view` and the member\'s branch. The same key with another body is a 422 on `idempotency_key`; a key that is not a UUID is a 422 on `idempotency_key` too. A refused create (422 or 409) keeps no key, so it can be sent again. Keys are per user. Without the header, nothing changes. Deductions that, with the Settings fees a release of the loan would add, carry more than one insurance premium are refused (422 on `deductions`, in words: "This product already charges an insurance premium (₱750.00, from Fees settings). Remove the one typed in the deductions."; two typed: "The deductions carry two insurance premiums (₱750.00 and ₱500.00). Keep only one."; two Settings fees: "This product already charges two insurance premiums (₱750.00 and ₱300.00, from Fees settings). Keep only one in Settings → Fees.").',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         parameters: [
@@ -622,7 +622,8 @@ DESC,
             ),
         ),
         responses: [
-            new OA\Response(response: 201, description: 'Loan application created, or (with `Idempotent-Replayed: true`) the first reply to this Idempotency-Key'),
+            new OA\Response(response: 201, description: 'Loan application created, or (with `Idempotent-Replayed: true`) the loan this Idempotency-Key created, as it is now'),
+            new OA\Response(response: 404, description: 'With an Idempotency-Key already used: the loan it created is gone or no longer in the caller\'s branches'),
             new OA\Response(response: 409, description: 'Another loan application was created at the same moment (it took this one\'s application number, or the write deadlocked); nothing was created. Message: "Another loan application was created at the same moment. Submit again."'),
             new OA\Response(response: 422, description: 'Validation error; on `idempotency_key`, a key that is not a UUID or one already used for a different request; on `deductions`, more than one insurance premium'),
         ],
@@ -642,11 +643,26 @@ DESC,
         // refused by it. Then, holding the locks, IdempotentWrite saves the
         // key and the loan in one transaction; a twin that waited on the lock
         // finds the first one's reply there.
-        return $idempotent->replayed($request) ?? $this->holdingTheMember($request, $branches, fn (): JsonResponse => $idempotent->run(
+        //
+        // The key keeps only the new loan's id, never the loan as it read
+        // then, so every answer is read after the transaction, as it is now.
+        $answer = $idempotent->replayed($request) ?? $this->holdingTheMember($request, $branches, fn (): JsonResponse => $idempotent->run(
             $request,
-            fn (): JsonResponse => $this->createdLoan($this->loanService->createLoanInCallersTransaction($validated, $user)),
+            fn (): JsonResponse => response()->json(['loan_id' => $this->loanService->createLoanInCallersTransaction($validated, $user)->getKey()], 201),
             GeneratedNumberWrite::LOAN_APPLICATION_CONFLICT,
         ));
+        $loanId = (int) $answer->getData(true)['loan_id'];
+
+        if ($answer->headers->get(IdempotentWrite::REPLAY_HEADER) !== 'true') {
+            return $this->createdLoan(Loan::query()->findOrFail($loanId));
+        }
+
+        // A resend shows the loan only as GET /loans/{id} would: in the
+        // caller's branches (else the 404 of a missing loan), its member in
+        // full only with `borrowers:view` and the member's branch
+        // (LoanResource).
+        return $this->createdLoan(Loan::query()->visibleTo($user)->findOrFail($loanId))
+            ->header(IdempotentWrite::REPLAY_HEADER, 'true');
     }
 
     /**
