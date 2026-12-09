@@ -83,11 +83,12 @@ final class MemberCreditData
             ->select([
                 'id', 'status', 'branch_id', 'principal_amount', 'source_loan_id', 'write_off_amount',
                 'imported_arrears_baseline', 'grace_period_days', 'released_at', 'restructured_at',
+                'registration_source', 'registration_id',
             ])
             ->orderBy('id')
             ->get();
 
-        $periods = self::periodsFor($loans->pluck('id')->all());
+        $periods = self::periodsFor($loans->pluck('id')->all(), $loans->where('registration_source', Loan::REGISTRATION_SOURCE_EXISTING_LOAN)->values());
 
         $inPlaceRestructured = DB::table('loan_adjustments')
             ->whereIn('loan_id', $loans->pluck('id')->all())
@@ -158,10 +159,18 @@ final class MemberCreditData
     }
 
     /**
+     * Each period with the allocations that paid it, oldest first: a
+     * registered existing loan's past payments (`historical_payments`, each
+     * marked `historical`) before the posted payments. A registered loan's
+     * period also carries `owed_at_registration`: its principal and interest
+     * due in the schedule it was registered with, before any reconciliation
+     * adjustment, in centavos (null on any other loan).
+     *
      * @param  list<int>  $loanIds
+     * @param  Collection<int, object>  $registered  the registered existing loans among them
      * @return Collection<int, object>
      */
-    private static function periodsFor(array $loanIds): Collection
+    private static function periodsFor(array $loanIds, ?Collection $registered = null): Collection
     {
         if ($loanIds === []) {
             return collect();
@@ -192,11 +201,79 @@ final class MemberCreditData
             ->get()
             ->groupBy('amortization_schedule_id');
 
-        return $periods->map(function (object $period) use ($allocations) {
-            $period->allocations = ($allocations->get($period->id) ?? collect())->values();
+        [$historical, $owedAtRegistration] = self::registeredHistory($periods, $registered ?? collect());
+
+        return $periods->map(function (object $period) use ($allocations, $historical, $owedAtRegistration) {
+            $period->allocations = collect($historical[$period->id] ?? [])
+                ->concat($allocations->get($period->id) ?? collect())
+                ->values();
+            $period->owed_at_registration = $owedAtRegistration[(int) $period->loan_id][(int) $period->period_number] ?? null;
 
             return $period;
         });
+    }
+
+    /**
+     * A registered existing loan's past payments as allocations, by schedule
+     * id, in payment order; and each period's principal and interest due as
+     * registered (the adjusted schedule of the wizard's step 4, else the
+     * engine's), by loan and period number, in centavos.
+     *
+     * @param  Collection<int, object>  $periods
+     * @param  Collection<int, object>  $registered
+     * @return array{0: array<int, list<object>>, 1: array<int, array<int, int>>}
+     */
+    private static function registeredHistory(Collection $periods, Collection $registered): array
+    {
+        if ($registered->isEmpty()) {
+            return [[], []];
+        }
+
+        $scheduleIds = [];
+
+        foreach ($periods as $period) {
+            $scheduleIds[(int) $period->loan_id][(int) $period->period_number] = (int) $period->id;
+        }
+
+        $byPeriod = [];
+        $payments = DB::table('historical_payments')
+            ->whereIn('loan_id', $registered->pluck('id')->all())
+            ->orderBy('loan_id')
+            ->orderBy('sequence')
+            ->get(['loan_id', 'payment_date', 'allocations']);
+
+        foreach ($payments as $payment) {
+            foreach ((array) json_decode((string) $payment->allocations, true) as $allocation) {
+                $scheduleId = $scheduleIds[(int) $payment->loan_id][(int) ($allocation['period_number'] ?? 0)] ?? null;
+
+                if ($scheduleId !== null) {
+                    $byPeriod[$scheduleId][] = (object) [
+                        'amortization_schedule_id' => $scheduleId,
+                        'principal' => $allocation['principal'] ?? '0.00',
+                        'interest' => $allocation['interest'] ?? '0.00',
+                        'payment_date' => $payment->payment_date,
+                        'historical' => true,
+                    ];
+                }
+            }
+        }
+
+        $owed = [];
+        $registrations = DB::table('existing_loan_registrations')
+            ->whereIn('id', $registered->pluck('registration_id')->filter()->all())
+            ->get(['id', 'loan_id', 'payload', 'original_schedule']);
+
+        foreach ($registrations as $registration) {
+            $payload = (array) json_decode((string) $registration->payload, true);
+            $rows = $payload['schedule']['rows'] ?? null;
+            $rows = is_array($rows) ? $rows : (array) json_decode((string) $registration->original_schedule, true);
+
+            foreach ($rows as $row) {
+                $owed[(int) $registration->loan_id][(int) ($row['period_number'] ?? 0)] = Centavos::of($row['principal_due'] ?? 0) + Centavos::of($row['interest_due'] ?? 0);
+            }
+        }
+
+        return [$byPeriod, $owed];
     }
 
     /**

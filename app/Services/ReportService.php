@@ -191,9 +191,9 @@ class ReportService
 
         // The money received: every posted receipt, plus, on a loan the CSV
         // importer brought in, what its file says was paid before the import
-        // (PaidBeforeImport), the Ledger's "Paid before the loan was imported"
+        // (PaidBeforeLendy), the Ledger's "Paid before the loan was imported"
         // line, which no receipt records.
-        $paidBeforeImport = PaidBeforeImport::forLoan($loan, $schedules, $allRepayments);
+        $paidBeforeImport = PaidBeforeLendy::forLoan($loan, $schedules, $allRepayments);
         $receiptsCentavos = $repayments->sum(fn ($r) => LoanService::toCentavos((float) $r->amount_paid));
         $totalPaid = ($receiptsCentavos + $paidBeforeImport['total']) / 100;
 
@@ -222,7 +222,10 @@ class ReportService
         // from the released new loan's `insurance_carried_over`, which never
         // changes after that release: the opening stays the same over time.
         $centavosOf = fn (mixed $pesos): int => (int) round((float) $pesos * 100);
-        $premiumCollected = $repayments->sum(fn ($r) => $centavosOf($r->insurance_applied));
+        // On a registered existing loan its past payments collected premium
+        // too, and its reconciliation may have moved what is owed of it.
+        $premiumCollected = $repayments->sum(fn ($r) => $centavosOf($r->insurance_applied))
+            + $paidBeforeImport['insurance'] - $this->reconciledPremium($loan);
         $premiumCarriedOut = $loan->status === 'restructured'
             ? $centavosOf($loan->restructuredInto()->whereNotNull('released_at')->sum('insurance_carried_over'))
             : 0;
@@ -364,10 +367,11 @@ class ReportService
             'transactions' => $transactions,
             'transaction_totals' => [
                 ...self::columnTotals($transactions, ['debit' => 'money', 'credit' => 'money', 'overpayment_applied' => 'money']),
-                // The Receipt Amount column: the posted receipts, its own lines.
-                // Not `summary.total_paid` on an imported loan, which adds what
-                // was paid before the import.
-                'amount_paid' => $receiptsCentavos / 100,
+                // The Receipt Amount column: the posted receipts, its own lines,
+                // and a registered existing loan's past payments, each its own
+                // line. Not `summary.total_paid` on a CSV-imported loan, which
+                // adds what was paid before the import on a line with no amount.
+                'amount_paid' => ($receiptsCentavos + ($loan->isRegisteredExisting() ? $paidBeforeImport['total'] : 0)) / 100,
             ],
             'amortization_schedule' => $schedule,
             'schedule_note' => self::joinedNotes($this->scheduleNote($loan), $extensionNote),
@@ -492,11 +496,50 @@ class ReportService
             ];
         };
 
+        // A registered existing loan's past payment (plan §6.1): money paid
+        // before Lendy, on its own date, with its method, reference and
+        // parts, and no Lendy receipt.
+        $historicalLine = function (array $row) use ($centavosOf, $balances): array {
+            $parts = [
+                'principal' => $centavosOf($row['principal']),
+                'interest' => $centavosOf($row['interest']),
+                'penalty' => $centavosOf($row['penalty']),
+                'insurance' => $centavosOf($row['insurance']),
+            ];
+
+            return [
+                'type' => 'historical_payment',
+                'kind' => $row['kind'],
+                'historical' => true,
+                'voided' => false,
+                'date' => $row['date'],
+                'receipt_number' => null,
+                'payment_method' => $row['payment_method_label'],
+                'reference_number' => $row['reference_number'],
+                'description' => $row['description'],
+                'particulars' => $row['description'],
+                'amount_paid' => $row['amount_paid'],
+                'debit' => null,
+                'credit' => array_sum($parts) / 100,
+                'insurance_applied' => $parts['insurance'] / 100,
+                'principal_applied' => $parts['principal'] / 100,
+                'interest_applied' => $parts['interest'] / 100,
+                'penalty_applied' => $parts['penalty'] / 100,
+                // On a build-up loan the excess is its recorded build-up.
+                'build_up_applied' => (float) ($row['scb'] ?? 0),
+                'overpayment_applied' => $row['overpayment'],
+                ...$balances($parts['principal'], $parts['insurance']),
+            ];
+        };
+
         $ledgerLine = function (array $row) use ($centavosOf, $balances): array {
             $principal = -$centavosOf($row['principal']);
             $interest = -$centavosOf($row['interest']);
             $penalty = -$centavosOf($row['penalty']);
-            $lowered = $principal + $interest + $penalty;
+            // Only a registered loan's premium reconciliation moves the
+            // premium on a line that isn't a payment.
+            $premium = $row['kind'] === 'reconciliation_adjustment' ? -$centavosOf($row['insurance']) : 0;
+            $lowered = $principal + $interest + $penalty + $premium;
 
             return [
                 // What an imported loan was paid before the import is money
@@ -504,7 +547,7 @@ class ReportService
                 // parts, which add up to its credit.
                 'type' => match (true) {
                     $row['kind'] === 'release' => 'release',
-                    in_array($row['kind'], ['penalty_charge', 'extension_charge'], true) => 'charge',
+                    in_array($row['kind'], ['penalty_charge', 'historical_penalty', 'extension_charge'], true) => 'charge',
                     $row['description'] === LoanLedgerService::PAID_BEFORE_IMPORT => 'paid_before_import',
                     default => 'adjustment',
                 },
@@ -519,18 +562,19 @@ class ReportService
                 'amount_paid' => 0.0,
                 'debit' => $lowered < 0 ? -$lowered / 100 : null,
                 'credit' => $lowered > 0 ? $lowered / 100 : null,
-                'insurance_applied' => 0.0,
+                'insurance_applied' => $premium / 100,
                 'principal_applied' => $principal / 100,
                 'interest_applied' => $interest / 100,
                 'penalty_applied' => $penalty / 100,
                 'build_up_applied' => 0.0,
                 'overpayment_applied' => 0.0,
-                ...$balances($principal, 0),
+                ...$balances($principal, $premium),
             ];
         };
 
         $premiumAtOrigin = max(0, $centavosOf($loan->insurance_remaining_balance))
-            + $repayments->where('status', 'posted')->sum(fn (Repayment $r): int => $centavosOf($r->insurance_applied));
+            + $repayments->where('status', 'posted')->sum(fn (Repayment $r): int => $centavosOf($r->insurance_applied))
+            + PaidBeforeLendy::forLoan($loan)['insurance'] - $this->reconciledPremium($loan);
 
         $premiumLine = fn (array $release): array => [
             'type' => 'charge',
@@ -563,7 +607,9 @@ class ReportService
                 continue;
             }
 
-            if ($row['repayment_id'] === null) {
+            if ($row['kind'] === 'historical_payment') {
+                $lines[] = $historicalLine($row);
+            } elseif ($row['repayment_id'] === null) {
                 $lines[] = $ledgerLine($row);
 
                 if ($row['kind'] === 'release' && $premiumAtOrigin > 0) {
@@ -583,13 +629,24 @@ class ReportService
     }
 
     /**
+     * The premium a registered existing loan's reconciliation added to what
+     * it owed (negative when it took some off), in centavos; 0 on any other
+     * loan.
+     */
+    private function reconciledPremium(Loan $loan): int
+    {
+        return app(LoanLedgerService::class)->registrationHistory($loan)['reconciled']['insurance'] ?? 0;
+    }
+
+    /**
      * The money received, by what it went to, added up from the statement's
-     * posted payment lines in whole centavos. On an imported loan, what its
-     * file says was paid before the import (PaidBeforeImport) is added to the
-     * principal, interest and penalty paid, so they still add up to Total Paid.
+     * posted payment lines in whole centavos. What was paid before Lendy
+     * (PaidBeforeLendy: an imported loan's file, or a registered existing
+     * loan's past payments) is added to the parts it went to, so they still
+     * add up to Total Paid.
      *
      * @param  list<array<string, mixed>>  $lines
-     * @param  array{principal: int, interest: int, penalty: int, total: int}  $paidBeforeImport
+     * @param  array{principal: int, interest: int, penalty: int, insurance: int, overpayment: int, total: int}  $paidBeforeImport
      * @return array{principal_paid: float, interest_paid: float, penalty_paid: float, insurance_paid: float, build_up_paid: float, overpayment_paid: float}
      */
     private function statementPaidParts(array $lines, array $paidBeforeImport): array
@@ -601,9 +658,9 @@ class ReportService
             'principal_paid' => ['principal_applied', 'principal'],
             'interest_paid' => ['interest_applied', 'interest'],
             'penalty_paid' => ['penalty_applied', 'penalty'],
-            'insurance_paid' => ['insurance_applied', null],
-            'build_up_paid' => ['build_up_applied', null],
-            'overpayment_paid' => ['overpayment_applied', null],
+            'insurance_paid' => ['insurance_applied', 'insurance'],
+            'build_up_paid' => ['build_up_applied', 'build_up'],
+            'overpayment_paid' => ['overpayment_applied', 'overpayment'],
         ] as $part => [$column, $beforeImport]) {
             $centavos = LoanService::toCentavos(self::sumOfFigures(array_column($payments, $column)))
                 + ($beforeImport === null ? 0 : $paidBeforeImport[$beforeImport]);
@@ -806,7 +863,7 @@ class ReportService
     /**
      * A repayment's `method` as the statement prints it.
      */
-    private static function paymentMethodLabel(?string $method): ?string
+    public static function paymentMethodLabel(?string $method): ?string
     {
         if ($method === null || $method === '') {
             return null;
@@ -849,14 +906,17 @@ class ReportService
             }
 
             // What an imported loan's file says was paid before the import
-            // (PaidBeforeImport) counts on the day the loan's Ledger dates it,
+            // (PaidBeforeLendy) counts on the day the loan's Ledger dates it,
             // the release, so a range after the import leaves it out.
-            $releasedOn = $loan->released_at?->toDateString();
-            $paidBeforeImport = $releasedOn !== null
-                && (empty($filters['date_from']) || $releasedOn >= Carbon::parse($filters['date_from'])->toDateString())
-                && (empty($filters['date_to']) || $releasedOn <= Carbon::parse($filters['date_to'])->toDateString())
-                ? PaidBeforeImport::forLoan($loan, $loan->amortizationSchedules, $loan->repayments)['total']
-                : 0;
+            // A registered existing loan's past payments count each on its
+            // own date, as its Ledger dates them.
+            $paidBeforeImport = PaidBeforeLendy::totalBetween(
+                $loan,
+                empty($filters['date_from']) ? null : Carbon::parse($filters['date_from'])->toDateString(),
+                empty($filters['date_to']) ? null : Carbon::parse($filters['date_to'])->toDateString(),
+                $loan->amortizationSchedules,
+                $loan->repayments,
+            );
 
             // Loan::owedCentavos(), the rule GET /loans/{id}/summary and
             // LoanResource state, so the figures agree to the centavo.
@@ -1626,28 +1686,91 @@ class ReportService
     /**
      * The periods falling due in the range on loans in releasedLoanScope()'s
      * statuses and branch. A period with nothing due (closed by an adjustment)
-     * is not a due and is left out.
+     * is not a due and is left out, and so is one a registered existing
+     * loan's past payments paid in advance (self::LENDY_DUE_SQL).
      */
     private function periodsDueQuery(string $fromDate, string $toDate, ?array $branchIds, ?LoanScope $scope = null): QueryBuilder
     {
         return DB::table('amortization_schedules')
             ->join('loans', 'loans.id', '=', 'amortization_schedules.loan_id')
+            ->tap(self::joinHistoricalPaid(...))
             ->whereIn('loans.status', Loan::EVER_RELEASED_STATUSES)
+            ->whereRaw(self::outsideRegisteredHistorySql())
             ->tap(self::inBranches($branchIds, 'loans.branch_id'))
             ->tap(($scope ?? LoanScope::none())->loans())
             ->whereBetween('amortization_schedules.due_date', [$fromDate, $toDate])
-            ->where('amortization_schedules.total_due', '>', 0);
+            ->whereRaw(self::LENDY_DUE_SQL.' > 0');
+    }
+
+    /**
+     * What a period still asked of Lendy (principal and interest): its
+     * `total_due` less what a registered existing loan's past payments paid on
+     * it before Lendy, in advance. Over a query that ran joinHistoricalPaid().
+     */
+    public const LENDY_DUE_SQL = '(amortization_schedules.total_due - COALESCE(historical_paid.principal_interest, 0))';
+
+    /**
+     * A period's principal and interest paid through Lendy: its paid columns
+     * less what the past payments paid on it. Over a query that ran
+     * joinHistoricalPaid().
+     */
+    public const LENDY_PAID_SQL = '(amortization_schedules.principal_paid + amortization_schedules.interest_paid - COALESCE(historical_paid.principal_interest, 0))';
+
+    /**
+     * Left-joins, as `historical_paid`, what a registered existing loan's past
+     * payments allocated to each period (Existing Loans plan §6.1): its
+     * `principal_interest` and `penalty`, from each payment's stored
+     * allocations. A past payment made in advance, on a period due on or
+     * after the as-of date, sits in that period's paid columns but is no
+     * collection of Lendy's, so collection figures by due date take it off
+     * both what the period asked and what it collected. Every other loan has
+     * no row, so its figures are unchanged. The query must join `loans`.
+     */
+    public static function joinHistoricalPaid(QueryBuilder $query): void
+    {
+        $allocations = DB::query()
+            ->fromRaw("historical_payments AS hp, JSON_TABLE(hp.allocations, '$[*]' COLUMNS (
+                period_number INT PATH '$.period_number',
+                principal DECIMAL(15,2) PATH '$.principal' DEFAULT '0' ON EMPTY,
+                interest DECIMAL(15,2) PATH '$.interest' DEFAULT '0' ON EMPTY,
+                penalty DECIMAL(15,2) PATH '$.penalty' DEFAULT '0' ON EMPTY
+            )) AS jt")
+            ->groupBy('hp.loan_id', 'jt.period_number')
+            ->selectRaw('hp.loan_id, jt.period_number, SUM(jt.principal + jt.interest) AS principal_interest, SUM(jt.penalty) AS penalty');
+
+        $query->leftJoinSub($allocations, 'historical_paid', fn ($join) => $join
+            ->on('historical_paid.loan_id', '=', 'amortization_schedules.loan_id')
+            ->on('historical_paid.period_number', '=', 'amortization_schedules.period_number')
+            ->where('loans.registration_source', '=', Loan::REGISTRATION_SOURCE_EXISTING_LOAN));
+    }
+
+    /**
+     * SQL over `amortization_schedules` joined to `loans`: true unless the
+     * period belongs to a registered existing loan's history, due before its
+     * as-of date (Existing Loans plan §6.1, D2). Those periods were collected,
+     * or missed, under the cooperative's old books: their paid columns hold
+     * the past payments, which are no collection of Lendy's, so collection
+     * figures by due date (Daily Collection, Collection Efficiency, the
+     * dashboard's daily dues) leave them out, and registering a loan changes
+     * none of them.
+     */
+    public static function outsideRegisteredHistorySql(): string
+    {
+        return "(`loans`.`registration_source` <> '".Loan::REGISTRATION_SOURCE_EXISTING_LOAN."' "
+            .'OR `loans`.`imported_arrears_baseline` IS NULL '
+            .'OR `amortization_schedules`.`due_date` >= `loans`.`imported_arrears_baseline`)';
     }
 
     /**
      * The per-period rule as SUMs over periodsDueQuery(), in exact DECIMAL
      * arithmetic: each period contributes its principal and interest paid,
-     * capped at its `total_due`.
+     * capped at its `total_due`. A registered existing loan's past payments
+     * made in advance count in neither (self::LENDY_DUE_SQL, LENDY_PAID_SQL).
      */
     private static function periodFiguresSql(): string
     {
-        $due = 'amortization_schedules.total_due';
-        $paid = '(amortization_schedules.principal_paid + amortization_schedules.interest_paid)';
+        $due = self::LENDY_DUE_SQL;
+        $paid = self::LENDY_PAID_SQL;
 
         return "
             COALESCE(SUM({$due}), 0) as total_due,
@@ -1789,12 +1912,15 @@ class ReportService
     }
 
     /**
-     * The loans whose fee income counts in the period.
+     * The loans whose fee income counts in the period. A registered existing
+     * loan's fees were withheld under the cooperative's old books (Existing
+     * Loans plan §3.5, §6.1): never income here, as its past interest isn't.
      */
     private function loansReleasedInPeriod(array $filters): QueryBuilder
     {
         return DB::table('loans')
             ->whereIn('loans.status', Loan::EVER_RELEASED_STATUSES)
+            ->where('loans.registration_source', '!=', Loan::REGISTRATION_SOURCE_EXISTING_LOAN)
             ->tap(self::inBranches(self::branchScope($filters), 'loans.branch_id'))
             ->tap(LoanScope::fromFilters($filters)->loans())
             ->when($filters['loan_id'] ?? null, fn ($q, $l) => $q->where('loans.id', $l))
@@ -2462,8 +2588,11 @@ class ReportService
             ')
             ->first();
 
+        // A registered existing loan's release paid out under the old books
+        // (Existing Loans plan §6.1): no cash left Lendy's till.
         $release = Loan::query()
             ->whereIn('status', Loan::EVER_RELEASED_STATUSES)
+            ->where('registration_source', '!=', Loan::REGISTRATION_SOURCE_EXISTING_LOAN)
             ->where('released_at', '>=', self::dayStart($fromDate))
             ->where('released_at', '<', self::nextDayStart($toDate))
             ->tap(self::inBranches($branchIds, 'branch_id'))
@@ -2654,6 +2783,7 @@ class ReportService
 
         $outflows = DB::table('loans')
             ->whereIn('loans.status', Loan::EVER_RELEASED_STATUSES)
+            ->where('loans.registration_source', '!=', Loan::REGISTRATION_SOURCE_EXISTING_LOAN)
             ->tap(self::inBranches($branchIds, 'loans.branch_id'))
             ->tap($scope->loans())
             ->where('loans.released_at', '>=', self::dayStart($fromDate))

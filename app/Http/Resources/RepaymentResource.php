@@ -21,6 +21,7 @@ use OpenApi\Attributes as OA;
         .'left no overpayment, or the payment that credited it has since been voided.',
     properties: [
         new OA\Property(property: 'id', type: 'integer'),
+        new OA\Property(property: 'historical', type: 'boolean', example: false, description: 'Always false: a Lendy receipt. A registered existing loan\'s past payments are listed apart, under GET /api/loans/{loan}/repayments `historical_payments`.'),
         new OA\Property(property: 'receipt_number', type: 'string'),
         new OA\Property(property: 'loan_id', type: 'integer'),
         new OA\Property(property: 'borrower_id', type: 'integer', nullable: true, description: "The loan's borrower"),
@@ -119,6 +120,10 @@ class RepaymentResource extends JsonResource
 
         return [
             'id' => $this->id,
+            // A Lendy receipt. A registered existing loan's past payments are
+            // never receipts; the loan's Payment History lists them apart
+            // (HistoricalPaymentResource), with `historical` true.
+            'historical' => false,
             'receipt_number' => $this->receipt_number,
             'loan_id' => $this->loan_id,
             'borrower_id' => $this->loan?->borrower_id,
