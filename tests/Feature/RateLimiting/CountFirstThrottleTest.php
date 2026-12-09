@@ -199,9 +199,10 @@ class CountFirstThrottleTest extends TestCase
      * The framework added the timer on every hit, so a timer that expired
      * while its counter lived on was opened again for a whole window, and
      * Retry-After read up to a day long on the daily limits. The timer is put
-     * only with a new counter.
+     * with a new counter, and a later hit only fills a missing one (its put
+     * failed), never moving one that exists.
      */
-    public function test_a_hit_into_an_open_window_never_opens_a_new_timer(): void
+    public function test_a_hit_into_an_open_window_keeps_its_timer_and_restores_a_missing_one(): void
     {
         $limiter = new DatabaseRateLimiter(RateLimiterStore::for(Cache::store('database')));
         $key = 'timer-probe';
@@ -210,9 +211,19 @@ class CountFirstThrottleTest extends TestCase
         $limiter->increment($key, 60);
         $this->assertSame(60, $limiter->availableIn($key));
 
-        Cache::store('database')->forget($key.':timer');
+        $this->travel(10)->seconds();
         $this->assertSame(2, $limiter->increment($key, 60));
-        $this->assertSame(0, $limiter->availableIn($key), 'The counter still open, no new timer.');
+        $this->assertSame(50, $limiter->availableIn($key), 'A hit into the open window keeps its end.');
+
+        // A timer whose put failed (a 409 after its retries) is restored by the next hit.
+        Cache::store('database')->forget($key.':timer');
+        $this->assertSame(0, $limiter->availableIn($key));
+        $this->assertSame(3, $limiter->increment($key, 60));
+        $this->assertSame(60, $limiter->availableIn($key), 'The missing timer is restored.');
+
+        $this->travel(10)->seconds();
+        $this->assertSame(4, $limiter->increment($key, 60));
+        $this->assertSame(50, $limiter->availableIn($key), 'The restored timer keeps its end.');
 
         $this->travel(61)->seconds();
 

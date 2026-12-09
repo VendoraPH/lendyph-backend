@@ -30,6 +30,12 @@ use Illuminate\Support\Facades\Log;
  * Retry-After in that counter's window then read up to a whole window long (a
  * day on the daily limits). Put after the counter, the timer ends no earlier
  * than its counter, and a hit into an open window never moves it.
+ *
+ * A hit into an open window still adds the timer. That add only fills a timer
+ * that is missing (its put failed with a 409 after its retries) and never
+ * moves one that exists. Without it, a counter with no timer could never read
+ * as full and every refusal would say Retry-After: 0 for as long as the
+ * counter lived (up to a day).
  */
 final class DatabaseRateLimiter extends RateLimiter
 {
@@ -40,6 +46,8 @@ final class DatabaseRateLimiter extends RateLimiter
         for ($try = 1; ; $try++) {
             if ($this->cache->add($key, 0, $decaySeconds)) {
                 $this->cache->put($key.':timer', $this->availableAt($decaySeconds), $decaySeconds);
+            } else {
+                $this->cache->add($key.':timer', $this->availableAt($decaySeconds), $decaySeconds);
             }
 
             $hits = (int) $this->cache->increment($key, $amount);
