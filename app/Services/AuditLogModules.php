@@ -53,6 +53,8 @@ use App\Models\CreditScoringSetting;
 use App\Models\CsvImportRun;
 use App\Models\DashboardSetting;
 use App\Models\Document;
+use App\Models\ExistingLoanAdjustment;
+use App\Models\ExistingLoanRegistration;
 use App\Models\Fee;
 use App\Models\GCashNonMember;
 use App\Models\GCashTier;
@@ -149,6 +151,8 @@ class AuditLogModules
         CoMaker::class => 'borrowers',
         Document::class => 'borrowers',
         Loan::class => 'loans',
+        ExistingLoanRegistration::class => 'loans',
+        ExistingLoanAdjustment::class => 'loans',
         LoanProduct::class => 'loans',
         LoanAdjustment::class => 'loans',
         LoanApprovalStep::class => 'loans',
