@@ -433,6 +433,9 @@ final class LoanLedgerService
             ];
         }
 
+        // The latest period a past payment's money reached.
+        $reached = 0;
+
         foreach ($payments as $payment) {
             foreach ((array) $payment->allocations as $allocation) {
                 $n = (int) ($allocation['period_number'] ?? 0);
@@ -442,6 +445,8 @@ final class LoanLedgerService
                         $periods[$n][$component][1] += $this->centavos($allocation[$component] ?? 0);
                     }
                 }
+
+                $reached = max($reached, $n);
             }
         }
 
@@ -449,7 +454,15 @@ final class LoanLedgerService
         $settled = static fn (array $p): bool => $p['principal'][1] >= $p['principal'][0]
             && $p['interest'][1] >= $p['interest'][0]
             && $p['penalty'][1] >= $p['penalty'][0];
-        $open = array_keys(array_filter($periods, static fn (array $p): bool => ! $settled($p)));
+        $nothingDue = static fn (array $p): bool => $p['principal'][0] === 0 && $p['interest'][0] === 0 && $p['penalty'][0] === 0;
+        // The engine marks a period paid only when a payment's money passes
+        // through it, so one with nothing due stays open unless a payment
+        // reached a later period.
+        $open = array_keys(array_filter(
+            $periods,
+            static fn (array $p, int $n): bool => ! $settled($p) || ($nothingDue($p) && $n >= $reached),
+            ARRAY_FILTER_USE_BOTH,
+        ));
         $landed = ['principal' => [], 'interest' => [], 'penalty' => []];
 
         foreach ($adjustments as $adjustment) {
@@ -470,13 +483,25 @@ final class LoanLedgerService
                 $unpaid[0] = 1;
             }
 
+            // As the replay does, only a period that took a share is checked
+            // again, and closes once it owes nothing.
+            $closed = [];
+
             foreach (RegistrationReplay::shares($difference, $unpaid) as $i => $share) {
+                if ($share === 0) {
+                    continue;
+                }
+
                 $n = $open[$i];
                 $periods[$n][$component][0] += $share;
                 $landed[$component][$n] = ($landed[$component][$n] ?? 0) + $share;
+
+                if ($settled($periods[$n])) {
+                    $closed[] = $n;
+                }
             }
 
-            $open = array_values(array_filter($open, static fn (int $n): bool => ! $settled($periods[$n])));
+            $open = array_values(array_diff($open, $closed));
         }
 
         return $landed;

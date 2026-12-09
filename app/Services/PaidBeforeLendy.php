@@ -3,6 +3,7 @@
 namespace App\Services;
 
 use App\Models\AmortizationSchedule;
+use App\Models\Borrower;
 use App\Models\HistoricalPayment;
 use App\Models\Loan;
 use App\Models\Repayment;
@@ -223,22 +224,29 @@ final class PaidBeforeLendy
     }
 
     /**
-     * Which of `$loanIds` are Share Capital Build-Up loans (`scb_amount` above
-     * zero), whose past payments' excess is their recorded build-up.
+     * Which of `$loanIds` take their payments' excess as build-up, by the
+     * engine's rule (RepaymentService::creditsBuildUp()): a Share Capital
+     * Build-Up loan (`scb_amount` above zero) of a member. A past payment's
+     * excess on one is its recorded build-up; on any other loan, an
+     * overpayment, as the engine would read it.
      *
      * @param  list<int>  $loanIds
      * @return list<int>
      */
     public static function buildUpLoanIds(array $loanIds): array
     {
-        return $loanIds === [] ? [] : Loan::query()->whereIn('id', $loanIds)->where('scb_amount', '>', 0)
-            ->pluck('id')->map(fn (mixed $id): int => (int) $id)->all();
+        return $loanIds === [] ? [] : Loan::query()
+            ->join('borrowers', 'borrowers.id', '=', 'loans.borrower_id')
+            ->whereIn('loans.id', $loanIds)
+            ->where('loans.scb_amount', '>', 0)
+            ->whereNotIn('borrowers.status', Borrower::NON_MEMBER_STATUSES)
+            ->pluck('loans.id')->map(fn (mixed $id): int => (int) $id)->all();
     }
 
     /**
      * A past payment's excess over what it paid, split as forLoan() does: its
-     * recorded build-up on a Share Capital Build-Up loan, else an
-     * overpayment, in centavos.
+     * recorded build-up on a member's Share Capital Build-Up loan
+     * (buildUpLoanIds()), else an overpayment, in centavos.
      *
      * @return array{build_up: int, overpayment: int}
      */
@@ -246,7 +254,7 @@ final class PaidBeforeLendy
     {
         $excess = LoanService::toCentavos((float) $payment->overpayment);
 
-        return (float) $loan->scb_amount > 0
+        return RepaymentService::creditsBuildUp($loan)
             ? ['build_up' => $excess, 'overpayment' => 0]
             : ['build_up' => 0, 'overpayment' => $excess];
     }

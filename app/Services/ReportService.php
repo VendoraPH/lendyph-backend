@@ -1735,6 +1735,10 @@ class ReportService
                 interest DECIMAL(15,2) PATH '$.interest' DEFAULT '0' ON EMPTY,
                 penalty DECIMAL(15,2) PATH '$.penalty' DEFAULT '0' ON EMPTY
             )) AS jt")
+            // Only registered existing loans hold past payments; the outer
+            // join reads no other loan's.
+            ->whereIn('hp.loan_id', fn (QueryBuilder $loans) => $loans->select('id')->from('loans')
+                ->where('registration_source', Loan::REGISTRATION_SOURCE_EXISTING_LOAN))
             ->groupBy('hp.loan_id', 'jt.period_number')
             ->selectRaw('hp.loan_id, jt.period_number, SUM(jt.principal + jt.interest) AS principal_interest, SUM(jt.penalty) AS penalty');
 
