@@ -18,6 +18,7 @@ use App\Services\Accounting\YearEndCloser;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchRowLock;
 use App\Services\Branches\InterbranchTransferJournalGuard;
+use App\Services\ExistingLoans\ExistingLoanJournalGuard;
 use App\Services\GCashJournalGuard;
 use App\Services\LikePattern;
 use App\Services\Savings\SavingsJournalGuard;
@@ -361,7 +362,7 @@ class AccountingJournalController extends Controller
     #[OA\Post(
         path: '/api/accounting/journals/{id}/reverse',
         summary: 'Reverse a posted entry',
-        description: "Writes a MIRROR entry — every debit becomes a credit against the same account — built from the original's stored lines, and posts it. The original is not edited beyond `status` and `reversed_by_journal_id`, so both halves stay on the record and the pair nets to zero on every statement. Returns the REVERSAL, not the original. Refused with 422 on a draft, on an entry already reversed, on a year-end `closing` entry or the reversal of one (reopen the year instead), and on an entry Savings posted (`savings`, `savings_interest`, `time_deposit`, `time_deposit_settlement`) or the reversal of one: deposits, withdrawals and interest runs are reversed from Savings; time deposit placements and settlements, account-closing payouts and the interest credited at closing can't be reversed (record a correcting journal entry). A GCash Cash In or Cash Out (`cash_in`, `cash_out`) is refused too: GCash has no reversal, so a correcting journal entry fixes one. So is an expense's journal or an expense payment's, or the reversal of one: they are reversed from Expenses & Payables (`POST /accounting/expenses/{id}/reverse`, `POST /accounting/expenses/{id}/payments/{payment}/reverse`); hand reversals made before stay as they are.",
+        description: "Writes a MIRROR entry — every debit becomes a credit against the same account — built from the original's stored lines, and posts it. The original is not edited beyond `status` and `reversed_by_journal_id`, so both halves stay on the record and the pair nets to zero on every statement. Returns the REVERSAL, not the original. Refused with 422 on a draft, on an entry already reversed, on a year-end `closing` entry or the reversal of one (reopen the year instead), and on an entry Savings posted (`savings`, `savings_interest`, `time_deposit`, `time_deposit_settlement`) or the reversal of one: deposits, withdrawals and interest runs are reversed from Savings; time deposit placements and settlements, account-closing payouts and the interest credited at closing can't be reversed (record a correcting journal entry). A GCash Cash In or Cash Out (`cash_in`, `cash_out`) is refused too: GCash has no reversal, so a correcting journal entry fixes one. So is an expense's journal or an expense payment's, or the reversal of one: they are reversed from Expenses & Payables (`POST /accounting/expenses/{id}/reverse`, `POST /accounting/expenses/{id}/payments/{payment}/reverse`); hand reversals made before stay as they are. A registered existing loan's opening position (`existing_loan`) is refused too, and so is its reversal: it is reversed only by voiding the loan (`PATCH /loans/{id}/void`).",
         tags: ['Accounting'],
         security: [['sanctum' => []]],
         parameters: [
@@ -396,6 +397,10 @@ class AccountingJournalController extends Controller
         // An expense's or a payment's entry, or the reversal of one, is
         // reversed from Expenses & Payables or not at all (ExpenseJournalGuard).
         ExpenseJournalGuard::assertReversibleFromJournals($journal);
+        // A registered existing loan's opening position, or the reversal of
+        // one, is reversed by voiding the loan or not at all
+        // (ExistingLoanJournalGuard).
+        ExistingLoanJournalGuard::assertReversibleFromJournals($journal);
 
         $reversal = $this->inItsBranch($journal, fn (): AccountingJournal => $this->poster->reverse(
             $journal,
