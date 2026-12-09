@@ -80,6 +80,11 @@ Schedule::command('imports:process')->everyMinute()->withoutOverlapping(1);
 // --prune-days=14, and only then starts the 30. Worst case is ~44 days, not 30.
 Schedule::command('imports:redact-rows')->dailyAt('03:45')->timezone('Asia/Manila');
 
+// Existing Loans wizard drafts unused for 90 days (notes/existing-loans/plan.md
+// §2.2), deleted with their adjustments; registered, discarded and voided
+// registrations stay. After the import redaction, before the notification prune.
+Schedule::command('existing-loans:prune-drafts')->dailyAt('03:50')->timezone('Asia/Manila');
+
 // Notification retention: read notifications after 90 days, any notification
 // after 365, in chunks. After the registration prune and the import redaction,
 // so the retention jobs never overlap.

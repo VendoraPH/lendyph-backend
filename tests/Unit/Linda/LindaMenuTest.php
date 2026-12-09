@@ -24,6 +24,7 @@ class LindaMenuTest extends TestCase
             'Members → New Member' => '/borrowers/new',
             'Loans → All Loans' => '/loans',
             'Loans → New Application' => '/loans/new',
+            'Loans → Existing Loans' => '/loans/existing',
             'Loans → Amortization Calculator' => '/loans/amortization',
             'Loans → Restructure' => '/loans/restructure',
             'Loans → Reminders' => '/loans/reminders',
