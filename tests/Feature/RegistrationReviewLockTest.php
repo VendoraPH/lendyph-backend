@@ -20,6 +20,7 @@ use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionProperty;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
@@ -38,7 +39,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class RegistrationReviewLockTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     protected bool $wrapsEachTestInTransaction = false;
 
@@ -282,7 +283,7 @@ class RegistrationReviewLockTest extends TestCase
      */
     private function staffCreate(): array
     {
-        return [
+        return $this->withValidId([
             'branch_id' => $this->branch->id,
             'status' => 'active',
             'first_name' => 'Teodoro',
@@ -295,7 +296,7 @@ class RegistrationReviewLockTest extends TestCase
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
             'email' => 'teodoro@example.com',
-        ];
+        ]);
     }
 
     private function approve(Borrower $registration): TestResponse

@@ -124,7 +124,7 @@ class LoanApprovalStepController extends Controller
             new OA\Response(response: 403, description: "Requesting user does not hold the step's role"),
             new OA\Response(response: 404, description: 'Step does not belong to this loan'),
             new OA\Response(response: 409, description: 'Another decision on this loan (a step sign-off, a send-back, or a direct approve or reject) was saved at the same time, or the write deadlocked; nothing was written and nobody was notified. Message: "Another change to this loan was saved at the same time. Reload and try again." Also a sent `step_id` that isn\'t the step waiting any more, in words naming the step the loan is at now.'),
-            new OA\Response(response: 422, description: 'Step is not pending, loan is not in for_review, or `forward_to_user_id` can\'t be given the next step'),
+            new OA\Response(response: 422, description: 'Step is not pending, loan is not in for_review, `forward_to_user_id` can\'t be given the next step, or (on `deductions`) deductions that, with the Settings fees its release would add, carry more than one insurance premium. In words, as POST /api/loans words it, plus "Send it back so its deductions can be fixed." when a premium typed on the application has to go (not on a re-submit, whose submitter can edit the loan): "This product already charges an insurance premium (₱750.00, from Fees settings). Remove the one typed in the deductions. Send it back so its deductions can be fixed."'),
         ],
     )]
     public function approve(Request $request, Loan $loan, LoanApprovalStep $approvalStep): JsonResponse

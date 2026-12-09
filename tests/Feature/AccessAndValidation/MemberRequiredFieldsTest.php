@@ -9,6 +9,7 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
@@ -18,7 +19,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class MemberRequiredFieldsTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     protected function setUp(): void
     {
@@ -110,12 +111,12 @@ class MemberRequiredFieldsTest extends TestCase
 
     public function test_a_complete_member_is_created_with_either_address_column(): void
     {
-        $this->postJson('/api/borrowers', $this->memberPayload())->assertCreated();
+        $this->postJson('/api/borrowers', $this->withValidId($this->memberPayload()))->assertCreated();
 
         $payload = $this->memberPayload(['first_name' => 'Teodora', 'last_name' => 'Villanueva', 'contact_number' => '09181234567', 'street_address' => '9 Rizal Ave']);
         unset($payload['address']);
 
-        $this->postJson('/api/borrowers', $payload)->assertCreated();
+        $this->postJson('/api/borrowers', $this->withValidId($payload))->assertCreated();
     }
 
     public function test_an_update_may_clear_one_address_column_while_the_other_stays(): void

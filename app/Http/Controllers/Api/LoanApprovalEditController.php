@@ -90,7 +90,7 @@ class LoanApprovalEditController extends Controller
             new OA\Response(response: 200, description: 'Saved (or nothing changed); `data` is the loan, `amortization` its schedule'),
             new OA\Response(response: 403, description: 'Missing loans:edit_in_approval (or collaterals:update / borrowers:view for those fields), or the loan isn\'t waiting at the caller\'s step (message in words)'),
             new OA\Response(response: 409, description: 'The loan, its co-makers, collateral or step changed since `version` was read; nothing was written. Message: "This loan changed after you opened it. Reload it to see the changes, then make your edit again."'),
-            new OA\Response(response: 422, description: 'Validation error in words: a figure outside the product\'s limits, a principal that brings in a step the chain left out, a fixed field changed, the loan not for approval (`status`) or a restructure (`loan`)'),
+            new OA\Response(response: 422, description: 'Validation error in words: a figure outside the product\'s limits, a principal that brings in a step the chain left out, a fixed field changed, the loan not for approval (`status`) or a restructure (`loan`), or (on `deductions`, as POST /api/loans words it) an edit of the deductions, principal, rate, term, frequency or maturity that leaves more than one insurance premium'),
         ],
     )]
     public function update(ApprovalEditLoanRequest $request, Loan $loan): JsonResponse

@@ -15,8 +15,9 @@ use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 
-uses(TestCase::class);
+uses(TestCase::class, AddsMemberValidIds::class);
 
 beforeEach(function () {
     Storage::fake('private');
@@ -250,7 +251,7 @@ it('does not throttle an authenticated operator creating borrowers in bulk', fun
 
     // Twelve is past the anonymous burst tier of eight.
     for ($i = 1; $i <= 12; $i++) {
-        $this->postJson('/api/borrowers', [
+        $this->postJson('/api/borrowers', $this->withValidId([
             'branch_id' => $branchId,
             'first_name' => 'Bulk'.$i,
             'last_name' => 'Operator',
@@ -262,7 +263,7 @@ it('does not throttle an authenticated operator creating borrowers in bulk', fun
             'address' => '12 Mabini St',
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
-        ])->assertCreated();
+        ]))->assertCreated();
     }
 });
 
@@ -301,7 +302,7 @@ it('does not throttle a bearer-authenticated operator creating borrowers in bulk
         // guards restores the per-request boundary this is meant to test.
         Auth::forgetGuards();
 
-        $this->withToken($token)->postJson('/api/borrowers', [
+        $this->withToken($token)->postJson('/api/borrowers', $this->withValidId([
             'branch_id' => $branchId,
             'first_name' => 'Bearer'.$i,
             'last_name' => 'Operator',
@@ -313,7 +314,7 @@ it('does not throttle a bearer-authenticated operator creating borrowers in bulk
             'address' => '12 Mabini St',
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
-        ])->assertCreated();
+        ]))->assertCreated();
     }
 });
 
