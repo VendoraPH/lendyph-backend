@@ -781,6 +781,7 @@ final class LoanLedgerService
                 'kind' => 'reconciliation_adjustment',
                 'historical' => true,
                 'existing_loan_adjustment_id' => (int) $adjustment->id,
+                'component' => $adjustment->component,
                 'description' => self::RECONCILED_AT_REGISTRATION.': '.ExistingLoanAdjustment::COMPONENT_WORDS[$adjustment->component],
                 'remarks' => $adjustment->reason,
                 $adjustment->component => $difference,
@@ -1028,6 +1029,8 @@ final class LoanLedgerService
             }
 
             $row = $event['row'];
+            $used = self::usedColumns($row);
+            $column = static fn (string $name): ?float => $used === null || in_array($name, $used, true) ? $row[$name] / 100 : null;
 
             $rows[] = [
                 'date' => $row['date'],
@@ -1035,11 +1038,11 @@ final class LoanLedgerService
                 'repayment_id' => $row['repayment_id'],
                 'loan_adjustment_id' => $row['loan_adjustment_id'],
                 'description' => $row['description'],
-                'principal' => $row['principal'] / 100,
-                'interest' => $row['interest'] / 100,
-                'penalty' => $row['penalty'] / 100,
-                'insurance' => $row['insurance'] / 100,
-                'scb' => $row['scb'] / 100,
+                'principal' => $column('principal'),
+                'interest' => $column('interest'),
+                'penalty' => $column('penalty'),
+                'insurance' => $column('insurance'),
+                'scb' => $column('scb'),
                 ...$this->historyFields($row),
                 'balances' => [
                     'principal' => $balance['principal'] / 100,
@@ -1059,6 +1062,26 @@ final class LoanLedgerService
                 'scb' => max(0, $balance['scb']) / 100,
             ],
         ];
+    }
+
+    /**
+     * The columns a registered loan's history line uses (historyEvents()): a
+     * past penalty only its penalty, a reconciliation adjustment only its own
+     * component. The others go out as null, which the screen reads as "—"; a
+     * real zero stays 0. Null for every other row, whose columns all go out as
+     * figures, as before. A past payment's columns are its parts, as a
+     * payment's are, so they all go out too.
+     *
+     * @param  array<string, mixed>  $row
+     * @return list<string>|null
+     */
+    private static function usedColumns(array $row): ?array
+    {
+        return match ($row['kind']) {
+            'historical_penalty' => ['penalty'],
+            'reconciliation_adjustment' => [(string) $row['component']],
+            default => null,
+        };
     }
 
     /**
