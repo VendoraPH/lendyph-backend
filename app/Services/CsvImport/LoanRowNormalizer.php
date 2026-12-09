@@ -65,7 +65,7 @@ class LoanRowNormalizer
      * anything a coop writes and keeps the derived period count inside the
      * unsignedSmallInteger that holds it.
      */
-    private const MAX_TERM_MONTHS = 120;
+    public const MAX_TERM_MONTHS = 120;
 
     /**
      * `borrowers.external_account_no` is varchar(50). A longer Account No. is

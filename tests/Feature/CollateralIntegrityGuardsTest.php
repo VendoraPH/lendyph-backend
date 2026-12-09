@@ -918,17 +918,19 @@ it('has no path writing an active loan status outside the ones that are accounte
         // Loan::PLEDGING_STATUSES, so the loan already holds whatever it holds
         // and this write cannot add a holder.
         'app/Console/Commands/CheckDefaultedLoans.php:105 — $loan->update([\'status\' => \'defaulted\']);',
-        // CsvImportProcessor::importLoanRow(): a migrated loan is INSERTED
+        // ImportedLoanWriter::write(), behind CsvImportProcessor::importLoanRow()
+        // and the Add Existing Loan form: an existing loan is INSERTED
         // straight as `ongoing`. Deliberately UNGUARDED, and it is the one case
         // where that is provable rather than argued: this is a Loan::create(),
         // so the loan holds no collateral at the moment it becomes active —
-        // `loan_collaterals` is a pivot and the importer never writes it, the
-        // migration CSV having no collateral column at all. A loan with zero
-        // collaterals cannot become the second active holder of anything.
+        // `loan_collaterals` is a pivot and neither path writes it, the
+        // migration CSV and the form having no collateral field at all. A loan
+        // with zero collaterals cannot become the second active holder of
+        // anything.
         //
-        // The moment this importer learns to attach collateral, that stops
+        // The moment either path learns to attach collateral, that stops
         // being true and this line has to move to the guarded list.
-        'app/Services/CsvImport/CsvImportProcessor.php:1112 — \'status\' => \'ongoing\',',
+        'app/Services/CsvImport/ImportedLoanWriter.php:128 — \'status\' => \'ongoing\',',
         // release(): approved → released. Its lock is the first statement of the
         // transaction; the assertion runs at the end, after
         // closeRestructuredSource() has taken any restructure source out of the

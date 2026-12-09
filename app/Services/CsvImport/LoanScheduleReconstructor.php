@@ -119,6 +119,16 @@ class LoanScheduleReconstructor
     }
 
     /**
+     * The number of periods the dates give, as reconstruct() counts them (an
+     * upon-maturity loan's in months); null when they give none. Records no
+     * notes.
+     */
+    public function periodCount(LoanReconstructionInput $input): ?int
+    {
+        return $this->derivePeriodCount($input, new RowNoteBag);
+    }
+
+    /**
      * Derive the loan's PERIOD COUNT from the DATES, not from "Term in Months".
      *
      * "Term in Months" counts months whatever the frequency, and a six-month

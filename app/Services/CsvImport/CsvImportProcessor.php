@@ -9,9 +9,6 @@ use App\Models\CsvImportRun;
 use App\Models\Loan;
 use App\Models\LoanProduct;
 use App\Services\AuditLogService;
-use App\Services\LoanTermSchedule;
-use App\Services\Penalties\PenaltyTerms;
-use Carbon\Carbon;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -165,13 +162,20 @@ class CsvImportProcessor
      */
     public const WORKABLE_PHASES = ['assembled', 'staging', 'awaiting_mapping', 'importing_customers', 'importing_loans', 'importing_share_capital'];
 
+    /**
+     * Writes each loan row: the engine the Add Existing Loan form shares.
+     */
+    private readonly ImportedLoanWriter $loans;
+
     public function __construct(
         private readonly CsvImportStager $stager = new CsvImportStager,
         private readonly BorrowerMatcher $matcher = new BorrowerMatcher,
         private readonly SequenceAllocator $sequences = new SequenceAllocator,
-        private readonly LoanScheduleReconstructor $schedules = new LoanScheduleReconstructor,
+        LoanScheduleReconstructor $schedules = new LoanScheduleReconstructor,
         private readonly ShareCapitalRowImporter $shareCapital = new ShareCapitalRowImporter,
-    ) {}
+    ) {
+        $this->loans = new ImportedLoanWriter($schedules);
+    }
 
     /**
      * Advance one run by one unit of work.
@@ -1020,7 +1024,13 @@ class CsvImportProcessor
             );
         }
 
-        $schedule = $this->schedules->reconstruct(LoanReconstructionInput::fromNormalizedRow($normalized));
+        $plan = $this->loans->plan(new ImportedLoanFigures(
+            loanNo: $loanNo,
+            input: LoanReconstructionInput::fromNormalizedRow($normalized),
+            purpose: $normalized->value('purpose'),
+            deductions: $this->deductionsFor($normalized),
+        ), $product);
+        $schedule = $plan->schedule;
 
         if (! $schedule->isValid()) {
             return RowOutcome::failed(
@@ -1033,11 +1043,11 @@ class CsvImportProcessor
             );
         }
 
-        $principal = (int) $this->money($normalized, 'loan_amount');
-        $deductions = $this->deductionsFor($normalized);
-        $totalDeductions = array_sum(array_map(static fn (array $item): int => $item['centavos'], $deductions));
+        // Held to integer centavos (self::money()) before it becomes a
+        // member's balance.
+        $this->money($normalized, 'loan_amount');
 
-        if ($totalDeductions > $principal) {
+        if ($plan->deductionsExceedPrincipal()) {
             return RowOutcome::failed(
                 'deductions_exceed_principal',
                 'The fees on this loan add up to more than the principal, which would make its net proceeds '
@@ -1046,91 +1056,15 @@ class CsvImportProcessor
             );
         }
 
-        $loan = Loan::create([
-            /*
-             * `loan_account_number` is left NULL on purpose and must stay that
-             * way. LoanService::release() issues the next number with
-             * `(int) substr(MAX(loan_account_number), 3) + 1`, which assumes the
-             * `LN-000123` shape; an external number like `2023-0041` parked
-             * there yields 3, and the next release collides with a number that
-             * already exists. Release would be permanently broken on that
-             * deployment. release() skips NULLs, so the native sequence carries
-             * on from the highest LN actually issued.
-             */
-            'external_loan_no' => $loanNo,
-            /*
-             * Where the coop's bookkeeping stops and ours starts. An imported
-             * loan lands part-way through its life with due dates already
-             * months old, so it is instantly overdue by every measure here —
-             * but the penalties for those periods are already inside the
-             * balances the coop handed over. Without this the night after an
-             * import charges real members months of penalties twice.
-             */
-            'imported_arrears_baseline' => $run->as_of_date,
-            'borrower_id' => $borrower->id,
-            'loan_product_id' => $product->id,
-            'branch_id' => $borrower->branch_id ?? $run->branch_id,
-            'interest_rate' => $normalized->value('interest_rate'),
-            'interest_method' => $normalized->value('interest_type'),
-            // From the PERIOD COUNT the reconstructor derived from the dates —
-            // NOT the CSV's "Term in Months", which would corrupt every loan
-            // that is not monthly — as the exact term that reproduces it.
-            ...LoanTermSchedule::fromPeriodCount($schedule->term, $normalized->value('payment_frequency')),
-            'frequency' => $normalized->value('payment_frequency'),
-            'principal_amount' => $this->pesos($principal),
-            'purpose' => $normalized->value('purpose'),
-            'start_date' => $normalized->value('date_released'),
-            'maturity_date' => $normalized->value('maturity_date'),
-            // ALWAYS an explicit array. A null here reads as "deductions unknown"
-            // to every consumer, and the disclosure statement then has nothing to
-            // itemise; an empty array says plainly that nothing was withheld.
-            'deductions' => array_map(
-                static fn (array $item): array => [
-                    'name' => $item['name'],
-                    'amount' => $item['amount'],
-                    'type' => 'fixed',
-                    'original_value' => $item['amount'],
-                ],
-                $deductions,
-            ),
-            'total_deductions' => $this->pesos($totalDeductions),
-            'net_proceeds' => $this->pesos($principal - $totalDeductions),
-            ...PenaltyTerms::forProduct($product),
-            'grace_period_days' => $product->grace_period_days,
-            /*
-             * `ongoing`, not `released`.
-             *
-             * RepaymentService flips released -> ongoing on the first payment,
-             * so a live loan carrying part-paid periods is `ongoing` by
-             * definition; an imported loan with any payment history that read
-             * `released` would be a state the app never produces. Both are in
-             * EVER_RELEASED_STATUSES and COLLECTIBLE_STATUSES, so reports agree
-             * either way — but the loans screen's Current tab points at
-             * `ongoing`, and that is where an operator expects to find a
-             * migrated book.
-             */
-            'status' => 'ongoing',
-            // The money genuinely did go out the door, on this date. Left null,
-            // every disbursement and releases report would omit the coop's
-            // entire existing portfolio. `released_by` stays null because no
-            // user of this system released it.
-            'released_at' => Carbon::parse((string) $normalized->value('date_released'))->startOfDay(),
-            'created_by' => $run->initiated_by,
-            // Its principal ladder came from the exact engine
-            // (LoanScheduleReconstructor::stubLoan()), so any rebuild matches.
-            'schedule_rounding' => Loan::SCHEDULE_ROUNDING_EXACT,
-        ]);
-
-        $now = now();
-
-        DB::table('amortization_schedules')->insert(array_map(
-            static fn (array $period): array => $period + [
-                'loan_id' => $loan->id,
-                'created_at' => $now,
-                'updated_at' => $now,
-            ],
-            $schedule->toScheduleRows(),
-        ));
+        // The loan and its schedule, written by the engine the Add Existing
+        // Loan form shares (ImportedLoanWriter).
+        $loan = $this->loans->write(
+            $plan,
+            borrowerId: $borrower->id,
+            branchId: $borrower->branch_id ?? $run->branch_id,
+            createdBy: $run->initiated_by,
+            asOfDate: $run->as_of_date,
+        );
 
         $warnings = array_merge($normalized->warningsToArray(), array_map(
             static fn (RowNote $note): array => $note->toArray(),
@@ -1154,9 +1088,10 @@ class CsvImportProcessor
          * with nobody able to say which is lying. They cannot disagree while
          * they are the same function.
          *
-         * `$principal` is INTEGER CENTAVOS and the resolver divides by 100;
-         * handing it pesos would silently compare a 60,000 peso loan against
-         * the bounds as though it were 600.
+         * The principal goes to it in INTEGER CENTAVOS and the resolver
+         * divides by 100; handing it pesos would silently compare a 60,000
+         * peso loan against the bounds as though it were 600
+         * (ImportedLoanPlan::breaches()).
          *
          * `term_in_months` and not $schedule->term: the bounds on a product are
          * expressed in months and the admin is looking at the months column in
@@ -1167,13 +1102,7 @@ class CsvImportProcessor
          * The payment frequency names the period the rate is stored in, so
          * the rate is compared with the product's range in like periods.
          */
-        $breaches = ProductMappingResolver::boundsBreaches(
-            $product,
-            $principal,
-            $normalized->value('term_in_months'),
-            $normalized->value('interest_rate'),
-            $normalized->value('payment_frequency'),
-        );
+        $breaches = $plan->breaches();
 
         $messages = $warnings === [] ? [] : [$this->joinNotes($warnings)];
 
@@ -1203,39 +1132,19 @@ class CsvImportProcessor
     }
 
     /**
-     * Fees withheld at release, as integer centavos plus their peso string.
-     *
-     * They are deductions, not part of the schedule arithmetic: LoanService
-     * keeps them in `deductions`/`total_deductions`/`net_proceeds` and never
-     * nets them against principal, so neither does this.
+     * Fees withheld at release, as ImportedLoanWriter::deductions() lists them,
+     * each read back as integer centavos (self::money()).
      *
      * @return list<array{name: string, amount: string, centavos: int}>
      */
     private function deductionsFor(NormalizedRow $normalized): array
     {
-        $items = [];
-
-        foreach ([['processing_fee', 'Processing Fee'], ['service_fee', 'Service Fee']] as [$key, $label]) {
-            $centavos = $this->money($normalized, $key);
-
-            if ($centavos !== null && $centavos > 0) {
-                $items[] = ['name' => $label, 'amount' => (string) $this->pesos($centavos), 'centavos' => $centavos];
-            }
-        }
-
-        $other = $this->money($normalized, 'other_fee_amount');
-
-        if ($other !== null && $other > 0) {
-            $detail = $normalized->value('other_fee_detail');
-
-            $items[] = [
-                'name' => is_string($detail) && $detail !== '' ? $detail : 'Other Fee',
-                'amount' => (string) $this->pesos($other),
-                'centavos' => $other,
-            ];
-        }
-
-        return $items;
+        return ImportedLoanWriter::deductions(
+            $this->money($normalized, 'processing_fee'),
+            $this->money($normalized, 'service_fee'),
+            $this->money($normalized, 'other_fee_amount'),
+            $normalized->value('other_fee_detail'),
+        );
     }
 
     /**
