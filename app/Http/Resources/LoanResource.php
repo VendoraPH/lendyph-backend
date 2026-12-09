@@ -109,7 +109,7 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'insurance_premium_amount', type: 'number', nullable: true),
         new OA\Property(property: 'insurance_payment_type', type: 'string', nullable: true, enum: ['full', 'partial']),
         new OA\Property(property: 'insurance_partial_amount', type: 'number', nullable: true),
-        new OA\Property(property: 'insurance_remaining_balance', type: 'number'),
+        new OA\Property(property: 'insurance_remaining_balance', type: 'number', nullable: true, description: 'The premium still owed, the same figure as `insurance_owed`; null on a voided loan'),
         new OA\Property(property: 'amount_due_now', type: 'object', nullable: true, description: 'What a payment must be today to clear the insurance premium owed and every open period due on or before today in full (the first open period when none is due yet), in the order the allocation takes money, plus the share capital build-up the payment credits. Null unless the loan is released, ongoing or defaulted. `period_number` and `schedule_id` are the first of those periods and `last_period_number` the last; all null when no period is open.', properties: [
             new OA\Property(property: 'amount', type: 'number'),
             new OA\Property(property: 'insurance', type: 'number'),
@@ -457,7 +457,7 @@ class LoanResource extends JsonResource
             'insurance_partial_amount' => $this->insurance_partial_amount !== null
                 ? (float) $this->insurance_partial_amount
                 : null,
-            'insurance_remaining_balance' => (float) $this->insurance_remaining_balance,
+            'insurance_remaining_balance' => $owesNothing ? null : (float) $this->insurance_remaining_balance,
             'insurance_owed' => $owesNothing ? null : (float) $this->insurance_remaining_balance,
             'is_editable' => $this->is_editable,
             'is_releasable' => $this->is_releasable,

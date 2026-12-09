@@ -281,7 +281,7 @@ class RegisteredLoanVoidTest extends TestCase
 
         $this->assertNotNull($row);
 
-        foreach ([...array_diff(self::OWED_ON_THE_ROW, ['outstanding_balance', 'restructurable_balance']), 'next_due_amount', 'insurance_owed'] as $field) {
+        foreach ([...array_diff(self::OWED_ON_THE_ROW, ['outstanding_balance', 'restructurable_balance', 'insurance_remaining_balance']), 'next_due_amount', 'insurance_owed'] as $field) {
             $this->assertArrayHasKey($field, $row);
             $this->assertNull($row[$field], "{$field} on GET /loans?view=summary");
         }
@@ -333,6 +333,7 @@ class RegisteredLoanVoidTest extends TestCase
     private const OWED_ON_THE_ROW = [
         'total_outstanding', 'outstanding_principal', 'outstanding_balance', 'penalty_amount', 'overdue_amount',
         'current_due', 'next_due_date', 'total_payable', 'restructurable_balance', 'insurance_owed',
+        'insurance_remaining_balance',
     ];
 
     private function assertRefused(Loan $loan, string $sentence): void
