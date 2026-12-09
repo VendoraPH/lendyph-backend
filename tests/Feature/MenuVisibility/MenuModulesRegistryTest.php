@@ -47,6 +47,7 @@ it('holds the contract\'s modules, labels and parents, in the side menu\'s order
         ['loans', 'Loans', null],
         ['loans.reminders', 'Reminders', 'loans'],
         ['loans.origination', 'Loan Origination', 'loans'],
+        ['loans.existing_loans', 'Existing Loans', 'loans'],
         ['payments', 'Payments', null],
         ['payments.auto_pay', 'Auto-Pay', 'payments'],
         ['share_capital', 'Share Capital', null],

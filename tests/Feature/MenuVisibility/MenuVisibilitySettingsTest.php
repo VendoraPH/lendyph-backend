@@ -28,13 +28,14 @@ it('lists every menu in the side menu\'s order with its parent and switch', func
 
     expect(array_column($modules, 'key'))->toBe([
         'dashboard', 'executive_dashboard', 'linda', 'members', 'members.registration_link', 'loans', 'loans.reminders',
-        'loans.origination', 'payments', 'payments.auto_pay', 'share_capital', 'share_capital.auto_credit', 'savings',
+        'loans.origination', 'loans.existing_loans', 'payments', 'payments.auto_pay', 'share_capital', 'share_capital.auto_credit', 'savings',
         'collateral', 'gcash', 'credit_scoring', 'cic', 'cda', 'member_portal', 'amla', 'accounting', 'users', 'reports',
         'documents', 'audit_trail', 'data_import',
     ])->and($modules[4])->toBe(['key' => 'members.registration_link', 'label' => 'Member Registration Link', 'parent' => 'members', 'hidden' => false])
         ->and($modules[6])->toBe(['key' => 'loans.reminders', 'label' => 'Reminders', 'parent' => 'loans', 'hidden' => false])
-        ->and($modules[18])->toBe(['key' => 'member_portal', 'label' => 'Member Portal', 'parent' => null, 'hidden' => false])
-        ->and($modules[25])->toBe(['key' => 'data_import', 'label' => 'Data Import', 'parent' => null, 'hidden' => false])
+        ->and($modules[8])->toBe(['key' => 'loans.existing_loans', 'label' => 'Existing Loans', 'parent' => 'loans', 'hidden' => false])
+        ->and($modules[19])->toBe(['key' => 'member_portal', 'label' => 'Member Portal', 'parent' => null, 'hidden' => false])
+        ->and($modules[26])->toBe(['key' => 'data_import', 'label' => 'Data Import', 'parent' => null, 'hidden' => false])
         ->and(array_unique(array_column($modules, 'hidden')))->toBe([false]);
 });
 
