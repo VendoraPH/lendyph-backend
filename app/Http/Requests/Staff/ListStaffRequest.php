@@ -6,6 +6,7 @@ use App\Services\Amla\Foundation\AmlaAccess;
 use App\Services\BranchAccess;
 use App\Services\LoanApprovalEditService;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Validation\Rule;
 
 /**
  * Authorisation and filters for `GET /api/staff`, the account-officer picker.
@@ -46,6 +47,13 @@ use Illuminate\Foundation\Http\FormRequest;
  * `loan_origination:update` in the caller's branches (StaffController).
  * Holding a loan permission doesn't open it, since its rows differ.
  *
+ * `?for=existing_loans&borrower_id=` (Existing Loans wizard, step 2) is the
+ * registration's account-officer picker: the caller needs
+ * `existing_loans:create`, the member must be in one of the caller's branches
+ * (422 otherwise, as for any branch-scoped id), and the rows are only the
+ * active staff holding `loans:create` who can see the member's branch
+ * (StaffController). Names only, like every other row.
+ *
  * `$this->authorize()` in the controller takes one ability, hence a
  * FormRequest for the `canAny()`.
  */
@@ -60,6 +68,11 @@ class ListStaffRequest extends FormRequest
     /** The online applications' assign picker (LO-B3). */
     public const FOR_ORIGINATION = 'origination';
 
+    /** The Existing Loans wizard's account-officer picker. */
+    public const FOR_EXISTING_LOANS = 'existing_loans';
+
+    private const FOR_WORDS = 'The staff list can be asked for the savings opening form (for=savings), the AMLA case assignee (for=amla_cases), the online applications\' assign picker (for=origination) or an existing loan\'s account officer (for=existing_loans), or without any of them.';
+
     public function authorize(): bool
     {
         $user = $this->user();
@@ -70,6 +83,10 @@ class ListStaffRequest extends FormRequest
 
         if ($this->query('for') === self::FOR_ORIGINATION) {
             return $user->can('loan_origination:update');
+        }
+
+        if ($this->query('for') === self::FOR_EXISTING_LOANS) {
+            return $user->can('existing_loans:create');
         }
 
         return $user->canAny(['loans:create', 'loans:update', 'loans:restructure', LoanApprovalEditService::PERMISSION])
@@ -88,7 +105,12 @@ class ListStaffRequest extends FormRequest
     public function rules(): array
     {
         return [
-            'for' => ['nullable', 'string', 'in:'.self::FOR_SAVINGS.','.self::FOR_AMLA_CASES.','.self::FOR_ORIGINATION],
+            'for' => ['nullable', 'string', 'in:'.implode(',', [self::FOR_SAVINGS, self::FOR_AMLA_CASES, self::FOR_ORIGINATION, self::FOR_EXISTING_LOANS])],
+            'borrower_id' => [
+                Rule::requiredIf(fn (): bool => $this->query('for') === self::FOR_EXISTING_LOANS),
+                'integer',
+                app(BranchAccess::class)->constrainExists(Rule::exists('borrowers', 'id'), $this->user()),
+            ],
             'search' => ['nullable', 'string', 'max:100'],
             'per_page' => ['nullable', 'integer', 'min:1'],
             'page' => ['nullable', 'integer', 'min:1'],
@@ -99,14 +121,23 @@ class ListStaffRequest extends FormRequest
     public function messages(): array
     {
         return [
-            'for.string' => 'The staff list can be asked for the savings opening form (for=savings), the AMLA case assignee (for=amla_cases) or the online applications\' assign picker (for=origination), or without any of them.',
-            'for.in' => 'The staff list can be asked for the savings opening form (for=savings), the AMLA case assignee (for=amla_cases) or the online applications\' assign picker (for=origination), or without any of them.',
+            'for.string' => self::FOR_WORDS,
+            'for.in' => self::FOR_WORDS,
+            'borrower_id.required' => 'Choose the member first: the account officer is picked from the member\'s branch.',
+            'borrower_id.integer' => 'Choose one of the members in your branches.',
+            'borrower_id.exists' => 'Choose one of the members in your branches.',
         ];
     }
 
     public function forOrigination(): bool
     {
         return $this->validated('for') === self::FOR_ORIGINATION;
+    }
+
+    /** The member whose branch the wizard's account officer comes from, or null for any other list. */
+    public function existingLoansBorrowerId(): ?int
+    {
+        return $this->validated('for') === self::FOR_EXISTING_LOANS ? (int) $this->validated('borrower_id') : null;
     }
 
     /**
