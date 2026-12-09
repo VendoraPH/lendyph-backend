@@ -647,6 +647,10 @@ class LoanResource extends JsonResource
             // up to this day, so a payment on it or before is refused
             // (ImportedPaymentsCutoff). Null on every other loan.
             'payments_counted_until' => ImportedPaymentsCutoff::until($this->resource),
+            // How the loan entered Lendy, as the full row says it, so the
+            // payment form words the as-of hint for a registered loan.
+            'registration_source' => $this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION,
+            'registration_source_label' => self::REGISTRATION_SOURCE_WORDS[$this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION] ?? null,
             'created_at' => $this->created_at,
             'next_due_date' => $figures['next_due_date'],
             'next_due_amount' => $figures['current_due'],
