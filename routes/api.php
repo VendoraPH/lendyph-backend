@@ -31,6 +31,7 @@ use App\Http\Controllers\Api\CsvImportStatusController;
 use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DisclosureController;
 use App\Http\Controllers\Api\DocumentController;
+use App\Http\Controllers\Api\ExistingLoanController;
 use App\Http\Controllers\Api\FeeController;
 use App\Http\Controllers\Api\FileController;
 use App\Http\Controllers\Api\GCashNonMemberController;
@@ -302,6 +303,10 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     // The Amortization (BINHS) page's schedules and its loan prefill.
     Route::post('/loans/amortization-calculator/binhs', BinhsCalculatorController::class)->middleware('throttle:calculator');
     Route::apiResource('loans', LoanController::class);
+    // Add Existing Loan: an existing loan typed in from the coop's records,
+    // written by the Data Import's engine (`imports:process` and `loans:create`).
+    Route::post('/existing-loans/preview', [ExistingLoanController::class, 'preview']);
+    Route::post('/existing-loans', [ExistingLoanController::class, 'store']);
     Route::patch('/loans/{loan}/submit', [LoanController::class, 'submit']);
     Route::patch('/loans/{loan}/approve', [LoanController::class, 'approve']);
     Route::patch('/loans/{loan}/reject', [LoanController::class, 'reject']);

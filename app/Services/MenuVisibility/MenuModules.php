@@ -220,12 +220,13 @@ final class MenuModules
         ],
         'data_import' => [
             // Settings → Data Import and its workbook in Documents (ClickUp
-            // 14zfbg0fb7b). Hidden, its import API answers 404; runs already
+            // 14zfbg0fb7b), and Loans → Add Existing Loan, which writes with the
+            // import's engine. Hidden, their API answers 404; runs already
             // staged are kept, and `imports:process` keeps running.
             'label' => 'Data Import',
-            'pages' => ['/settings/data-import', '/printables/data-template'],
+            'pages' => ['/settings/data-import', '/printables/data-template', '/loans/existing'],
             'parent' => null,
-            'blocks' => ['imports'],
+            'blocks' => ['imports', 'existing-loans'],
         ],
     ];
 
