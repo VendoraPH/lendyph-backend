@@ -13,6 +13,7 @@ use App\Services\RepaymentService;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\PostsJournals;
 use Tests\Traits\SetupLendyPH;
 
@@ -24,7 +25,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class BranchStatusEnforcementTest extends TestCase
 {
-    use PostsJournals, SetupLendyPH;
+    use AddsMemberValidIds, PostsJournals, SetupLendyPH;
 
     private Branch $town;
 
@@ -254,7 +255,7 @@ class BranchStatusEnforcementTest extends TestCase
     /** @return array<string, mixed> */
     private function memberPayload(): array
     {
-        return [
+        return $this->withValidId([
             'first_name' => 'Ana',
             'last_name' => 'Reyes',
             'birthdate' => '1990-01-01',
@@ -265,7 +266,7 @@ class BranchStatusEnforcementTest extends TestCase
             'city' => 'Iloilo City',
             'province' => 'Iloilo',
             'branch_id' => $this->town->id,
-        ];
+        ]);
     }
 
     /** @return array<string, mixed> */

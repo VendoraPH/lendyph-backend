@@ -14,6 +14,7 @@ use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 
 /**
  * Finish run round 2, decision 3: a public registration is never refused as a
@@ -25,6 +26,8 @@ use Tests\TestCase;
  */
 class PublicRegistrationPossibleDuplicateTest extends TestCase
 {
+    use AddsMemberValidIds;
+
     private const HIDDEN_NOTICE = 'This registration may be a duplicate of someone already on file outside your branches. Check with head office before approving.';
 
     private const HIDDEN_REFUSAL = 'This registration may be a duplicate of someone already on file outside your branches. Check with head office, then confirm to approve it.';
@@ -232,7 +235,7 @@ class PublicRegistrationPossibleDuplicateTest extends TestCase
         $this->assertSame($before, Borrower::count());
 
         $created = $this->actingAs($this->admin)
-            ->postJson('/api/borrowers', $this->applicant(['status' => 'active', 'force' => true]))
+            ->postJson('/api/borrowers', $this->withValidId($this->applicant(['status' => 'active', 'force' => true])))
             ->assertCreated();
 
         $this->assertNull(Borrower::findOrFail($created->json('data.id'))->possible_duplicate_of_id);

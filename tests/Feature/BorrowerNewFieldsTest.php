@@ -6,8 +6,9 @@ use App\Models\User;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 
-uses(TestCase::class);
+uses(TestCase::class, AddsMemberValidIds::class);
 
 beforeEach(function () {
     $this->branch = Branch::first();
@@ -49,7 +50,7 @@ it('rejects invalid contact_number format', function () {
 });
 
 it('accepts PH mobile and international contact_number formats', function () {
-    $this->postJson('/api/borrowers', [
+    $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Valid',
         'last_name' => 'One',
         'branch_id' => $this->branch->id,
@@ -60,9 +61,9 @@ it('accepts PH mobile and international contact_number formats', function () {
         'address' => '12 Mabini St',
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
-    ])->assertCreated();
+    ]))->assertCreated();
 
-    $this->postJson('/api/borrowers', [
+    $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Valid',
         'last_name' => 'Two',
         'branch_id' => $this->branch->id,
@@ -73,7 +74,7 @@ it('accepts PH mobile and international contact_number formats', function () {
         'address' => '12 Mabini St',
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
-    ])->assertCreated();
+    ]))->assertCreated();
 });
 
 it('rejects birthdate before 1900', function () {
@@ -97,7 +98,7 @@ it('rejects applicants under 18 years old', function () {
 });
 
 it('accepts an adult (18+) birthdate', function () {
-    $this->postJson('/api/borrowers', [
+    $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Old',
         'last_name' => 'Enough',
         'branch_id' => $this->branch->id,
@@ -108,11 +109,11 @@ it('accepts an adult (18+) birthdate', function () {
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
         'contact_number' => '09170000222',
-    ])->assertCreated();
+    ]))->assertCreated();
 });
 
 it('accepts pledge_amount on borrower create and uses it for the pledge', function () {
-    $response = $this->postJson('/api/borrowers', [
+    $response = $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Test',
         'last_name' => 'User',
         'branch_id' => $this->branch->id,
@@ -124,7 +125,7 @@ it('accepts pledge_amount on borrower create and uses it for the pledge', functi
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
         'contact_number' => '09170000222',
-    ])->assertCreated();
+    ]))->assertCreated();
 
     $borrowerId = $response->json('data.id');
     $borrower = Borrower::find($borrowerId);
@@ -134,7 +135,7 @@ it('accepts pledge_amount on borrower create and uses it for the pledge', functi
 });
 
 it('defaults pledge_amount to zero when not provided', function () {
-    $response = $this->postJson('/api/borrowers', [
+    $response = $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Test',
         'last_name' => 'User',
         'branch_id' => $this->branch->id,
@@ -145,7 +146,7 @@ it('defaults pledge_amount to zero when not provided', function () {
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
         'contact_number' => '09170000222',
-    ])->assertCreated();
+    ]))->assertCreated();
 
     $borrower = Borrower::find($response->json('data.id'));
 
@@ -154,7 +155,7 @@ it('defaults pledge_amount to zero when not provided', function () {
 });
 
 it('accepts structured address fields on borrower create', function () {
-    $response = $this->postJson('/api/borrowers', [
+    $response = $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Test',
         'last_name' => 'User',
         'branch_id' => $this->branch->id,
@@ -166,7 +167,7 @@ it('accepts structured address fields on borrower create', function () {
         'civil_status' => 'single',
         'gender' => 'female',
         'contact_number' => '09170000222',
-    ])->assertCreated();
+    ]))->assertCreated();
 
     $borrower = Borrower::find($response->json('data.id'));
 
@@ -177,7 +178,7 @@ it('accepts structured address fields on borrower create', function () {
 });
 
 it('accepts date_hired on borrower create and exposes it in the resource', function () {
-    $response = $this->postJson('/api/borrowers', [
+    $response = $this->postJson('/api/borrowers', $this->withValidId([
         'first_name' => 'Employed',
         'last_name' => 'Person',
         'branch_id' => $this->branch->id,
@@ -190,7 +191,7 @@ it('accepts date_hired on borrower create and exposes it in the resource', funct
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
         'contact_number' => '09170000222',
-    ])->assertCreated();
+    ]))->assertCreated();
 
     $borrower = Borrower::find($response->json('data.id'));
     expect($borrower->date_hired->toDateString())->toBe('2020-03-01');

@@ -14,6 +14,7 @@ use App\Models\User;
 use Illuminate\Support\Carbon;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
@@ -25,7 +26,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class MembershipFieldsTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     protected function setUp(): void
     {
@@ -59,11 +60,11 @@ class MembershipFieldsTest extends TestCase
 
     public function test_staff_creating_a_member_sets_the_fields_and_a_public_registration_does_not(): void
     {
-        $created = $this->postJson('/api/borrowers', [
+        $created = $this->postJson('/api/borrowers', $this->withValidId([
             'first_name' => 'Ana', 'last_name' => 'Reyes', 'branch_id' => $this->branch->id,
             'street_address' => '1 Rizal St', 'city' => 'Butuan', 'province' => 'Agusan del Norte',
             'birthdate' => '1990-05-12', 'civil_status' => 'single', 'gender' => 'female', 'contact_number' => '09170000333',
-        ])->assertCreated();
+        ]))->assertCreated();
 
         $member = Borrower::query()->findOrFail($created->json('data.id'));
         $this->assertSame('2026-11-11', $member->membership_date->toDateString());

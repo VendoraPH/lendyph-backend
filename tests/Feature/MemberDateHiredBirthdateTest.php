@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\Borrower;
 use Illuminate\Support\Carbon;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
@@ -18,7 +19,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class MemberDateHiredBirthdateTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     private const BEFORE_BIRTHDATE = 'The date hired cannot be before the birthdate.';
 
@@ -148,7 +149,7 @@ class MemberDateHiredBirthdateTest extends TestCase
      */
     private function staffMember(array $overrides = []): array
     {
-        return [
+        return $this->withValidId([
             'branch_id' => $this->branch->id,
             'first_name' => 'Teodora',
             'last_name' => 'Villanueva',
@@ -160,7 +161,7 @@ class MemberDateHiredBirthdateTest extends TestCase
             'province' => 'Agusan del Norte',
             'employer_or_business' => 'Butuan Trading',
             ...$overrides,
-        ];
+        ]);
     }
 
     /**
