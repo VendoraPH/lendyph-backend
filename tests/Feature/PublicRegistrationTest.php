@@ -12,9 +12,12 @@ use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Spatie\Permission\PermissionRegistrar;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 
 class PublicRegistrationTest extends TestCase
 {
+    use AddsMemberValidIds;
+
     private Branch $branch;
 
     private User $admin;
@@ -228,7 +231,7 @@ class PublicRegistrationTest extends TestCase
     {
         $this->actingAs($this->admin);
 
-        $response = $this->postJson('/api/borrowers', [
+        $response = $this->postJson('/api/borrowers', $this->withValidId([
             'branch_id' => $this->branch->id,
             'first_name' => 'Admin',
             'last_name' => 'Created',
@@ -240,7 +243,7 @@ class PublicRegistrationTest extends TestCase
             'address' => '12 Mabini St',
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
-        ]);
+        ]));
 
         $response->assertCreated()
             ->assertJsonPath('data.first_name', 'Admin')
@@ -520,7 +523,7 @@ class PublicRegistrationTest extends TestCase
 
         $this->actingAs($creator)->postJson('/api/borrowers', $this->applicant(['status' => 'active']))
             ->assertStatus(422)->assertJsonValidationErrors('first_name');
-        $this->actingAs($creator)->postJson('/api/borrowers', $this->applicant(['status' => 'active', 'force' => true]))
+        $this->actingAs($creator)->postJson('/api/borrowers', $this->withValidId($this->applicant(['status' => 'active', 'force' => true])))
             ->assertCreated();
 
         $this->actingAs($this->staffWith(['borrowers:view']))->postJson('/api/borrowers', $this->applicant(['status' => 'active', 'force' => true]))

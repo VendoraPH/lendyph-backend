@@ -39,7 +39,7 @@ class LoanService
      */
     private const APPLICATION_NUMBER_INDEX = 'loans_application_number_unique';
 
-    private const APPLICATION_NUMBER_TAKEN = 'Another loan application was created at the same moment. Submit again.';
+    private const APPLICATION_NUMBER_TAKEN = GeneratedNumberWrite::LOAN_APPLICATION_CONFLICT;
 
     /**
      * Create a draft loan application (POST /loans).
@@ -124,6 +124,10 @@ class LoanService
             'created_by' => $user->id,
             'account_officer_id' => $validated['account_officer_id'] ?? null,
         ]);
+
+        // One insurance premium per loan (task 14zfbg0fydy), refused while the
+        // application can still be fixed, never first at release.
+        app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
 
         // `co_maker_ids` are MEMBER ids here — see coMakerIdsForMembers().
         if (! empty($validated['co_maker_ids'])) {
@@ -772,7 +776,7 @@ class LoanService
         // have its collateral changed after sign-off. With no list there is no
         // collateral to lock, so the loan row comes first, for the same reason:
         // its principal and deductions are fixed at sign-off too.
-        $edit = function () use ($loan, $validated, $user, $collaterals, $heldBefore): Loan {
+        $edit = function () use ($loan, $validated, $user, $collaterals, $heldBefore, $rateChanges): Loan {
             if ($collaterals === null) {
                 $this->lockLoanForEdit($loan);
             }
@@ -806,6 +810,13 @@ class LoanService
             }
 
             $loan->update($validated);
+
+            // One insurance premium per loan (task 14zfbg0fydy), when the edit
+            // moves what decides them (the deductions, principal, rate or start
+            // date a Settings fee reads); an edit leaving them alone still saves.
+            if ($needsRecompute || $rateChanges || isset($validated['start_date'])) {
+                app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
+            }
 
             // MEMBER ids only, exactly as createLoan() reads them — see
             // coMakerIdsForMembers(). UpdateLoanRequest previously left this
@@ -1091,6 +1102,7 @@ class LoanService
         return LoanWriteTransaction::run(function () use ($loan, $submitter): Loan {
             $this->lockLoanInStatus($loan, 'draft');
             $this->retakeRestructureTerms($loan, 'submission', $submitter ?? auth()->user());
+            app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
 
             $loan->update(['status' => 'for_review']);
 
@@ -1146,6 +1158,7 @@ class LoanService
     {
         $this->guardApproval($loan, $approver);
         $this->retakeRestructureTerms($loan, 'approval', $approver);
+        app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_REVIEW);
 
         $loan->update([
             'status' => 'approved',
@@ -2205,10 +2218,15 @@ class LoanService
      * sends one must send the server's figure: any other is refused, so a
      * premium worked out in the browser can never be the one withheld.
      *
+     * One premium per loan (task 14zfbg0fydy): when the deductions already
+     * carry one (a Settings fee, or one typed on the application), a
+     * percentage is refused on `insurance_premium_percentage`, so neither the
+     * release nor its preview takes a second (LoanReleaseFeeService::refuseASecondPremium()).
+     *
      * @param  array<string, mixed>  $insurance  the release dialog's insurance fields
      * @return array{percentage: float, payment_type: string, premium: int, collected: int, partial: int|null, remaining: int}|null
      *
-     * @throws ValidationException on `insurance_premium_amount` or `insurance_partial_amount`
+     * @throws ValidationException on `insurance_premium_percentage`, `insurance_premium_amount` or `insurance_partial_amount`
      */
     public function insuranceTerms(Loan $loan, array $insurance): ?array
     {
@@ -2217,6 +2235,8 @@ class LoanService
         if ($pct === null || $pct === '' || (float) $pct === 0.0) {
             return null;
         }
+
+        app(LoanReleaseFeeService::class)->refuseASecondPremium($loan);
 
         $hundredths = (int) round((float) $pct * 100);
         $premium = intdiv($this->toCentavos((float) $loan->principal_amount) * $hundredths + 5000, 10000);
@@ -2823,6 +2843,10 @@ class LoanService
      *   items alone would understate it). In the body rather than as a 422,
      *   so the rest of the preview still shows while the form is filled in;
      *   the release and its previews answer that fee's 422.
+     * - `error` also carries the create's and the edit's refusal of more than
+     *   one insurance premium, the stated ones and the configured fees'
+     *   together (LoanReleaseFeeService::premiumClashFor(), task
+     *   14zfbg0fydy), with `net_proceeds` null.
      *
      * @param  array<string, mixed>  $input
      * @return array{items: list<array<string, mixed>>, stated_total: float|int, configured_fees: list<array<string, mixed>>, configured_total: float|int, total_deductions: float|int|null, net_proceeds: float|int|null, error: string|null}
@@ -2840,29 +2864,35 @@ class LoanService
             $stated += $this->toCentavos((float) $item['amount']);
         }
 
+        $fees = app(LoanReleaseFeeService::class);
+        $unsaved = (new Loan)->forceFill([
+            'loan_product_id' => $product->id,
+            'principal_amount' => $principal / 100,
+            // The term a per-month formula fee multiplies by: the form's, in
+            // the unit the saved loan will carry it in.
+            'term' => $input['term'] ?? null,
+            'term_unit' => $terms['term_unit'],
+            // The rate a written formula's Interest Rate reads: the form's,
+            // else the one the saved loan keeps (an edited loan's own, a new
+            // loan's product's), per the rate period it carries.
+            'interest_rate' => $input['interest_rate'] ?? $edited?->interest_rate ?? $product->interest_rate,
+            'interest_rate_frequency' => $terms['interest_rate_frequency'],
+            'start_date' => $input['start_date'] ?? null,
+            'maturity_date' => $maturity?->toDateString(),
+            'deductions' => $items,
+        ]);
         $feeError = null;
 
         try {
-            $configuredFees = app(LoanReleaseFeeService::class)->itemsFor((new Loan)->forceFill([
-                'loan_product_id' => $product->id,
-                'principal_amount' => $principal / 100,
-                // The term a per-month formula fee multiplies by: the form's, in
-                // the unit the saved loan will carry it in.
-                'term' => $input['term'] ?? null,
-                'term_unit' => $terms['term_unit'],
-                // The rate a written formula's Interest Rate reads: the form's,
-                // else the one the saved loan keeps (an edited loan's own, a new
-                // loan's product's), per the rate period it carries.
-                'interest_rate' => $input['interest_rate'] ?? $edited?->interest_rate ?? $product->interest_rate,
-                'interest_rate_frequency' => $terms['interest_rate_frequency'],
-                'start_date' => $input['start_date'] ?? null,
-                'maturity_date' => $maturity?->toDateString(),
-                'deductions' => $items,
-            ]));
+            $configuredFees = $fees->itemsFor($unsaved);
         } catch (ValidationException $e) {
             $feeError = $e->errors()['fees'][0] ?? throw $e;
             $configuredFees = [];
         }
+
+        // What a save of the form refuses (task 14zfbg0fydy), shown here as
+        // the save words it.
+        $twoPremiums = $fees->premiumClashFor($unsaved, LoanReleaseFeeService::STAGE_APPLICATION);
 
         $configured = 0;
 
@@ -2874,6 +2904,7 @@ class LoanService
 
         $error = match (true) {
             $stated > $principal => self::DEDUCTIONS_EXCEED_PRINCIPAL,
+            $twoPremiums !== null => $twoPremiums,
             $feeError !== null => $feeError,
             $total > $principal => LoanReleaseFeeService::overrunMessage($configured / 100, $total / 100, $principal / 100),
             default => null,
@@ -3227,6 +3258,31 @@ class LoanService
     }
 
     /**
+     * createLoan()'s draft application, written inside the caller's
+     * transaction: POST /loans with an Idempotency-Key (task 14zfbg0fydb),
+     * where IdempotentWrite's transaction saves the key row and the loan
+     * together, so a resend finds both or neither. That transaction is the
+     * outermost one: after a twin's duplicate key rolls it back, it reads the
+     * twin's stored reply afresh.
+     *
+     * Another create taking this one's application number (or a co-maker
+     * code) answers createLoan()'s 409; a deadlock or lock wait timeout is the
+     * caller's (LoanWriteTransaction::inCallersTransaction()). Placed below
+     * every line CollateralIntegrityGuardsTest pins, just above the hand-off,
+     * which OriginationHandOffDriftTest keeps last.
+     *
+     * @param  array<string, mixed>  $validated  StoreLoanRequest's validated payload
+     */
+    public function createLoanInCallersTransaction(array $validated, User $user): Loan
+    {
+        return LoanWriteTransaction::inCallersTransaction(
+            fn (): Loan => $this->createLoanRecord($validated, $user),
+            racedUniqueIndex: self::APPLICATION_NUMBER_INDEX,
+            conflictMessage: self::APPLICATION_NUMBER_TAKEN,
+        );
+    }
+
+    /**
      * Create a draft loan and submit it for approval in one loan transaction:
      * the online application hand-off ("Submit for approval", origination
      * decision 11; Phase 6 decision 9).
@@ -3261,6 +3317,7 @@ class LoanService
 
             $this->lockLoanInStatus($loan, 'draft');
             $this->retakeRestructureTerms($loan, 'submission', $submitter ?? auth()->user());
+            app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
 
             $loan->update(['status' => 'for_review']);
 

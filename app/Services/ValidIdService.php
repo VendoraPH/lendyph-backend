@@ -5,12 +5,17 @@ namespace App\Services;
 use App\Models\Borrower;
 use App\Models\CoMaker;
 use App\Models\Document;
+use App\Rules\UniqueWalkInIdNumber;
+use App\Services\Portal\Read\MemberWords;
+use Closure;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Validation\ValidationException;
 
@@ -101,6 +106,152 @@ class ValidIdService
     ];
 
     /**
+     * Staff Add Member (POST /borrowers, signed in) carries the new member's
+     * valid IDs in the same multipart request, as `valid_ids[n][...]`
+     * (ClickUp 14zfbg0fyd8, Arvin 2026-12-09: "Required for new members").
+     */
+    public const NEW_MEMBER_FIELD = 'valid_ids';
+
+    /**
+     * At most this many IDs ride along with the create; more are added from
+     * the member's page afterwards, through POST /borrowers/{id}/valid-ids.
+     */
+    public const NEW_MEMBER_MAX_IDS = 5;
+
+    public const NEW_MEMBER_REQUIRED = 'Add at least one valid ID: its type, its number and a picture of it.';
+
+    /**
+     * nginx, PHP's post_max_size and the frontend's proxy each stop a request
+     * at 25 MB, so the create's ID pictures together stay under 20 MB and
+     * leave room for the member's fields. Each file keeps its own 10 MB limit.
+     */
+    public const NEW_MEMBER_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+
+    public const NEW_MEMBER_TOO_LARGE = 'The ID pictures add up to more than 20 MB. Use smaller pictures, or add more IDs from the member\'s page once they\'re saved.';
+
+    public const NEW_MEMBER_REPEATED = 'This ID is already listed above.';
+
+    public const SOURCE_STAFF_CREATE = 'staff_create';
+
+    public const SOURCE_ADDED_LATER = 'added_later';
+
+    public const SOURCE_PUBLIC_REGISTRATION = 'public_registration';
+
+    /**
+     * A file the disk didn't write (the private disk answers false rather than
+     * throwing): nothing of the save is kept.
+     */
+    public const STORAGE_FAILED = 'We couldn\'t save the ID pictures, so nothing was saved. Please try again.';
+
+    /**
+     * The rules for the IDs a staff create carries: at least one, each with
+     * its type, its number and a picture of its front (the back is optional),
+     * held to the same file checks as the upload endpoint (rules()).
+     *
+     * @return array<string, list<string>>
+     */
+    public static function newMemberRules(): array
+    {
+        $prefix = self::NEW_MEMBER_FIELD.'.*.';
+        $file = ['file', 'max:10240', 'mimes:jpg,jpeg,png,pdf', self::EXTENSIONS];
+
+        return [
+            self::NEW_MEMBER_FIELD => [
+                'bail', 'required', 'array', 'list', 'min:1', 'max:'.self::NEW_MEMBER_MAX_IDS,
+                static function (string $attribute, mixed $ids, Closure $fail): void {
+                    if (self::totalFileBytes($ids) > self::NEW_MEMBER_MAX_TOTAL_BYTES) {
+                        $fail(self::NEW_MEMBER_TOO_LARGE);
+                    }
+                },
+            ],
+            self::NEW_MEMBER_FIELD.'.*' => ['array'],
+            $prefix.'type' => ['required', 'string', 'max:100'],
+            $prefix.'custom_type_name' => ['nullable', 'string', 'max:100', 'required_if:'.$prefix.'type,others'],
+            $prefix.'id_number' => ['required', 'string', 'max:100'],
+            $prefix.'front_file' => ['bail', 'required', ...$file],
+            $prefix.'back_file' => ['bail', 'nullable', ...$file],
+        ];
+    }
+
+    /**
+     * The bytes of every ID picture a create carries, front and back.
+     */
+    private static function totalFileBytes(mixed $ids): int
+    {
+        $total = 0;
+        foreach (is_array($ids) ? $ids : [] as $id) {
+            foreach (['front_file', 'back_file'] as $side) {
+                $file = is_array($id) ? ($id[$side] ?? null) : null;
+                // An upload PHP refused (over its size limit, or a full temp
+                // disk) has no file to measure: the per-file rule reports it.
+                if ($file instanceof UploadedFile && $file->isValid()) {
+                    $total += (int) $file->getSize();
+                }
+            }
+        }
+
+        return $total;
+    }
+
+    /**
+     * The rows of a create's IDs that repeat an ID listed above them: the same
+     * type and number, the number compared as walk-in IDs are (spaces, dashes
+     * and case ignored). Listing one ID twice would store two pairs of pictures
+     * that grouped() shows as one, hiding the second.
+     *
+     * @return list<int>
+     */
+    public static function repeatedRows(mixed $ids): array
+    {
+        $seen = [];
+        $repeated = [];
+        foreach (is_array($ids) ? array_values($ids) : [] as $row => $id) {
+            $type = is_array($id) && is_string($id['type'] ?? null) ? mb_strtolower(trim($id['type'])) : '';
+            $number = is_array($id) && is_string($id['id_number'] ?? null)
+                ? UniqueWalkInIdNumber::normalise($id['id_number'])
+                : '';
+            if ($type === '' || $number === '') {
+                continue;
+            }
+            $key = $type.'|'.$number;
+            if (isset($seen[$key])) {
+                $repeated[] = $row;
+            }
+            $seen[$key] = true;
+        }
+
+        return $repeated;
+    }
+
+    /**
+     * newMemberRules()' refusals in words: the upload's own sentences, keyed
+     * under `valid_ids.*.`, so the form marks the row's field.
+     *
+     * @return array<string, string>
+     */
+    public static function newMemberMessages(): array
+    {
+        $messages = [
+            self::NEW_MEMBER_FIELD.'.required' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.array' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.list' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.min' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.max' => 'Add at most '.self::NEW_MEMBER_MAX_IDS.' valid IDs here. Add more from the member\'s page once they\'re saved.',
+            self::NEW_MEMBER_FIELD.'.*.array' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.*.front_file.required' => 'Choose a picture of the ID\'s front.',
+        ];
+
+        foreach (self::MESSAGES as $key => $message) {
+            if (str_starts_with($key, 'file.')) {
+                continue;
+            }
+            $messages[self::NEW_MEMBER_FIELD.'.*.'.$key] = $message;
+        }
+
+        return $messages;
+    }
+
+    /**
      * The valid ID upload's rules: a member's ID needs its number, a
      * co-maker's may leave it out. Each file stops at its first refusal
      * (`bail`), so it answers one sentence.
@@ -153,17 +304,20 @@ class ValidIdService
         $idNumber = $request->input('id_number');
         $isLegacy = $request->hasFile('file');
         $directory = self::directoryFor($owner);
+        // Upload routes take a staff sign-in or a public registration's
+        // submission token (AllowAuthOrSubmissionToken); only staff have a user.
+        $source = $request->user() === null ? self::SOURCE_PUBLIC_REGISTRATION : self::SOURCE_ADDED_LATER;
         $storedPaths = [];
         $documents = [];
 
         try {
-            DB::transaction(function () use ($owner, $request, $directory, $type, $customTypeName, $idNumber, $isLegacy, &$storedPaths, &$documents) {
+            DB::transaction(function () use ($owner, $request, $directory, $type, $customTypeName, $idNumber, $isLegacy, $source, &$storedPaths, &$documents) {
                 if ($isLegacy) {
-                    $documents[] = $this->storeFile($owner, $directory, $request->file('file'), $type, $customTypeName, $idNumber, null, $storedPaths);
+                    $documents[] = $this->storeFile($owner, $directory, $request->file('file'), $type, $customTypeName, $idNumber, null, $storedPaths, $source);
                 } else {
-                    $documents[] = $this->storeFile($owner, $directory, $request->file('front_file'), $type, $customTypeName, $idNumber, 'front', $storedPaths);
+                    $documents[] = $this->storeFile($owner, $directory, $request->file('front_file'), $type, $customTypeName, $idNumber, 'front', $storedPaths, $source);
                     if ($request->hasFile('back_file')) {
-                        $documents[] = $this->storeFile($owner, $directory, $request->file('back_file'), $type, $customTypeName, $idNumber, 'back', $storedPaths);
+                        $documents[] = $this->storeFile($owner, $directory, $request->file('back_file'), $type, $customTypeName, $idNumber, 'back', $storedPaths, $source);
                     }
                 }
             });
@@ -176,6 +330,69 @@ class ValidIdService
         }
 
         return ['legacy' => $isLegacy, 'documents' => $documents];
+    }
+
+    /**
+     * Store a new member's valid IDs (validated by newMemberRules()) inside
+     * the create's own transaction, with one `uploaded` audit row per ID that
+     * names the member in words and the ID by its type, never its file name.
+     *
+     * The filesystem has no rollback, so every path written is appended to
+     * $storedPaths as it's written: the caller deletes them if the create
+     * fails, here or after this returns.
+     *
+     * @param  list<array<string, mixed>>  $ids
+     * @param  list<string>  $storedPaths
+     * @return list<Document>
+     */
+    public function storeForNewMember(Borrower $member, array $ids, array &$storedPaths): array
+    {
+        $directory = self::directoryFor($member);
+        $documents = [];
+
+        foreach ($ids as $id) {
+            $type = (string) $id['type'];
+            $customTypeName = $type === 'others' ? ($id['custom_type_name'] ?? null) : null;
+            $idNumber = (string) $id['id_number'];
+
+            $documents[] = $this->storeFile($member, $directory, $id['front_file'], $type, $customTypeName, $idNumber, 'front', $storedPaths, self::SOURCE_STAFF_CREATE);
+            if (($id['back_file'] ?? null) instanceof UploadedFile) {
+                $documents[] = $this->storeFile($member, $directory, $id['back_file'], $type, $customTypeName, $idNumber, 'back', $storedPaths, self::SOURCE_STAFF_CREATE);
+            }
+
+            AuditLogService::log(
+                'uploaded',
+                $member,
+                description: 'Valid ID ('.self::typeInWords($type, $customTypeName).") uploaded for Member #{$member->id}",
+            );
+        }
+
+        return $documents;
+    }
+
+    /**
+     * An ID's type as the member forms name it ("Passport"), the name staff
+     * typed for an "others" ID, or the stored key when it's none of those.
+     */
+    private static function typeInWords(string $type, ?string $customTypeName): string
+    {
+        if ($type === 'others') {
+            $name = trim((string) $customTypeName);
+
+            return $name !== '' ? $name : 'Other ID';
+        }
+
+        return MemberWords::ID_TYPE[$type] ?? $type;
+    }
+
+    /**
+     * 503 in words: the disk didn't write an ID picture. Every caller stores
+     * inside a transaction and deletes the files already written, so nothing
+     * of the save is kept.
+     */
+    public static function storageFailed(): HttpResponseException
+    {
+        return new HttpResponseException(response()->json(['message' => self::STORAGE_FAILED], 503));
     }
 
     /**
@@ -258,9 +475,23 @@ class ValidIdService
     /**
      * @param  list<string>  $storedPaths  every path written so far, removed again if the transaction fails
      */
-    private function storeFile(Borrower|CoMaker $owner, string $directory, UploadedFile $file, string $type, ?string $customTypeName, ?string $idNumber, ?string $side, array &$storedPaths): Document
+    private function storeFile(Borrower|CoMaker $owner, string $directory, UploadedFile $file, string $type, ?string $customTypeName, ?string $idNumber, ?string $side, array &$storedPaths, string $source): Document
     {
         $path = $file->store($directory, 'private');
+
+        // The private disk is set not to throw, so a full or unwritable disk
+        // answers false. Saving the row anyway would keep an ID with no picture.
+        if (! is_string($path) || $path === '') {
+            // A full or unwritable disk is otherwise silent: the 503 isn't
+            // reported. Ids only, never the file's name or path.
+            Log::error('A valid ID picture was not saved: the private disk refused the write.', [
+                'owner' => $owner instanceof Borrower ? 'member' : 'co_maker',
+                'owner_id' => $owner->getKey(),
+                'source' => $source,
+            ]);
+
+            throw self::storageFailed();
+        }
         $storedPaths[] = $path;
 
         return $owner->documents()->create([

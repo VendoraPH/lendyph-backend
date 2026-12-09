@@ -93,6 +93,9 @@ final class GeneratedNumberWrite
 
     public const PORTAL_REQUEST_CONFLICT = 'Another request was sent at the same moment. Submit again.';
 
+    /** A loan application's: POST /loans, and a restructure's new loan (LoanService). */
+    public const LOAN_APPLICATION_CONFLICT = 'Another loan application was created at the same moment. Submit again.';
+
     private const INDEXES = [
         self::BORROWER_CODE_INDEX,
         self::CO_MAKER_CODE_INDEX,

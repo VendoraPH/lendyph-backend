@@ -215,6 +215,8 @@ Create a new borrower profile.
 - Anonymous requests with any status other than `pending` are rejected (401/422).
 - `branch_id` is **required for authenticated (operator) creates** and **optional for anonymous submissions** — the admin assigns the branch during review.
 
+**Valid IDs (staff creates):** a signed-in create is sent as `multipart/form-data` and must carry at least one valid ID (at most 5), stored with the member in one transaction: `valid_ids[n][type]`, `valid_ids[n][custom_type_name]` (when the type is `others`), `valid_ids[n][id_number]`, `valid_ids[n][front_file]` and an optional `valid_ids[n][back_file]` (JPG, PNG or PDF, at most 10 MB, checked by content and by file name). Without one: 422 on `valid_ids`, "Add at least one valid ID: its type, its number and a picture of it." Each ID writes an `uploaded` audit row naming the member ("Member #7") and the ID by its type. A public registration sends none here; it uploads them with its submission token.
+
 **Validation rules (enforced):**
 - `contact_number` must match `^(\+?\d{7,15}|0\d{9,10})$`
 - `email` must be unique across all borrowers on a staff create (a public registration's email is never refused; see below)
@@ -344,10 +346,15 @@ DESC,
     /**
      * Inserts the borrower through BorrowerRegistration::createBorrower(),
      * the one member create, which the online application hand-off uses too.
+     * A staff create stores its valid IDs with it (createWithValidIds()).
      */
     private function createBorrower(StoreBorrowerRequest $request): Borrower
     {
-        return app(BorrowerRegistration::class)->createBorrower($request);
+        $registration = app(BorrowerRegistration::class);
+
+        return $request->requiresValidIds()
+            ? $registration->createWithValidIds($request)
+            : $registration->createBorrower($request);
     }
 
     #[OA\Get(
