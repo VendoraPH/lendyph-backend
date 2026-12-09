@@ -63,6 +63,7 @@ final class RegistrationPresenter
             'member' => $this->member($registration->borrower_id),
             'branch_id' => $registration->branch_id,
             'account_officer' => $this->officer($payload['details']['account_officer_id'] ?? null),
+            'co_makers' => $this->coMakers($payload['details']['co_maker_ids'] ?? []),
             'catalog_fees' => $registration->isDraft() ? $this->catalogFees($payload['details'] ?? null) : [],
             'steps' => array_intersect_key($payload, array_flip(ExistingLoanRegistration::STEPS)),
             'completed_steps' => array_values(array_filter(
@@ -290,6 +291,33 @@ final class RegistrationPresenter
             'calculation' => $fee['calculation'],
             'calculation_label' => $fee['calculation_label'],
         ], $applicable));
+    }
+
+    /**
+     * Step 2's co-makers, in the order `co_maker_ids` lists them, by id, name
+     * and member code only (the round fz minimum), in one read, so the screen
+     * reads no member per co-maker. A member no longer on file is left out.
+     *
+     * @return list<array{id: int, name: string, member_code: ?string}>
+     */
+    private function coMakers(mixed $ids): array
+    {
+        $ids = RegistrationSecurity::ids($ids);
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $members = Borrower::query()->whereKey($ids)
+            ->get(['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code'])
+            ->keyBy('id');
+
+        return array_values(array_filter(array_map(
+            static fn (int $id): ?array => $members->has($id)
+                ? ['id' => $id, 'name' => $members[$id]->full_name, 'member_code' => $members[$id]->borrower_code]
+                : null,
+            $ids,
+        )));
     }
 
     /** @return array{id: int, name: string, borrower_code: ?string}|null */
