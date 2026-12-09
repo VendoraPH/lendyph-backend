@@ -10,7 +10,8 @@ use Tests\Traits\BuildsRegistrations;
 
 /**
  * Fields the Wave 3b screens read: a draft's co-makers by name, and how a
- * loan entered Lendy on the Payment Entry list's summary rows.
+ * loan entered Lendy on the Payment Entry list's summary rows and on its
+ * Statement of Account.
  */
 class RegisteredLoanScreenFieldsTest extends TestCase
 {
@@ -57,6 +58,22 @@ class RegisteredLoanScreenFieldsTest extends TestCase
         $this->assertSame('application', $rows[$native->id]['registration_source']);
         $this->assertSame('Loan application', $rows[$native->id]['registration_source_label']);
         $this->assertNull($rows[$native->id]['payments_counted_until']);
+    }
+
+    public function test_the_statement_of_account_says_how_the_loan_entered_lendy_even_with_no_past_payment(): void
+    {
+        $id = $this->draft(payments: []);
+        $this->reconcile($id, ['principal' => '12000.00', 'interest' => '4320.00', 'penalty' => '0.00', 'insurance' => '0.00'])->assertOk();
+        $registered = Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+        $native = $this->createReleasedLoan();
+
+        $this->getJson("/api/reports/statement-of-account/{$registered->id}")->assertOk()
+            ->assertJsonPath('data.loan.registration_source', 'existing_loan')
+            ->assertJsonPath('data.loan.registration_source_label', 'Registered existing loan');
+
+        $this->getJson("/api/reports/statement-of-account/{$native->id}")->assertOk()
+            ->assertJsonPath('data.loan.registration_source', 'application')
+            ->assertJsonPath('data.loan.registration_source_label', 'Loan application');
     }
 
     public function test_registered_summary_rows_cost_no_query_per_row(): void

@@ -2,6 +2,7 @@
 
 namespace App\Services;
 
+use App\Http\Resources\LoanResource;
 use App\Models\AmortizationSchedule;
 use App\Models\Borrower;
 use App\Models\Loan;
@@ -335,6 +336,11 @@ class ReportService
                 'external_loan_no' => $loan->external_loan_no,
                 'application_number' => $loan->application_number,
                 'display_number' => $loan->displayNumber(),
+                // How the loan entered Lendy, as the loan page says it, so a
+                // registered loan reads in registration words even with no
+                // past payment on its statement.
+                'registration_source' => $loan->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION,
+                'registration_source_label' => LoanResource::REGISTRATION_SOURCE_WORDS[$loan->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION] ?? null,
                 'principal_amount' => (float) $loan->principal_amount,
                 'interest_rate' => (float) $loan->interest_rate,
                 'interest_rate_frequency' => $loan->interest_rate_frequency?->value,
