@@ -13,7 +13,6 @@ use App\Models\Loan;
 use App\Models\Repayment;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchWriteGuard;
-use App\Services\ImportedPaymentsCutoff;
 use App\Services\LikePattern;
 use App\Services\RepaymentService;
 use Illuminate\Http\JsonResponse;
@@ -433,10 +432,10 @@ class RepaymentController extends Controller
         responses: [
             new OA\Response(response: 200, description: 'Loan summary', content: new OA\JsonContent(properties: [
                 new OA\Property(property: 'data', type: 'object', description: 'Partial list: only the outstanding figures and the Record Payment presets are described here. The response also carries the other summary fields named in the description above (paid totals, overdue figures, next due date, `restructurable_balance`, and so on).', properties: [
-                    new OA\Property(property: 'total_outstanding', type: 'number', description: 'Everything still owed: principal, interest, penalty and `insurance_owed`, in whole centavos'),
-                    new OA\Property(property: 'outstanding_principal', type: 'number', description: 'Unpaid principal only'),
-                    new OA\Property(property: 'insurance_owed', type: 'number'),
-                    new OA\Property(property: 'outstanding_balance', type: 'number', deprecated: true, description: 'Deprecated alias of `total_outstanding`, kept one release'),
+                    new OA\Property(property: 'total_outstanding', type: 'number', nullable: true, description: 'Everything still owed: principal, interest, penalty and `insurance_owed`, in whole centavos; null on a voided loan, which owes nothing'),
+                    new OA\Property(property: 'outstanding_principal', type: 'number', nullable: true, description: 'Unpaid principal only; null on a voided loan'),
+                    new OA\Property(property: 'insurance_owed', type: 'number', nullable: true, description: 'Null on a voided loan'),
+                    new OA\Property(property: 'outstanding_balance', type: 'number', nullable: true, deprecated: true, description: 'Deprecated alias of `total_outstanding`, kept one release; null on a voided loan'),
                     new OA\Property(property: 'total_repaid', type: 'number', description: 'Total Paid: every posted receipt, plus `paid_before_import`, in whole centavos'),
                     new OA\Property(property: 'paid_before_import', type: 'number', description: 'On a loan the CSV importer brought in, what its file says was paid before the import (Loan Amount less Loan Balance, and Interest Amount less Interest Balance), which no receipt here records; the loan Ledger\'s "Paid before the loan was imported" row. 0 on any other loan'),
                     new OA\Property(property: 'advance_presets', type: 'array', description: 'One entry per open period, in allocation order. `amount` is what a payment today must be to leave the first `periods` open periods paid: the premium owed, then each period\'s penalty as the payment charges it, its remaining interest and principal, in whole centavos. Empty, too, when the loan is not released, ongoing or defaulted (payments are refused there). On a loan with a Share Capital Build-Up only the 1-period entry is sent (the allocation turns money past the current period into share capital), and it adds that period\'s build-up when the period is the one the allocation treats as current and the borrower is a member, as `amount_due_now` does: paying it leaves the period paid and credits exactly the build-up. Empty when no period is open.', items: new OA\Items(properties: [
@@ -489,7 +488,7 @@ class RepaymentController extends Controller
                 ]),
             ])),
             new OA\Response(response: 409, description: 'The loan was closed (completed, restructured or voided) since it was read. Reload and try again'),
-            new OA\Response(response: 422, description: 'Validation error, including an `amount_paid` with more than two decimals, a `payment_date` before the loan\'s release date (read in the app timezone), or, on an imported loan, on or before `payments_counted_until`'),
+            new OA\Response(response: 422, description: 'Validation error, including an `amount_paid` with more than two decimals, a `payment_date` after today or before the loan\'s release date (read in the app timezone), or, on an imported loan, on or before `payments_counted_until`'),
             new OA\Response(response: 404, description: 'Loan not found'),
         ],
     )]
@@ -499,7 +498,7 @@ class RepaymentController extends Controller
 
         $validated = request()->validate([
             'amount_paid' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
-            'payment_date' => ['required', 'date', 'date_format:Y-m-d', StoreRepaymentRequest::notBeforeRelease($loan), ImportedPaymentsCutoff::rule($loan)],
+            'payment_date' => StoreRepaymentRequest::paymentDateRules($loan),
         ], DateInputMessages::calendar(['payment_date' => 'payment date']));
 
         $preview = $this->repaymentService->previewAllocation(

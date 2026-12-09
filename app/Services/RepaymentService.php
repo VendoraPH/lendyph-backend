@@ -32,6 +32,13 @@ class RepaymentService
         'advance' => 'Advance Payment',
     ];
 
+    /** The owed and due figures getLoanSummary() sends as null on a loan that owes nothing. */
+    private const OWED_SUMMARY_FIGURES = [
+        'outstanding_principal', 'outstanding_interest', 'outstanding_penalty', 'penalty_amount', 'insurance_owed',
+        'restructurable_balance', 'total_outstanding', 'outstanding_balance', 'overdue_amount', 'next_due_date',
+        'next_due_amount',
+    ];
+
     /**
      * Record a repayment and allocate it across schedules.
      *
@@ -1276,7 +1283,7 @@ class RepaymentService
         $paidBeforeImport = PaidBeforeLendy::forLoan($loan, $schedules)['total'];
         $totalRepaid = LoanService::toCentavos((float) $loan->repayments()->where('status', 'posted')->sum('amount_paid')) + $paidBeforeImport;
 
-        return [
+        $summary = [
             'loan_id' => $loan->id,
             'loan_account_number' => $loan->loan_account_number,
             'status' => $loan->status,
@@ -1335,6 +1342,19 @@ class RepaymentService
                 2,
             ) : null,
         ];
+
+        // A voided loan owes nothing (Loan::owesNothing()): its periods stay as
+        // history, so every owed or due figure reads null, as LoanResource and
+        // its registration (RegistrationPresenter) send them. What was paid and
+        // the contract's figures stay.
+        if ($loan->owesNothing()) {
+            return array_replace($summary, array_fill_keys(self::OWED_SUMMARY_FIGURES, null), [
+                'penalty_months' => 0,
+                'overdue_schedules_count' => 0,
+            ]);
+        }
+
+        return $summary;
     }
 
     /**

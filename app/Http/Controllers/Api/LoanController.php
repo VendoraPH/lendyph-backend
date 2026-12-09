@@ -238,7 +238,8 @@ bypass: those roles see only steps that name `admin` or `super_admin`. For the
 `awaiting_me=0` or absent changes nothing.
 
 `meta.totals` adds up every loan the filters match (every filter, not just the
-page): `total_outstanding` is everything those loans still owe (the periods'
+page), except voided loans, which owe nothing (a filter matching only those
+totals 0): `total_outstanding` is everything those loans still owe (the periods'
 principal, interest and penalty plus the insurance premium owed, the parts of
 `GET /api/loans/{id}/summary` `outstanding_balance`), `overdue_amount` is the
 principal, interest and penalty unpaid on periods past their due date and the

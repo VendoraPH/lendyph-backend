@@ -28,6 +28,10 @@ use Illuminate\Support\Facades\DB;
  *   AmortizationSchedule::lateUnpaid().
  * - `overdue_count`: how many of the loans have an overdue amount.
  *
+ * self::for() leaves out loans that owe nothing (Loan::OWES_NOTHING_STATUSES):
+ * a voided loan keeps its periods as history, and its rows send no owed
+ * figure, so a filter that matches only such loans totals 0.
+ *
  * Every per-period figure goes through AmortizationSchedule's SQL helpers,
  * floored at zero per period.
  */
@@ -47,9 +51,10 @@ class LoanListTotals
     {
         $asOf ??= Carbon::today();
 
-        $perLoan = $this->perLoan($this->baseOf($loans)->select('loans.id'), $asOf);
+        $owing = (clone $loans)->whereNotIn('loans.status', Loan::OWES_NOTHING_STATUSES);
+        $perLoan = $this->perLoan($this->baseOf($owing)->select('loans.id'), $asOf);
 
-        $row = $this->baseOf($loans)
+        $row = $this->baseOf($owing)
             ->leftJoinSub($perLoan, 'per_loan', 'per_loan.loan_id', '=', 'loans.id')
             ->selectRaw(
                 'COALESCE(SUM(per_loan.owed), 0) + COALESCE(SUM(GREATEST(loans.insurance_remaining_balance, 0)), 0) as total_outstanding,
