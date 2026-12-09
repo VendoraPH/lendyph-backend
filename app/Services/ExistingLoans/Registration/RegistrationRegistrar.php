@@ -62,6 +62,8 @@ final class RegistrationRegistrar
 
     public const MEMBER_FIRST = 'Fill in the Member step first.';
 
+    public const DEDUCTIONS_CHANGED = 'The fees deducted from proceeds changed since the balances were compared with your record (a Settings → Fees rule may have changed). Open the Fees step and check them, then compare the balances again.';
+
     /** The step-2 fields that change the schedule the engine makes. */
     private const SCHEDULE_FIELDS = ['loan_product_id', 'principal_amount', 'interest_rate', 'term', 'frequency', 'date_released', 'first_payment_date', 'scb_amount'];
 
@@ -449,6 +451,10 @@ final class RegistrationRegistrar
             throw ValidationException::withMessages(['payments' => [self::FULLY_PAID]]);
         }
 
+        if (! self::sameDeductions($plan, (array) $registration->confirmed_figures)) {
+            throw LoanWriteTransaction::conflict(self::DEDUCTIONS_CHANGED);
+        }
+
         if (! self::sameFigures($replay['figures'], (array) $registration->confirmed_figures)) {
             throw LoanWriteTransaction::conflict(self::BALANCES_CHANGED);
         }
@@ -546,7 +552,7 @@ final class RegistrationRegistrar
     private function reconcile(ExistingLoanRegistration $registration, array $input, User $user): void
     {
         $validated = RegistrationSteps::validate('reconciliation', $input, $user);
-        $replay = $this->replay($registration, $user)['replay'];
+        ['plan' => $plan, 'replay' => $replay] = $this->replay($registration, $user);
         $figures = $replay['figures'];
 
         if ($replay['loan']['status'] === 'completed' || $figures['total_outstanding'] === '0.00') {
@@ -584,14 +590,16 @@ final class RegistrationRegistrar
             ], 422));
         }
 
-        DB::transaction(function () use ($registration, $validated, $figures, $user): void {
+        DB::transaction(function () use ($registration, $validated, $figures, $plan, $user): void {
             $registration = $this->lockedDraft($registration->id);
             $registration->fill([
                 'recorded_figures' => array_map(
                     static fn (string $value): string => ImportedLoanWriter::pesos((int) Money::toCentavos($value)),
                     array_map('strval', $validated['recorded']),
                 ),
-                'confirmed_figures' => $figures,
+                // With the fees deducted, so a catalog amount that moves
+                // before Confirm is caught, never recorded silently.
+                'confirmed_figures' => [...$figures, 'total_deductions' => ImportedLoanWriter::pesos($plan->deductedCentavos())],
                 'updated_by' => $user->id,
             ])->save();
 
@@ -1052,6 +1060,17 @@ final class RegistrationRegistrar
             ),
             userId: $user->id,
         );
+    }
+
+    /**
+     * Whether the fees deducted from proceeds are still those the balances
+     * were confirmed with.
+     *
+     * @param  array<string, mixed>  $confirmed
+     */
+    public static function sameDeductions(RegistrationPlan $plan, array $confirmed): bool
+    {
+        return ($confirmed['total_deductions'] ?? null) === ImportedLoanWriter::pesos($plan->deductedCentavos());
     }
 
     /**

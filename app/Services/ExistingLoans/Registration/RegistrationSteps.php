@@ -98,7 +98,7 @@ final class RegistrationSteps
                 'items' => ['present', 'array', 'max:20'],
                 // A catalog fee (Settings → Fees) by its id, worked out by the
                 // server (RegistrationCatalogFees), or a typed historical item.
-                'items.*.fee_id' => ['nullable', 'integer', 'min:1'],
+                'items.*.fee_id' => ['nullable', 'integer', 'min:1', 'distinct'],
                 'items.*.name' => ['required_without:items.*.fee_id', 'nullable', 'string', 'max:100'],
                 'items.*.type' => ['required_without:items.*.fee_id', 'nullable', Rule::in(self::FEE_TYPES)],
                 'items.*.amount' => ['required_without:items.*.fee_id', 'nullable', ...$money, 'gt:0'],
@@ -205,6 +205,7 @@ final class RegistrationSteps
                 'items.max' => 'A loan can have at most 20 fees.',
                 'items.*.fee_id.integer' => 'Choose the fee from Settings → Fees.',
                 'items.*.fee_id.min' => 'Choose the fee from Settings → Fees.',
+                'items.*.fee_id.distinct' => 'Each fee from Settings → Fees can be picked only once.',
                 'items.*.name.required_without' => 'Enter the fee\'s name, or choose a fee from Settings → Fees.',
                 'items.*.type.required_without' => 'Choose the fee\'s type.',
                 'items.*.amount.required_without' => 'Enter the fee amount.',

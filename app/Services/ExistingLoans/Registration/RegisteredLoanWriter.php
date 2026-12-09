@@ -91,6 +91,9 @@ final class RegisteredLoanWriter
             'registration_id' => $registrationId,
         ]);
 
+        // The day its due dates keep, for every later rebuild (ScheduleAnchor).
+        $loan->forceFill(['schedule_anchor_day' => $plan->anchorDay()])->saveQuietly();
+
         $now = now();
         $balance = $principal;
         $rows = [];

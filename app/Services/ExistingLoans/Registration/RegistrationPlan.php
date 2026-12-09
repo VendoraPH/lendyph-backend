@@ -40,6 +40,17 @@ final class RegistrationPlan
     ) {}
 
     /**
+     * The day of the month the schedule is anchored to (ScheduleAnchor): the
+     * First Payment Date's, or the release date's when none was entered.
+     */
+    public function anchorDay(): int
+    {
+        $first = $this->details['first_payment_date'] ?? null;
+
+        return (int) substr((string) ($first ?? $this->releaseDate()), 8, 2);
+    }
+
+    /**
      * Step 2's co-makers, as member ids.
      *
      * @return list<int>

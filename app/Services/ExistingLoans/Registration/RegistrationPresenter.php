@@ -196,7 +196,7 @@ final class RegistrationPresenter
             'figures' => $figures,
             'computed_before_adjustments' => $replay['before'],
             'reconciliation' => [
-                'confirmed' => $confirmed !== null && self::same($figures, $confirmed),
+                'confirmed' => $confirmed !== null && self::same($figures, $confirmed) && RegistrationRegistrar::sameDeductions($plan, $confirmed),
                 'components' => array_map(static function (string $component) use ($figures, $recorded): array {
                     $computed = (int) Money::toCentavos((string) $figures[RegistrationReplay::COMPONENT_FIGURES[$component]]);
                     $record = isset($recorded[$component]) ? (int) Money::toCentavos((string) $recorded[$component]) : null;

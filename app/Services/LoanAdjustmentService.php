@@ -1110,12 +1110,14 @@ class LoanAdjustmentService
     }
 
     /**
-     * The day of the month a loan's calendar-month due dates fall on: the day
-     * it started, whichever row a rebuild or a roll-forward starts from.
+     * The day of the month a loan's calendar-month due dates fall on,
+     * whichever row a rebuild or a roll-forward starts from: the day it
+     * started, or a registered existing loan's First Payment Date day
+     * (ScheduleAnchor).
      */
     private function anchorDay(Loan $loan): int
     {
-        return $loan->start_date->day;
+        return ScheduleAnchor::dayFor($loan);
     }
 
     /**

@@ -48,6 +48,13 @@ final class RegistrationSecurity
 
     public const NOT_THIS_MEMBERS = 'This collateral is not registered to this loan\'s member.';
 
+    /**
+     * The unique index two Confirms race on when both name the same member as
+     * a first-time co-maker (link()); RegistrationTransaction answers it with
+     * RegistrationRegistrar::BUSY.
+     */
+    public const CO_MAKER_MEMBER_INDEX = 'co_makers_member_borrower_id_unique';
+
     public function __construct(private readonly BranchAccess $branches) {}
 
     /**

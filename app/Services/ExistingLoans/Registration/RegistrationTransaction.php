@@ -21,7 +21,8 @@ use PDOException;
  *   whose idempotency-key lookups take gap locks on the same index range, or
  *   a generated number (a co-maker's code) taken at the same moment:
  *   RegistrationRegistrar::BUSY, since nothing about that loan is wrong and
- *   saving again succeeds.
+ *   saving again succeeds. So does a first-time co-maker's record created by
+ *   two Confirms at once (RegistrationSecurity::CO_MAKER_MEMBER_INDEX).
  *
  * Nothing is written either way.
  */
@@ -49,7 +50,7 @@ final class RegistrationTransaction
                 throw LoanWriteTransaction::conflict(RegistrationRegistrar::CONFLICT);
             }
 
-            if (GeneratedNumberWrite::isCollision($e)) {
+            if (GeneratedNumberWrite::isCollision($e) || $e->index === RegistrationSecurity::CO_MAKER_MEMBER_INDEX) {
                 throw LoanWriteTransaction::conflict(RegistrationRegistrar::BUSY);
             }
 
