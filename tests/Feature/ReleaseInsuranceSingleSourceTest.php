@@ -9,6 +9,7 @@ use App\Models\Loan;
 use App\Models\LoanProduct;
 use App\Services\DisclosureService;
 use App\Services\LoanService;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 use Tests\Traits\PostsJournals;
 use Tests\Traits\SetupLendyPH;
@@ -28,7 +29,8 @@ use Tests\Traits\SetupLendyPH;
  * the loan's only premium, the previews name it for the dialog
  * (`insurance_in_deductions`), and a second premium typed in the dialog is
  * refused (422 on `insurance_premium_percentage`) by the release and by its
- * preview.
+ * preview. Deductions that already carry more than one premium are refused
+ * at release and in both previews (422 on `deductions`).
  */
 class ReleaseInsuranceSingleSourceTest extends TestCase
 {
@@ -142,6 +144,69 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
             "This loan's insurance premium of ₱750.00 is already in its deductions (Insurance Premium, from the application). Leave the percentage blank.",
         );
         $this->assertNothingReleased($loan);
+    }
+
+    /**
+     * More than one premium in the deductions is refused at release and in
+     * both previews, naming each ("one insurance premium per release").
+     *
+     * @param  list<array{name: string, amount: int, type: string}>|null  $typed  deductions typed on the application
+     * @param  array<string, int>  $fees  Settings fees, name => pesos (names are unique, so the second one is spelt differently)
+     */
+    #[DataProvider('twoPremiums')]
+    public function test_deductions_carrying_two_premiums_are_refused_at_release_and_in_both_previews(?array $typed, array $fees, string $refusal): void
+    {
+        foreach ($fees as $name => $amount) {
+            Fee::create(['name' => $name, 'type' => 'fixed', 'value' => $amount]);
+        }
+        $loan = $this->approvedLoan(50000, $typed);
+
+        $this->getJson("/api/loans/{$loan->id}/deductions-preview")
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.deductions.0', $refusal);
+        $this->getJson("/api/loans/{$loan->id}/release-preview")
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.deductions.0', $refusal);
+
+        $response = $this->patchJson("/api/loans/{$loan->id}/release", []);
+
+        $this->assertSame(422, $response->status(), $this->whatTheReleaseWithheld($loan->fresh()));
+        $response->assertJsonPath('errors.deductions.0', $refusal);
+        $this->assertNothingReleased($loan);
+    }
+
+    /** @return array<string, array{0: list<array{name: string, amount: int, type: string}>|null, 1: array<string, int>, 2: string}> */
+    public static function twoPremiums(): array
+    {
+        $typed = fn (int $amount): array => ['name' => 'Insurance Premium', 'amount' => $amount, 'type' => 'fixed'];
+
+        return [
+            'a Settings fee and one typed on the application' => [
+                [$typed(500)], ['Insurance Premium' => 750],
+                "This loan's deductions carry two insurance premiums (₱500.00 from the application and ₱750.00 from Fees settings). Remove one before release.",
+            ],
+            'two typed on the application' => [
+                [$typed(750), $typed(500)], [],
+                "This loan's deductions carry two insurance premiums (₱750.00 from the application and ₱500.00 from the application). Remove one before release.",
+            ],
+            'two Settings fees' => [
+                null, ['Insurance Premium' => 750, 'Insurance-Premium' => 300],
+                "This loan's deductions carry two insurance premiums (₱750.00 from Fees settings and ₱300.00 from Fees settings). Remove one before release.",
+            ],
+        ];
+    }
+
+    /** One premium alone, typed on the application, still releases: booked to 2040 once. */
+    public function test_one_premium_typed_on_the_application_alone_still_releases(): void
+    {
+        $loan = $this->approvedLoan(50000, [['name' => 'Insurance Premium', 'amount' => 750, 'type' => 'fixed']]);
+
+        $this->getJson("/api/loans/{$loan->id}/release-preview")
+            ->assertOk()
+            ->assertJsonPath('data.insurance_in_deductions', ['name' => 'Insurance Premium', 'amount' => '750.00', 'fee_id' => null]);
+        $this->patchJson("/api/loans/{$loan->id}/release", [])->assertOk();
+
+        $this->assertSame(750_00, $this->lineOn($this->releaseJournal($loan->fresh()), '2040', 'credit'));
     }
 
     /** Passed before the fix, and must keep passing: the catalog premium alone, booked and disclosed once. */

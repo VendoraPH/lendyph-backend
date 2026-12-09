@@ -81,6 +81,9 @@ final class LoanReleaseFeeService
      */
     public const ITEM_FEE_KEY = 'fee_id';
 
+    /** How onePremiumAtMost()'s refusal counts premiums in words; more reads as digits. */
+    private const COUNT_WORDS = [2 => 'two', 3 => 'three', 4 => 'four', 5 => 'five'];
+
     /**
      * Half a centavo — the tolerance for `loan_amount_eq`.
      *
@@ -169,8 +172,10 @@ final class LoanReleaseFeeService
      * configuration; it is typed into the release dialog at the moment of
      * release, so there is nothing to preview. A premium the deductions
      * already carry (a Settings fee, or one typed on the application) is named
-     * in `insurance_in_deductions` ({@see self::premiumInDeductions()}), so the
-     * dialog shows it instead of taking a second one (task 14zfbg0fydy).
+     * in `insurance_in_deductions` ({@see self::describePremium()}), so the
+     * dialog shows it instead of taking a second one (task 14zfbg0fydy), and
+     * deductions carrying more than one are refused here as at release
+     * ({@see self::onePremiumAtMost()}).
      *
      * ## The two totals are 2dp STRINGS, not floats
      *
@@ -210,9 +215,10 @@ final class LoanReleaseFeeService
         $total = round((float) $loan->total_deductions + $charged, 2);
         $net = round((float) $loan->net_proceeds - $charged, 2);
 
-        $this->assertWithinPrincipal($net, $charged, $total, $loan);
-
         $deductions = array_merge($loan->deductions ?? [], $items);
+        $premiums = self::onePremiumAtMost($deductions);
+
+        $this->assertWithinPrincipal($net, $charged, $total, $loan);
 
         return [
             'deductions' => $deductions,
@@ -220,7 +226,7 @@ final class LoanReleaseFeeService
             'net_proceeds' => number_format($net, 2, '.', ''),
             'fee_fingerprint' => $this->fingerprint($fees),
             'overlap_warnings' => $this->overlapWarnings($loan, $fees),
-            'insurance_in_deductions' => self::premiumInDeductions($deductions),
+            'insurance_in_deductions' => self::describePremium($premiums[0] ?? null),
         ];
     }
 
@@ -263,33 +269,59 @@ final class LoanReleaseFeeService
 
     /**
      * `insurance_in_deductions`, on the release and deductions previews: the
-     * premium `$items` already withhold, so the release dialog shows it and
-     * takes no second one (task 14zfbg0fydy, D2a). Its name, its amount as a
-     * 2dp string, and the Settings fee it comes from (`fee_id`, null when it
-     * was typed on the application). Null when the deductions carry none.
+     * premium the deductions already withhold, so the release dialog shows it
+     * and takes no second one (task 14zfbg0fydy, D2a). Its name, its amount as
+     * a 2dp string, and the Settings fee it comes from (`fee_id`, null when it
+     * was typed on the application). Null when the deductions carry none; two
+     * are never merged into one figure, since the previews refuse them
+     * ({@see self::onePremiumAtMost()}).
      *
-     * Two premiums in the deductions (a Settings fee and one typed on the
-     * application, say) read as one: their total, the first one's name, and
-     * the first Settings fee among them.
-     *
-     * @param  array<array-key, mixed>  $items
+     * @param  array{name: string, centavos: int, fee_id: int|null}|null  $premium
      * @return array{name: string, amount: string, fee_id: int|null}|null
      */
-    public static function premiumInDeductions(array $items): ?array
+    private static function describePremium(?array $premium): ?array
+    {
+        return $premium === null ? null : [
+            'name' => $premium['name'],
+            'amount' => number_format($premium['centavos'] / 100, 2, '.', ''),
+            'fee_id' => $premium['fee_id'],
+        ];
+    }
+
+    /**
+     * The insurance premium `$items` carry, refusing more than one (task
+     * 14zfbg0fydy, "one insurance premium per release"): a Settings fee and
+     * one typed on the application, or two of either. A 422 on `deductions`,
+     * in words, naming each premium, from the release (applyOnRelease()) and
+     * both previews (preview()) alike.
+     *
+     * @param  array<array-key, mixed>  $items  a loan's deductions as a release withholds them
+     * @return list<array{name: string, centavos: int, fee_id: int|null}> at most one premium
+     *
+     * @throws ValidationException
+     */
+    private static function onePremiumAtMost(array $items): array
     {
         $premiums = self::premiumItems($items);
+        $count = count($premiums);
 
-        if ($premiums === []) {
-            return null;
+        if ($count < 2) {
+            return $premiums;
         }
 
-        $feeIds = array_values(array_filter(array_column($premiums, 'fee_id'), fn (?int $id): bool => $id !== null));
+        $each = array_map(
+            fn (array $premium): string => Money::format($premium['centavos']).' from '.($premium['fee_id'] === null ? 'the application' : 'Fees settings'),
+            $premiums,
+        );
+        $last = array_pop($each);
 
-        return [
-            'name' => $premiums[0]['name'],
-            'amount' => number_format(array_sum(array_column($premiums, 'centavos')) / 100, 2, '.', ''),
-            'fee_id' => $feeIds[0] ?? null,
-        ];
+        throw ValidationException::withMessages(['deductions' => [sprintf(
+            "This loan's deductions carry %s insurance premiums (%s and %s). %s",
+            self::COUNT_WORDS[$count] ?? (string) $count,
+            implode(', ', $each),
+            $last,
+            $count === 2 ? 'Remove one before release.' : 'Remove all but one before release.',
+        )]]);
     }
 
     /**
@@ -307,14 +339,14 @@ final class LoanReleaseFeeService
      */
     public function refuseASecondPremium(Loan $loan): void
     {
-        $premiums = self::premiumItems(array_merge($loan->deductions ?? [], $this->itemsFor($loan)));
+        $premium = self::onePremiumAtMost(array_merge($loan->deductions ?? [], $this->itemsFor($loan)))[0] ?? null;
 
-        if ($premiums === []) {
+        if ($premium === null) {
             return;
         }
 
         throw ValidationException::withMessages([
-            'insurance_premium_percentage' => [self::premiumAlreadyDeducted($premiums)],
+            'insurance_premium_percentage' => [self::premiumAlreadyDeducted($premium)],
         ]);
     }
 
@@ -325,23 +357,15 @@ final class LoanReleaseFeeService
      * reads "from the application" and ends at "blank": an approved
      * application can't be edited.
      *
-     * @param  non-empty-list<array{name: string, centavos: int, fee_id: int|null}>  $premiums
+     * @param  array{name: string, centavos: int, fee_id: int|null}  $premium
      */
-    private static function premiumAlreadyDeducted(array $premiums): string
+    private static function premiumAlreadyDeducted(array $premium): string
     {
-        $sources = implode('; ', array_map(
-            fn (array $premium): string => $premium['name'].', '.($premium['fee_id'] === null ? 'from the application' : 'from Fees settings'),
-            $premiums,
-        ));
-        $fees = count(array_filter($premiums, fn (array $premium): bool => $premium['fee_id'] !== null));
-
-        return "This loan's insurance premium of ".Money::format(array_sum(array_column($premiums, 'centavos')))
-            ." is already in its deductions ({$sources}). Leave the percentage blank"
-            .match (true) {
-                $fees === 0 => '.',
-                $fees === 1 => ', or remove that fee in Settings → Fees.',
-                default => ', or remove those fees in Settings → Fees.',
-            };
+        return "This loan's insurance premium of ".Money::format($premium['centavos'])
+            ." is already in its deductions ({$premium['name']}, "
+            .($premium['fee_id'] === null
+                ? 'from the application). Leave the percentage blank.'
+                : 'from Fees settings). Leave the percentage blank, or remove that fee in Settings → Fees.');
     }
 
     /**
@@ -405,7 +429,7 @@ final class LoanReleaseFeeService
      *                                            releases would break the screen this unblocks.
      *
      * @throws HttpResponseException 409, when the fee configuration moved since the preview
-     * @throws ValidationException 422, when the fees would overrun the principal
+     * @throws ValidationException 422, when the fees would overrun the principal, or the deductions carry more than one insurance premium
      */
     public function applyOnRelease(Loan $loan, ?string $expectedFingerprint = null): void
     {
@@ -414,6 +438,9 @@ final class LoanReleaseFeeService
         $this->assertConfigurationIsUnchanged($fees, $expectedFingerprint);
 
         $items = $this->unchargedItems($loan, $fees);
+
+        // One insurance premium per release, fees or not (task 14zfbg0fydy).
+        self::onePremiumAtMost(array_merge($loan->deductions ?? [], $items));
 
         if ($items === []) {
             return;
