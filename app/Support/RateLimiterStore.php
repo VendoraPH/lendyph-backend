@@ -2,12 +2,13 @@
 
 namespace App\Support;
 
+use App\Exceptions\RateLimiterBusyException;
 use Closure;
 use Illuminate\Cache\DatabaseStore;
 use Illuminate\Cache\Repository;
+use Illuminate\Container\Container;
 use Illuminate\Contracts\Cache\Repository as RepositoryContract;
 use Illuminate\Contracts\Cache\Store;
-use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\Log;
 use PDOException;
 
@@ -22,19 +23,20 @@ use PDOException;
  *
  * Each store operation the limiter makes is retried here, on its own, after a
  * deadlock (SQLSTATE 40001, MySQL 1213): up to MAX_TRIES tries, with a random
- * 10–50 ms pause between them. Retrying one operation, not the limiter's whole
- * hit, is what keeps the count exact: each operation is a single statement or
- * its own transaction, so InnoDB rolled the deadlocked one back whole, and
- * running it again counts the hit once. A whole hit retried could count twice,
- * because its last step (the put that restarts an expired counter) runs after
- * the increment has committed. So every try still counts: sign-in throttling,
- * Linda's limits, the portal and public application limiters and the receipt
- * view cap never lose a hit to a deadlock.
+ * 10–50 ms pause between them, and at most RateLimiterPauseBudget's 250 ms of
+ * pauses in one request. Retrying one operation, not the limiter's whole hit,
+ * is what keeps the count exact: each operation is a single statement or its
+ * own transaction, so InnoDB rolled the deadlocked one back whole, and running
+ * it again counts the hit once. An increment that finds its row gone is run
+ * again by DatabaseRateLimiter. So every try still counts: sign-in throttling,
+ * the Menu Visibility override's throttle, Linda's limits, the portal and public
+ * application limiters and the receipt view cap never lose a hit to a deadlock.
+ * A retry that succeeds is logged at info level (operation and tries only).
  *
  * It answers a 409 ("Too many requests at once; please try again."), never a
  * 500 and never a silent pass, when:
  *
- * - every try deadlocked;
+ * - every try deadlocked, or the request's pause budget is spent;
  * - the lock wait timed out (MySQL 1205). That wait has already cost the
  *   request innodb_lock_wait_timeout (50 s by default), and another would most
  *   likely end in the web server's own timeout, so it is answered at once, as
@@ -44,7 +46,10 @@ use PDOException;
  *   transaction its caller thinks it is still in.
  *
  * Every hit is taken before the request's controller runs (no limiter here uses
- * an `after` callback), so a 409 never discards work already done. Any other
+ * an `after` callback). After the controller, the throttle reads the counter
+ * once more for X-RateLimit-Remaining, and that read can still be contended
+ * (it deletes an expired row): App\Http\Middleware\ThrottleRequests then
+ * leaves the header out, so finished work never answers 409. Any other
  * database error is rethrown untouched.
  *
  * Scoped to the limiter's own copy of the cache repository (for()), so the
@@ -159,13 +164,19 @@ final class RateLimiterStore implements Store
      * @param  Closure(): TReturn  $operation
      * @return TReturn
      *
-     * @throws HttpResponseException 409 when the operation can't get its locks
+     * @throws RateLimiterBusyException 409 when the operation can't get its locks
      */
     private function retrying(string $name, Closure $operation): mixed
     {
         for ($try = 1; ; $try++) {
             try {
-                return $operation();
+                $result = $operation();
+
+                if ($try > 1) {
+                    Log::info('Rate limiter cache contention: retried.', ['operation' => $name, 'tries' => $try]);
+                }
+
+                return $result;
             } catch (PDOException $e) {
                 $error = self::driverError($e);
 
@@ -177,19 +188,24 @@ final class RateLimiterStore implements Store
 
                 $inTransaction = $this->store->getConnection()->transactionLevel() > 0;
 
-                if (! $deadlock || $inTransaction || $try >= self::MAX_TRIES) {
+                $pause = random_int(self::MIN_BACKOFF_MILLISECONDS, self::MAX_BACKOFF_MILLISECONDS);
+                $retry = $deadlock && ! $inTransaction && $try < self::MAX_TRIES;
+                $budgetSpent = $retry && ! Container::getInstance()->make(RateLimiterPauseBudget::class)->take($pause);
+
+                if (! $retry || $budgetSpent) {
                     Log::warning('Rate limiter cache contention: answered 409.', [
                         'operation' => $name,
                         'tries' => $try,
                         'sqlstate' => (string) $error->getCode(),
                         'driver_code' => $error->errorInfo[1] ?? null,
                         'in_transaction' => $inTransaction,
+                        'pause_budget_spent' => $budgetSpent,
                     ]);
 
-                    throw new HttpResponseException(response()->json(['message' => self::BUSY_MESSAGE], 409));
+                    throw new RateLimiterBusyException;
                 }
 
-                usleep(random_int(self::MIN_BACKOFF_MILLISECONDS, self::MAX_BACKOFF_MILLISECONDS) * 1000);
+                usleep($pause * 1000);
             }
         }
     }

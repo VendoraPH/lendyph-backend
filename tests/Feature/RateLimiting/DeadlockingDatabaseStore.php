@@ -10,8 +10,9 @@ use ReflectionProperty;
 
 /**
  * The real database cache store, with MySQL's deadlock, lock wait timeout or
- * another error thrown on chosen calls to `add`, `increment` and `put`, before
- * the call reaches the table (so a failed call writes nothing, as InnoDB rolls a
+ * another error thrown on chosen calls to `get`, `add`, `increment`, `put`,
+ * `forget` and `forgetExpired` (the delete a read makes of an expired row),
+ * before the call reaches the table (so a failed call writes nothing, as InnoDB rolls a
  * deadlock victim back).
  *
  * An `increment` fails inside a transaction of its own, as the real one's
@@ -37,11 +38,15 @@ final class DeadlockingDatabaseStore extends DatabaseStore
     /** @var array<string, int> per operation, how many times it was called */
     public static array $calls = [];
 
+    /** How many of the next increments find their row gone and return false, as after another read deleted it expired. */
+    public static int $incrementsFindingNoRow = 0;
+
     public static function reset(): void
     {
         self::$failures = [];
         self::$deadlockEachCallOnce = [];
         self::$calls = [];
+        self::$incrementsFindingNoRow = 0;
     }
 
     /** The operation's next calls fail with these driver codes, one each. */
@@ -58,6 +63,27 @@ final class DeadlockingDatabaseStore extends DatabaseStore
         }
     }
 
+    public function get($key)
+    {
+        $this->failIfPlanned('get');
+
+        return parent::get($key);
+    }
+
+    public function forget($key)
+    {
+        $this->failIfPlanned('forget');
+
+        return parent::forget($key);
+    }
+
+    protected function forgetManyIfExpired(array $keys, bool $prefixed = false)
+    {
+        $this->failIfPlanned('forgetExpired');
+
+        return parent::forgetManyIfExpired($keys, $prefixed);
+    }
+
     public function add($key, $value, $seconds)
     {
         $this->failIfPlanned('add');
@@ -68,6 +94,12 @@ final class DeadlockingDatabaseStore extends DatabaseStore
     public function increment($key, $value = 1)
     {
         $this->getConnection()->transaction(fn () => $this->failIfPlanned('increment'));
+
+        if (self::$incrementsFindingNoRow > 0) {
+            self::$incrementsFindingNoRow--;
+
+            return false;
+        }
 
         return parent::increment($key, $value);
     }

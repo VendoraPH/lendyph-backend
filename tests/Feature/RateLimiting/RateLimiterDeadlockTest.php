@@ -2,16 +2,21 @@
 
 namespace Tests\Feature\RateLimiting;
 
+use App\Http\Middleware\ThrottleRequests;
 use App\Models\AuditLog;
 use App\Models\MenuVisibilityOverride;
 use App\Models\User;
+use App\Support\RateLimiterPauseBudget;
 use App\Support\RateLimiterStore;
 use Illuminate\Cache\RateLimiter as CacheRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Cache\Repository;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\QueryException;
 use Illuminate\Foundation\Application;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\ThrottleRequests as FrameworkThrottleRequests;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -45,6 +50,9 @@ class RateLimiterDeadlockTest extends TestCase
     private const PROBE_LIMIT = 3;
 
     private int $probeRuns = 0;
+
+    /** The cache repository the limiter counts in. */
+    private Repository $limiterCache;
 
     /**
      * The limiter is resolved while the application boots, so its cache is
@@ -82,7 +90,8 @@ class RateLimiterDeadlockTest extends TestCase
         // limiter's store was built with. Its store counts on the current
         // connection, so its transaction level is the one a test opens.
         $limiter = $this->app->make(CacheRateLimiter::class);
-        $limiterStore = (new ReflectionProperty(CacheRateLimiter::class, 'cache'))->getValue($limiter)->getStore();
+        $this->limiterCache = (new ReflectionProperty(CacheRateLimiter::class, 'cache'))->getValue($limiter);
+        $limiterStore = $this->limiterCache->getStore();
         $store = (new ReflectionProperty(RateLimiterStore::class, 'store'))->getValue($limiterStore);
         $store->setConnection(DB::connection());
         $store->setLockConnection(DB::connection());
@@ -121,13 +130,16 @@ class RateLimiterDeadlockTest extends TestCase
 
     public function test_a_deadlock_then_success_counts_the_hit_exactly_once(): void
     {
+        Log::spy();
         DeadlockingDatabaseStore::deadlockEachCallOnce('add', 'increment');
 
-        $this->getJson('/deadlock-probe')->assertOk();
+        $this->getJson('/deadlock-probe')->assertOk()->assertHeader('X-RateLimit-Remaining', self::PROBE_LIMIT - 1);
 
         $this->assertSame(1, $this->probeHits());
         $this->assertSame(1, $this->probeRuns);
         $this->assertSame(2, DeadlockingDatabaseStore::$calls['increment'], 'one deadlocked try and one counted try');
+        Log::shouldHaveReceived('info')->withArgs(fn (string $message, array $context): bool => $message === 'Rate limiter cache contention: retried.'
+            && $context === ['operation' => 'increment', 'tries' => 2]);
     }
 
     public function test_every_try_is_counted_so_the_limit_still_trips(): void
@@ -145,7 +157,9 @@ class RateLimiterDeadlockTest extends TestCase
 
     public function test_sign_in_throttling_counts_every_try_through_deadlocks(): void
     {
-        DeadlockingDatabaseStore::deadlockEachCallOnce('add', 'increment', 'put');
+        // Every counter increment deadlocks once: one pause per limit, inside
+        // the request's pause budget.
+        DeadlockingDatabaseStore::deadlockEachCallOnce('increment');
 
         // The `auth` limiter allows 10 tries per credential in 5 minutes.
         for ($i = 1; $i <= 10; $i++) {
@@ -214,6 +228,7 @@ class RateLimiterDeadlockTest extends TestCase
 
         $this->assertSame(1, DeadlockingDatabaseStore::$calls['increment']);
         $this->assertSame(0, DB::transactionLevel());
+        $this->assertTrue(DB::table('cache')->where('key', 'like', '%in-a-transaction%')->doesntExist(), 'the rows the hit added are rolled back');
     }
 
     public function test_inside_a_transaction_a_lock_wait_timeout_answers_409(): void
@@ -229,6 +244,117 @@ class RateLimiterDeadlockTest extends TestCase
 
         $this->assertSame(1, DeadlockingDatabaseStore::$calls['increment']);
         $this->assertSame(0, DB::transactionLevel());
+        $this->assertTrue(DB::table('cache')->where('key', 'like', '%in-a-transaction%')->doesntExist(), 'the rows the hit added are rolled back');
+    }
+
+    public function test_a_contended_read_before_the_controller_answers_409(): void
+    {
+        DeadlockingDatabaseStore::failNext('get', ...array_fill(0, RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::DEADLOCK));
+
+        $this->getJson('/deadlock-probe')->assertStatus(409)->assertJsonPath('message', RateLimiterStore::BUSY_MESSAGE);
+
+        $this->assertSame(0, $this->probeRuns);
+    }
+
+    public function test_a_contended_reset_before_the_controller_answers_409(): void
+    {
+        $key = md5('deadlock-probe'.'probe');
+        RateLimiter::increment($key, 60, self::PROBE_LIMIT);
+        $this->limiterCache->forget($key.':timer');
+        DeadlockingDatabaseStore::failNext('forget', ...array_fill(0, RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::DEADLOCK));
+
+        $this->getJson('/deadlock-probe')->assertStatus(409)->assertJsonPath('message', RateLimiterStore::BUSY_MESSAGE);
+
+        $this->assertSame(0, $this->probeRuns);
+    }
+
+    /**
+     * After the controller, the throttle reads the counter again for its
+     * header. A contended read there must not answer 409 for finished work: a
+     * retried payment would be recorded twice.
+     */
+    public function test_a_contended_read_after_the_controller_keeps_the_answer_and_leaves_the_header_out(): void
+    {
+        Route::get('/deadlock-probe-after', function () {
+            $this->probeRuns++;
+            DeadlockingDatabaseStore::failNext('get', ...array_fill(0, RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::DEADLOCK));
+
+            return response()->json(['ok' => true]);
+        })->middleware('throttle:deadlock-probe');
+
+        $this->getJson('/deadlock-probe-after')->assertOk()->assertHeaderMissing('X-RateLimit-Remaining');
+
+        $this->assertSame(1, $this->probeRuns);
+        $this->assertSame(1, $this->probeHits(), 'the hit was counted before the controller');
+    }
+
+    public function test_a_contended_expired_row_delete_after_the_controller_keeps_the_answer(): void
+    {
+        Route::get('/deadlock-probe-after', function () {
+            $this->probeRuns++;
+            // The counter expires while the controller runs, so the header's
+            // read deletes it, and that delete deadlocks.
+            $this->travel(2)->minutes();
+            DeadlockingDatabaseStore::failNext('forgetExpired', ...array_fill(0, RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::DEADLOCK));
+
+            return response()->json(['ok' => true]);
+        })->middleware('throttle:deadlock-probe');
+
+        $this->getJson('/deadlock-probe-after')->assertOk()->assertHeaderMissing('X-RateLimit-Remaining');
+
+        $this->assertSame(1, $this->probeRuns);
+        $this->assertSame(RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::$calls['forgetExpired']);
+    }
+
+    public function test_the_throttle_resolves_to_the_header_safe_subclass(): void
+    {
+        $this->assertInstanceOf(ThrottleRequests::class, $this->app->make(FrameworkThrottleRequests::class));
+    }
+
+    public function test_an_increment_that_finds_its_row_gone_is_counted_again(): void
+    {
+        DeadlockingDatabaseStore::$incrementsFindingNoRow = 1;
+
+        $this->getJson('/deadlock-probe')->assertOk();
+
+        $this->assertSame(1, $this->probeHits());
+        $this->assertSame(2, DeadlockingDatabaseStore::$calls['increment']);
+    }
+
+    public function test_a_hit_that_can_never_be_counted_answers_409(): void
+    {
+        DeadlockingDatabaseStore::$incrementsFindingNoRow = RateLimiterStore::MAX_TRIES;
+
+        $this->getJson('/deadlock-probe')->assertStatus(409)->assertJsonPath('message', RateLimiterStore::BUSY_MESSAGE);
+
+        $this->assertSame(0, $this->probeRuns, 'never served uncounted');
+        $this->assertSame(RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::$calls['increment']);
+    }
+
+    public function test_a_spent_pause_budget_answers_409_without_pausing(): void
+    {
+        Log::spy();
+        $this->app->scoped(RateLimiterPauseBudget::class, fn () => new RateLimiterPauseBudget(0));
+        DeadlockingDatabaseStore::failNext('increment', DeadlockingDatabaseStore::DEADLOCK);
+
+        $this->getJson('/deadlock-probe')->assertStatus(409)->assertJsonPath('message', RateLimiterStore::BUSY_MESSAGE);
+
+        $this->assertSame(1, DeadlockingDatabaseStore::$calls['increment']);
+        $this->assertSame(0, $this->probeRuns);
+        Log::shouldHaveReceived('warning')->withArgs(fn (string $message, array $context): bool => $context['pause_budget_spent'] === true);
+    }
+
+    public function test_the_pause_budget_is_per_request(): void
+    {
+        $budget = new RateLimiterPauseBudget(100);
+
+        $this->assertTrue($budget->take(60));
+        $this->assertFalse($budget->take(50), 'over the budget in the same request');
+        $this->assertTrue($budget->take(40));
+
+        $this->app->instance('request', Request::create('/next'));
+
+        $this->assertTrue($budget->take(100), 'a new request starts with a full budget');
     }
 
     public function test_the_menu_visibility_override_is_never_checked_uncounted(): void
