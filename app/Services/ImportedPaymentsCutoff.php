@@ -34,7 +34,9 @@ use Illuminate\Validation\ValidationException;
  * (StoreRepaymentRequest::notBeforeRelease()): the calendar day the payment
  * is stored with, in the app timezone, against the as-of date, a plain date.
  * A loan with no as-of date is unchanged. Voids and payments already recorded
- * are never touched.
+ * are never touched. A loan registered through the Existing Loans wizard
+ * carries its balances-as-of date the same way, and is refused in its own
+ * words (message()).
  */
 final class ImportedPaymentsCutoff
 {
@@ -60,10 +62,18 @@ final class ImportedPaymentsCutoff
         return $until !== null && $day <= $until;
     }
 
-    /** The refusal, in words, with the as-of date as "Jun 30, 2026". */
+    /**
+     * The refusal, in words, with the as-of date as "Jun 30, 2026". A loan
+     * registered through the Existing Loans wizard has no imported file, so
+     * it reads as registered; imported and quick-entry loans keep their words.
+     */
     public static function message(Loan $loan): string
     {
         $until = Carbon::parse((string) self::until($loan))->format('M j, Y');
+
+        if ($loan->isRegisteredExisting()) {
+            return "This loan was registered with its payments up to {$until}. Record only payments made after that date.";
+        }
 
         return "This loan's imported file already counts payments up to {$until}. Record only payments made after that date.";
     }
