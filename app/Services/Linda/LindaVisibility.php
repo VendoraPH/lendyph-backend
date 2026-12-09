@@ -15,10 +15,15 @@ use App\Services\MenuVisibility\MenuVisibility;
  *
  * CIC Reporting also has a backend switch (`CIC_ENABLED`, CicSwitch): while it
  * is off, its API answers 404 and Linda reads the module as hidden, so no
- * answer names or links its pages.
+ * answer names or links its pages. The Existing Loans wizard's switch
+ * (`EXISTING_LOANS_ENABLED`) is read the same way, for its key
+ * `loans.existing_loans`.
  */
 final class LindaVisibility
 {
+    /** The Existing Loans wizard's Menu Visibility key, read as hidden while `EXISTING_LOANS_ENABLED` is off. */
+    public const EXISTING_LOANS_KEY = 'loans.existing_loans';
+
     public function __construct(
         private readonly MenuVisibility $visibility,
         private readonly CicSwitch $cic,
@@ -31,6 +36,10 @@ final class LindaVisibility
 
         if (! $this->cic->enabled() && ! in_array(CicSwitch::MENU_KEY, $hidden, true)) {
             $hidden[] = CicSwitch::MENU_KEY;
+        }
+
+        if (config('existing_loans.enabled') !== true && ! in_array(self::EXISTING_LOANS_KEY, $hidden, true)) {
+            $hidden[] = self::EXISTING_LOANS_KEY;
         }
 
         return $hidden;
