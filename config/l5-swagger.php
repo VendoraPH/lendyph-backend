@@ -131,6 +131,19 @@ return [
 
         'scanOptions' => [
             /**
+             * The swagger-php mode: `classic`, `hybrid` or `spec`.
+             *
+             * l5-swagger 12 changed its default from `classic` to `hybrid`. Classic is
+             * kept here so the generated spec stays exactly as it was under 11.x: hybrid
+             * drops the resource schemas no operation references. swagger-php 8 removes
+             * classic, so moving to hybrid is a separate change, with the spec diff
+             * reviewed.
+             *
+             * @link https://zircote.github.io/swagger-php/guide/modes.html
+             */
+            'mode' => env('L5_SWAGGER_SCAN_MODE', 'classic'),
+
+            /**
              * Configuration for default processors. Allows to pass processors configuration to swagger-php.
              *
              * @link https://zircote.github.io/swagger-php/reference/processors.html
