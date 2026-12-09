@@ -22,8 +22,11 @@ use Illuminate\Support\Facades\DB;
  *   Loans wizard): its `historical_payments`, the cooperative's own receipts,
  *   each allocated by the release engine's replay. Its parts are the table's
  *   sums (principal, interest, penalty, insurance premium and any
- *   overpayment) and `total` is the payments' amounts added up. Each payment
- *   is its own dated Ledger line, "Recorded at registration".
+ *   overpayment) and `total` is the payments' amounts added up. On a Share
+ *   Capital Build-Up loan what the replay left over is the build-up the
+ *   payment recorded (`build_up`, as a Lendy payment's would be credited),
+ *   never an overpayment; it was credited to nothing and posts nothing. Each
+ *   payment is its own dated Ledger line, "Recorded at registration".
  *
  * - **A loan the CSV importer brought in** (and the Add Existing Loan quick
  *   entry, which writes the same record): its file states it as the Loan
@@ -33,7 +36,8 @@ use Illuminate\Support\Facades\DB;
  *   read back as each part paid on the periods less what the posted payments
  *   applied to it. A payment after the import adds to both sides and its void
  *   takes it off both, so the figure never moves. Its Ledger row is "Paid
- *   before the loan was imported". It has no premium or overpayment part.
+ *   before the loan was imported". It has no premium, build-up or
+ *   overpayment part.
  *
  * Nothing is stored, so nothing stored is rewritten. One figure for every
  * screen: the loan's Ledger (LoanLedgerService), and Total Paid wherever it is
@@ -56,12 +60,12 @@ final class PaidBeforeLendy
         'total' => 'amount',
     ];
 
-    private const NONE = ['principal' => 0, 'interest' => 0, 'penalty' => 0, 'insurance' => 0, 'overpayment' => 0, 'total' => 0];
+    private const NONE = ['principal' => 0, 'interest' => 0, 'penalty' => 0, 'insurance' => 0, 'build_up' => 0, 'overpayment' => 0, 'total' => 0];
 
     /**
      * @param  iterable<AmortizationSchedule>|null  $schedules  the loan's periods, when the caller has them
      * @param  iterable<Repayment>|null  $repayments  the loan's payments, any status, when the caller has them
-     * @return array{principal: int, interest: int, penalty: int, insurance: int, overpayment: int, total: int}
+     * @return array{principal: int, interest: int, penalty: int, insurance: int, build_up: int, overpayment: int, total: int}
      */
     public static function forLoan(Loan $loan, ?iterable $schedules = null, ?iterable $repayments = null): array
     {
@@ -136,7 +140,7 @@ final class PaidBeforeLendy
      * part, in a few grouped queries. Every such loan has a key.
      *
      * @param  list<int>  $loanIds
-     * @return array<int, array{principal: int, interest: int, penalty: int, insurance: int, overpayment: int, total: int}> centavos by loan id
+     * @return array<int, array{principal: int, interest: int, penalty: int, insurance: int, build_up: int, overpayment: int, total: int}> centavos by loan id
      */
     public static function partsByLoan(array $loanIds): array
     {
@@ -185,7 +189,7 @@ final class PaidBeforeLendy
      * A registered loan's past payments added up, part by part, by loan.
      *
      * @param  list<int>  $loanIds
-     * @return array<int, array{principal: int, interest: int, penalty: int, insurance: int, overpayment: int, total: int}>
+     * @return array<int, array{principal: int, interest: int, penalty: int, insurance: int, build_up: int, overpayment: int, total: int}>
      */
     private static function historicalByLoan(array $loanIds): array
     {
@@ -199,16 +203,52 @@ final class PaidBeforeLendy
             self::HISTORICAL_COLUMNS,
         ));
 
+        $buildUpLoans = array_flip(self::buildUpLoanIds($loanIds));
+
         return DB::table('historical_payments')
             ->whereIn('loan_id', $loanIds)
             ->groupBy('loan_id')
             ->selectRaw("loan_id, {$select}")
             ->get()
-            ->mapWithKeys(fn (object $row): array => [(int) $row->loan_id => array_map(
-                fn (string $part): int => LoanService::toCentavos((float) $row->{$part}),
-                array_combine(array_keys(self::HISTORICAL_COLUMNS), array_keys(self::HISTORICAL_COLUMNS)),
-            )])
+            ->mapWithKeys(function (object $row) use ($buildUpLoans): array {
+                $parts = array_map(
+                    fn (string $part): int => LoanService::toCentavos((float) $row->{$part}),
+                    array_combine(array_keys(self::HISTORICAL_COLUMNS), array_keys(self::HISTORICAL_COLUMNS)),
+                );
+                $buildUp = isset($buildUpLoans[(int) $row->loan_id]) ? $parts['overpayment'] : 0;
+
+                return [(int) $row->loan_id => [...self::NONE, ...$parts, 'build_up' => $buildUp, 'overpayment' => $parts['overpayment'] - $buildUp]];
+            })
             ->all();
+    }
+
+    /**
+     * Which of `$loanIds` are Share Capital Build-Up loans (`scb_amount` above
+     * zero), whose past payments' excess is their recorded build-up.
+     *
+     * @param  list<int>  $loanIds
+     * @return list<int>
+     */
+    public static function buildUpLoanIds(array $loanIds): array
+    {
+        return $loanIds === [] ? [] : Loan::query()->whereIn('id', $loanIds)->where('scb_amount', '>', 0)
+            ->pluck('id')->map(fn (mixed $id): int => (int) $id)->all();
+    }
+
+    /**
+     * A past payment's excess over what it paid, split as forLoan() does: its
+     * recorded build-up on a Share Capital Build-Up loan, else an
+     * overpayment, in centavos.
+     *
+     * @return array{build_up: int, overpayment: int}
+     */
+    public static function excessOf(Loan $loan, HistoricalPayment $payment): array
+    {
+        $excess = LoanService::toCentavos((float) $payment->overpayment);
+
+        return (float) $loan->scb_amount > 0
+            ? ['build_up' => $excess, 'overpayment' => 0]
+            : ['build_up' => 0, 'overpayment' => $excess];
     }
 
     /**

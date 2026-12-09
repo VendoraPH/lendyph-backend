@@ -109,7 +109,13 @@ final class LoanLedgerService
     /** The title of a registered existing loan's reconciliation lines. */
     public const RECONCILED_AT_REGISTRATION = 'Reconciliation adjustment at registration';
 
-    /** @var array<int, array<string, mixed>|null> registrationHistory() by loan id */
+    /**
+     * registrationHistory() by loan id, kept for one forLoan() or
+     * originalContractParts() call: the service can outlive a request (a
+     * route keeps its controller), so each call reads the history afresh.
+     *
+     * @var array<int, array<string, mixed>|null>
+     */
     private array $histories = [];
 
     public function __construct(private LoanService $loanService) {}
@@ -119,6 +125,7 @@ final class LoanLedgerService
      */
     public function forLoan(Loan $loan): array
     {
+        $this->histories = [];
         $schedules = $loan->amortizationSchedules()->get();
         $owed = $loan->owedCentavos($schedules);
 
@@ -163,6 +170,7 @@ final class LoanLedgerService
      */
     public function originalContractParts(Loan $loan): array
     {
+        $this->histories = [];
         $adjustments = $loan->adjustments()->where('status', 'applied')->reorder('applied_at')->orderBy('id')->get();
         $debits = LoanLedgerEntry::where('loan_id', $loan->id)->where('type', 'debit')->orderBy('id')->get();
 
@@ -708,11 +716,15 @@ final class LoanLedgerService
         }
 
         foreach ($history['payments'] as $payment) {
+            // On a build-up loan the excess is the build-up the payment
+            // recorded: no longer awaited, though credited to nothing.
+            $excess = PaidBeforeLendy::excessOf($loan, $payment);
             $parts = [
                 'principal' => $this->centavos($payment->principal_applied),
                 'interest' => $this->centavos($payment->interest_applied),
                 'penalty' => $this->centavos($payment->penalty_applied),
                 'insurance' => $this->centavos($payment->insurance_applied),
+                'scb' => $excess['build_up'],
             ];
 
             $events[] = $this->event($payment->payment_date, null, 'historical_payment', (int) $payment->sequence, [
@@ -725,9 +737,9 @@ final class LoanLedgerService
                 'reference_number' => $payment->reference_number,
                 'remarks' => $payment->remarks,
                 'amount_paid' => $this->centavos($payment->amount),
-                'overpayment' => $this->centavos($payment->overpayment),
+                'overpayment' => $excess['overpayment'],
                 ...$parts,
-            ], ['principal' => -$parts['principal'], 'interest' => -$parts['interest'], 'penalty' => -$parts['penalty']]);
+            ], ['principal' => -$parts['principal'], 'interest' => -$parts['interest'], 'penalty' => -$parts['penalty'], 'scb' => -$parts['scb']]);
         }
 
         // On the as-of date, after the day's history: at the registration

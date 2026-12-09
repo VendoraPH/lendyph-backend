@@ -4,6 +4,7 @@ namespace App\Http\Resources;
 
 use App\Models\HistoricalPayment;
 use App\Services\LoanLedgerService;
+use App\Services\PaidBeforeLendy;
 use App\Services\ReportService;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\JsonResource;
@@ -38,7 +39,13 @@ class HistoricalPaymentResource extends JsonResource
             'interest_applied' => $this->interest_applied,
             'penalty_applied' => $this->penalty_applied,
             'insurance_applied' => $this->insurance_applied,
-            'overpayment' => $this->overpayment,
+            // On a Share Capital Build-Up loan what the payment left over is
+            // its recorded build-up (credited to nothing, posting nothing),
+            // never an overpayment.
+            ...array_map(
+                static fn (int $centavos): string => number_format($centavos / 100, 2, '.', ''),
+                PaidBeforeLendy::excessOf($this->loan, $this->resource),
+            ),
             'allocations' => $this->allocations,
         ];
     }

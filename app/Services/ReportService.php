@@ -525,7 +525,8 @@ class ReportService
                 'principal_applied' => $parts['principal'] / 100,
                 'interest_applied' => $parts['interest'] / 100,
                 'penalty_applied' => $parts['penalty'] / 100,
-                'build_up_applied' => 0.0,
+                // On a build-up loan the excess is its recorded build-up.
+                'build_up_applied' => (float) ($row['scb'] ?? 0),
                 'overpayment_applied' => $row['overpayment'],
                 ...$balances($parts['principal'], $parts['insurance']),
             ];
@@ -658,7 +659,7 @@ class ReportService
             'interest_paid' => ['interest_applied', 'interest'],
             'penalty_paid' => ['penalty_applied', 'penalty'],
             'insurance_paid' => ['insurance_applied', 'insurance'],
-            'build_up_paid' => ['build_up_applied', null],
+            'build_up_paid' => ['build_up_applied', 'build_up'],
             'overpayment_paid' => ['overpayment_applied', 'overpayment'],
         ] as $part => [$column, $beforeImport]) {
             $centavos = LoanService::toCentavos(self::sumOfFigures(array_column($payments, $column)))

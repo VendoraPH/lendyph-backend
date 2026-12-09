@@ -153,6 +153,7 @@ class RegisteredLoanLedgerTest extends TestCase
             'interest' => $table->sum(fn ($p): int => $this->centavos($p->interest_applied)),
             'penalty' => $table->sum(fn ($p): int => $this->centavos($p->penalty_applied)),
             'insurance' => $table->sum(fn ($p): int => $this->centavos($p->insurance_applied)),
+            'build_up' => 0,
             'overpayment' => $table->sum(fn ($p): int => $this->centavos($p->overpayment)),
             'total' => $table->sum(fn ($p): int => $this->centavos($p->amount)),
         ], $parts);
