@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Http\Middleware\ThrottleRequests;
 use App\Models\CsvImportRun;
 use App\Models\PortalUser;
 use App\Models\User;
@@ -12,12 +13,18 @@ use App\Services\CsvImport\ImportErrorDigest;
 use App\Services\Linda\LindaHttpError;
 use App\Services\TokenIdleWindow;
 use App\Services\TokenTimeout;
+use App\Support\DatabaseRateLimiter;
+use App\Support\RateLimiterPauseBudget;
+use App\Support\RateLimiterStore;
+use Illuminate\Cache\RateLimiter as CacheRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
+use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Database\Events\MigrationEnded;
 use Illuminate\Database\Events\MigrationsEnded;
 use Illuminate\Database\Events\MigrationsStarted;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Routing\Middleware\ThrottleRequests as FrameworkThrottleRequests;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Gate;
 use Illuminate\Support\Facades\Log;
@@ -179,7 +186,27 @@ class AppServiceProvider extends ServiceProvider
 
     public function register(): void
     {
-        //
+        // The rate limiter counts through RateLimiterStore when its cache is the
+        // database, so a deadlock between two requests on the `cache` table is
+        // retried, counting every hit once, instead of answering 500, and
+        // DatabaseRateLimiter never serves a hit it couldn't count. Built as
+        // CacheServiceProvider builds it, from `cache.limiter`; an extender, so
+        // it applies whenever that deferred provider binds the limiter. On any
+        // other store the framework's limiter is kept as it is.
+        $this->app->extend(CacheRateLimiter::class, function (CacheRateLimiter $limiter, Application $app): CacheRateLimiter {
+            $cache = RateLimiterStore::for($app->make('cache')->driver($app['config']->get('cache.limiter')));
+
+            return $cache->getStore() instanceof RateLimiterStore ? new DatabaseRateLimiter($cache) : $limiter;
+        });
+
+        // One pause budget per request (or queue job) for those retries.
+        $this->app->scoped(RateLimiterPauseBudget::class);
+
+        // The throttle leaves X-RateLimit-Remaining out, instead of answering
+        // 409, when its read after the controller is contended. Bound under the
+        // framework's name, so routes, the middleware priority list and
+        // withoutMiddleware() are unchanged.
+        $this->app->bind(FrameworkThrottleRequests::class, ThrottleRequests::class);
     }
 
     public function boot(): void
