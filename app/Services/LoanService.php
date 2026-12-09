@@ -775,7 +775,7 @@ class LoanService
         // have its collateral changed after sign-off. With no list there is no
         // collateral to lock, so the loan row comes first, for the same reason:
         // its principal and deductions are fixed at sign-off too.
-        $edit = function () use ($loan, $validated, $user, $collaterals, $heldBefore): Loan {
+        $edit = function () use ($loan, $validated, $user, $collaterals, $heldBefore, $rateChanges): Loan {
             if ($collaterals === null) {
                 $this->lockLoanForEdit($loan);
             }
@@ -811,9 +811,9 @@ class LoanService
             $loan->update($validated);
 
             // One insurance premium per loan (task 14zfbg0fydy), when the edit
-            // moves what decides them: an edit that leaves them alone stays
-            // allowed, as for a rate the product's range has since left.
-            if ($needsRecompute || isset($validated['start_date'])) {
+            // moves what decides them (the deductions, principal, rate or start
+            // date a Settings fee reads); an edit leaving them alone still saves.
+            if ($needsRecompute || $rateChanges || isset($validated['start_date'])) {
                 app(LoanReleaseFeeService::class)->assertOnePremium($loan, LoanReleaseFeeService::STAGE_APPLICATION);
             }
 

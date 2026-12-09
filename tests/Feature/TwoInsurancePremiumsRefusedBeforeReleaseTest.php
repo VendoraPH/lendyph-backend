@@ -34,6 +34,9 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
 
     private const SEND_IT_BACK = ' Send it back so its deductions can be fixed.';
 
+    /** draftUnderAFormulaPremium() once its rate is 4%: the formula premium charges ₱500.00. */
+    private const FORMULA_CHARGES_ONE = 'This product already charges an insurance premium (₱500.00, from Fees settings). Remove the one typed in the deductions.';
+
     private Borrower $borrower;
 
     private LoanProduct $product;
@@ -211,14 +214,7 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
         $this->settingsPremium(750);
         $loan = $this->draft(null);
         app(LoanService::class)->submitForReview($loan, $this->admin);
-
-        $manager = User::factory()->inBranches($this->branch)->create();
-        $manager->assignRole('manager');
-        $chair = User::factory()->inBranches($this->branch)->create();
-        $chair->assignRole('bod1');
-        $this->actingAs($manager)->patchJson("/api/loans/{$loan->id}/approval-steps/{$this->pendingStep($loan)->id}/approve")->assertOk();
-
-        $version = $this->actingAs($chair)->getJson("/api/loans/{$loan->id}/approval-edit")->assertOk()->json('data.version');
+        [$chair, $version] = $this->atTheChairsStep($loan);
 
         $this->actingAs($chair)->postJson("/api/loans/{$loan->id}/approval-edit/preview", ['deductions' => [$this->typed(500)]])
             ->assertOk()
@@ -227,6 +223,37 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonPath('errors.deductions.0', self::PRODUCT_CHARGES_ONE);
         $this->assertSame([], $loan->fresh()->deductions);
+    }
+
+    /**
+     * A Settings premium written as a formula that reads the loan's rate can
+     * start charging after an edit of the rate alone (the money re-review of
+     * #444): that edit is refused in words, as one adding a premium is.
+     */
+    public function test_a_rate_only_edit_that_starts_a_formula_premium_is_refused(): void
+    {
+        $loan = $this->draftUnderAFormulaPremium();
+
+        $this->putJson("/api/loans/{$loan->id}", ['interest_rate' => 4])
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.deductions.0', self::FORMULA_CHARGES_ONE);
+        $this->assertEquals(3, (float) $loan->fresh()->interest_rate);
+
+        $this->putJson("/api/loans/{$loan->id}", ['interest_rate' => 4, 'deductions' => []])->assertOk();
+        $this->assertEquals(4, (float) $loan->fresh()->interest_rate);
+    }
+
+    /** The Chair's edit of the rate alone, likewise. */
+    public function test_a_rate_only_chairs_edit_that_starts_a_formula_premium_is_refused(): void
+    {
+        $loan = $this->draftUnderAFormulaPremium();
+        app(LoanService::class)->submitForReview($loan, $this->admin);
+        [$chair, $version] = $this->atTheChairsStep($loan);
+
+        $this->actingAs($chair)->patchJson("/api/loans/{$loan->id}/approval-edit", ['interest_rate' => 4, 'version' => $version])
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.deductions.0', self::FORMULA_CHARGES_ONE);
+        $this->assertEquals(3, (float) $loan->fresh()->interest_rate);
     }
 
     /** One premium, from Settings, passes the preview, create, edit, submit, every approval step and release. */
@@ -275,6 +302,59 @@ class TwoInsurancePremiumsRefusedBeforeReleaseTest extends TestCase
     private function draft(?array $deductions): Loan
     {
         return app(LoanService::class)->createLoan($this->payload($deductions), $this->admin);
+    }
+
+    /**
+     * A draft at 3% a month carrying a premium typed on the application, under
+     * a Settings premium written as a formula that reads the rate: ₱0.00 at 3%
+     * (no premium), ₱500.00 at 4%.
+     */
+    private function draftUnderAFormulaPremium(): Loan
+    {
+        $product = LoanProduct::factory()->create([
+            'interest_rate' => 4.0,
+            'min_interest_rate' => 2.0,
+            'interest_method' => 'straight',
+            'term' => 6,
+            'min_term' => 3,
+            'max_term' => 12,
+            'frequency' => 'monthly',
+            'processing_fee' => 0,
+            'service_fee' => 0,
+            'notarial_fee' => 0,
+            'min_amount' => 0,
+        ]);
+        Fee::create([
+            'name' => 'Insurance Premium',
+            'type' => 'formula',
+            'value' => 0,
+            'per_month' => false,
+            'formula_expression' => 'Loan Amount × (Interest Rate − 3) ÷ 100',
+            'applicable_product_ids' => [$product->id],
+        ]);
+
+        return app(LoanService::class)->createLoan([
+            ...$this->payload([$this->typed(500)]),
+            'loan_product_id' => $product->id,
+            'interest_rate' => 3,
+        ], $this->admin);
+    }
+
+    /**
+     * Takes a submitted `$loan` to the Chair's step (the manager approves the
+     * first one): the Chair, and the version their edit is made from.
+     *
+     * @return array{0: User, 1: string}
+     */
+    private function atTheChairsStep(Loan $loan): array
+    {
+        $manager = User::factory()->inBranches($this->branch)->create();
+        $manager->assignRole('manager');
+        $chair = User::factory()->inBranches($this->branch)->create();
+        $chair->assignRole('bod1');
+        $this->actingAs($manager)->patchJson("/api/loans/{$loan->id}/approval-steps/{$this->pendingStep($loan)->id}/approve")->assertOk();
+
+        return [$chair, (string) $this->actingAs($chair)->getJson("/api/loans/{$loan->id}/approval-edit")->assertOk()->json('data.version')];
     }
 
     private function settingsPremium(int $amount, string $name = 'Insurance Premium'): Fee

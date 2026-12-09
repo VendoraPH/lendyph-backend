@@ -214,9 +214,10 @@ class LoanApprovalEditService
             }
 
             // One insurance premium per loan (task 14zfbg0fydy), when the edit
-            // moves what decides them: the deductions, or the principal, term
-            // or maturity a Settings fee's amount and conditions read.
-            if (array_intersect_key($new, array_flip(['deductions', 'principal_amount', 'term', 'maturity_date'])) !== []) {
+            // moves what decides them: the deductions, or the principal, rate,
+            // term, frequency or maturity a Settings fee's amount (a formula
+            // reads the rate) and conditions read.
+            if (array_intersect_key($new, array_flip(['deductions', 'principal_amount', 'interest_rate', 'term', 'frequency', 'maturity_date'])) !== []) {
                 app(LoanReleaseFeeService::class)->assertOnePremium($locked, LoanReleaseFeeService::STAGE_APPLICATION);
             }
 
