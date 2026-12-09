@@ -35,8 +35,8 @@ class RegistrationReconciliationTest extends TestCase
             ->assertUnprocessable();
 
         $response->assertJsonPath('message', 'These balances don\'t match your record: Principal Balance, Unpaid Interest.');
-        $response->assertJsonPath('errors.recorded\.principal.0', 'Principal Balance: Lendy works out ₱2,000.00, your record shows ₱2,100.00 (a difference of ₱100.00). Correct the payments or schedule, or add a documented adjustment.');
-        $response->assertJsonPath('errors.recorded\.interest.0', 'Unpaid Interest: Lendy works out ₱720.00, your record shows ₱700.00 (a difference of -₱20.00). Correct the payments or schedule, or add a documented adjustment.');
+        $this->assertSame('Principal Balance: Lendy works out ₱2,000.00, your record shows ₱2,100.00 (a difference of ₱100.00). Correct the payments or schedule, or add a documented adjustment.', $response->json('errors')['recorded.principal'][0]);
+        $this->assertSame('Unpaid Interest: Lendy works out ₱720.00, your record shows ₱700.00 (a difference of -₱20.00). Correct the payments or schedule, or add a documented adjustment.', $response->json('errors')['recorded.interest'][0]);
         $this->assertArrayNotHasKey('recorded.penalty', $response->json('errors'));
 
         $this->confirm($id)->assertUnprocessable();

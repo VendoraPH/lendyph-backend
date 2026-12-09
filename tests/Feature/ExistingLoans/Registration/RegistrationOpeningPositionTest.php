@@ -72,8 +72,8 @@ class RegistrationOpeningPositionTest extends TestCase
 
         $lines = AccountingJournalLine::query()->where('accounting_journal_id', $journal->id)->get();
         $receivable = AccountMap::resolve()->accountFor('loans_receivable');
-        $this->assertSame(200000, (int) $lines->firstWhere('account_id', $receivable)->debit);
-        $this->assertSame(200000, (int) $lines->firstWhere('account_id', $this->account(OpeningBalancePoster::OPENING_EQUITY_CODE))->credit);
+        $this->assertSame(200000, (int) $lines->firstWhere('accounting_account_id', $receivable)->debit);
+        $this->assertSame(200000, (int) $lines->firstWhere('accounting_account_id', $this->account(OpeningBalancePoster::OPENING_EQUITY_CODE))->credit);
         $this->assertCount(2, $lines);
     }
 
@@ -95,7 +95,7 @@ class RegistrationOpeningPositionTest extends TestCase
 
         $receivable = AccountMap::resolve()->accountFor('loans_receivable');
         $balance = (int) AccountingJournalLine::query()
-            ->where('account_id', $receivable)
+            ->where('accounting_account_id', $receivable)
             ->whereIn('accounting_journal_id', AccountingJournal::query()->whereIn('source', ['existing_loan', 'loan_collection'])->select('id'))
             ->selectRaw('COALESCE(SUM(debit) - SUM(credit), 0) as balance')
             ->value('balance');

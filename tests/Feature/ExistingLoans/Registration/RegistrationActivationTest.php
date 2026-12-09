@@ -164,7 +164,11 @@ class RegistrationActivationTest extends TestCase
 
     public function test_a_fully_paid_loan_a_withdrawn_member_or_another_branchs_member_is_refused(): void
     {
-        $id = $this->draft(payments: $this->onTimePayments(12));
+        // Ten periods on time, then the last two paid off on the as-of date.
+        $id = $this->draft(payments: [
+            ...$this->onTimePayments(10),
+            ['payment_date' => '2026-12-09', 'amount' => '2720.00', 'method' => 'cash'],
+        ]);
         $this->reconcile($id, ['principal' => '0.00', 'interest' => '0.00', 'penalty' => '0.00', 'insurance' => '0.00'])
             ->assertUnprocessable()
             ->assertJsonPath('errors.payments.0', 'The payments entered pay this loan in full. Only active loans can be registered.');

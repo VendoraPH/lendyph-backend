@@ -91,12 +91,12 @@ class RegistrationPaymentsTest extends TestCase
         $this->step($id, 'payments', ['payments' => [
             ['payment_date' => '2026-01-14', 'amount' => '100.00', 'method' => 'cash'],
         ], 'penalties' => []])->assertUnprocessable()
-            ->assertJsonPath('errors.payments\.0\.payment_date.0', 'The payment date can\'t be before the loan was released (Jan 15, 2026).');
+            ->assertJsonPath('errors', fn (array $errors): bool => $errors['payments.0.payment_date'][0] === 'The payment date can\'t be before the loan was released (Jan 15, 2026).');
 
         $this->step($id, 'payments', ['payments' => [
             ['payment_date' => '2026-12-10', 'amount' => '100.00', 'method' => 'cash'],
         ], 'penalties' => []])->assertUnprocessable()
-            ->assertJsonPath('errors.payments\.0\.payment_date.0', 'The payment date can\'t be after the balances-as-of date (Dec 9, 2026). Record later payments in Lendy with Record Payment.');
+            ->assertJsonPath('errors', fn (array $errors): bool => $errors['payments.0.payment_date'][0] === 'The payment date can\'t be after the balances-as-of date (Dec 9, 2026). Record later payments in Lendy with Record Payment.');
 
         $this->step($id, 'payments', ['payments' => [
             ['payment_date' => '2026-02-15', 'amount' => '0.00', 'method' => 'cash'],

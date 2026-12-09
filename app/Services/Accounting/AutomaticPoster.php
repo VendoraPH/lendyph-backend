@@ -1096,6 +1096,56 @@ final class AutomaticPoster
     }
 
     /**
+     * A registered existing loan's opening position (Existing Loans plan §3.5,
+     * D4): Dr loans receivable / Cr 3050 Opening Balance Equity for the
+     * principal it owes at registration, so a later collection's Cr loans
+     * receivable has a receivable to reduce. Principal only: interest,
+     * penalty and premium owed are cash basis, and the history before Lendy
+     * (fees, past payments) belongs to the old books, so none of it posts.
+     *
+     * Dated the registration day, in the loan's branch, keyed on the loan
+     * (source `existing_loan`), so it is written once. Null when this
+     * organisation keeps no books or nothing is owed. The caller decides
+     * whether the loan is already in the finalised opening balances, which
+     * skips it.
+     *
+     * @throws CannotPostToTheBooksException when loans receivable is unmapped or the chart has no 3050
+     */
+    public function existingLoanOpening(Loan $loan, int $principalCentavos, string $releasedOn, int $userId): ?AccountingJournal
+    {
+        if (! $this->enabled() || $principalCentavos <= 0) {
+            return null;
+        }
+
+        $equity = AccountingAccount::query()->where('code', OpeningBalancePoster::OPENING_EQUITY_CODE)->value('id');
+
+        if ($equity === null) {
+            throw CannotPostToTheBooksException::because(
+                'This loan\'s opening position posts against 3050 Opening Balance Equity, which is not in the chart of accounts. '
+                .'Add it in Settings → Accounting → Chart of Accounts, then try again. Nothing has been saved.');
+        }
+
+        $display = (string) $loan->displayNumber();
+
+        return $this->write([
+            'source' => 'existing_loan',
+            'description' => 'Opening position',
+            'lines' => [
+                ['account_id' => AccountMap::resolve()->accountFor('loans_receivable'), 'debit' => $principalCentavos, 'credit' => 0],
+                ['account_id' => (int) $equity, 'debit' => 0, 'credit' => $principalCentavos],
+            ],
+        ], $loan, [
+            'date' => now(),
+            'reference' => $display,
+            'description' => $this->describe(
+                'Opening position of registered existing loan '.$display.', released '.Carbon::parse($releasedOn)->format('M j, Y'),
+                null,
+            ),
+            'branch_id' => $loan->branch_id,
+        ], $userId);
+    }
+
+    /**
      * The journal for a share capital entry a member paid in or took out on
      * its own (decision 5), keyed on the ledger row with source
      * `share_capital`, dated the row's date, in the branch stamped on the row

@@ -1,0 +1,268 @@
+<?php
+
+namespace App\Services\ExistingLoans\Registration;
+
+use App\Models\Borrower;
+use App\Models\ExistingLoanAdjustment;
+use App\Models\ExistingLoanRegistration;
+use App\Models\Loan;
+use App\Services\Accounting\Money;
+use App\Services\Billing\BillableEvents;
+use App\Services\CsvImport\ImportedLoanWriter;
+use App\Services\LoanService;
+use App\Services\RepaymentService;
+
+/**
+ * The wizard's answers (plan §5): a draft as saved, a list row, and the
+ * replay's preview. Every figure is the server's, as a two-decimal string;
+ * every status and type also comes in words. A member reads by id, name and
+ * code only (the round fz minimum).
+ */
+final class RegistrationPresenter
+{
+    /** @var array<string, string> */
+    private const LOAN_STATUS_WORDS = [
+        'released' => 'Current',
+        'ongoing' => 'Current',
+        'past_due' => 'Past Due',
+        'completed' => 'Completed',
+        'defaulted' => 'Defaulted',
+        'restructured' => 'Restructured',
+        'void' => 'Voided',
+    ];
+
+    /** @var array<string, string> */
+    private const PERIOD_STATUS_WORDS = [
+        'pending' => 'Pending',
+        'partial' => 'Partly Paid',
+        'overdue' => 'Overdue',
+        'paid' => 'Paid',
+        'closed' => 'Closed',
+    ];
+
+    public function __construct(
+        private readonly OpeningPosition $openingPosition,
+        private readonly BillableEvents $billing,
+        private readonly RepaymentService $repayments,
+    ) {}
+
+    /** @return array<string, mixed> */
+    public function draft(ExistingLoanRegistration $registration): array
+    {
+        $payload = $registration->payload ?? [];
+        $loan = $registration->loan_id === null ? null : Loan::query()->find($registration->loan_id, ['id', ...Loan::DISPLAY_NUMBER_COLUMNS]);
+
+        return [
+            'id' => $registration->id,
+            'status' => $registration->status,
+            'status_label' => ExistingLoanRegistration::STATUS_WORDS[$registration->status] ?? $registration->status,
+            'member' => $this->member($registration->borrower_id),
+            'branch_id' => $registration->branch_id,
+            'steps' => array_intersect_key($payload, array_flip(ExistingLoanRegistration::STEPS)),
+            'completed_steps' => array_values(array_filter(
+                ExistingLoanRegistration::STEPS,
+                static fn (string $step): bool => $step === 'reconciliation'
+                    ? $registration->confirmed_figures !== null
+                    : array_key_exists($step, $payload),
+            )),
+            'confirmed' => $registration->confirmed_figures !== null,
+            'confirmed_figures' => $registration->confirmed_figures,
+            'recorded_figures' => $registration->recorded_figures,
+            'adjustments' => $registration->adjustments()->orderBy('id')->get()
+                ->map(fn (ExistingLoanAdjustment $a): array => $this->adjustment($a))->all(),
+            'registration_fee' => ImportedLoanWriter::pesos($this->billing->registrationFeeCentavos()),
+            'opening_balances' => [
+                'answer_required' => $this->openingPosition->answerRequired(),
+                'as_of' => $this->openingPosition->finalisedAsOf(),
+            ],
+            'in_opening_balances' => $registration->in_opening_balances,
+            'loan' => $loan === null ? null : ['id' => $loan->id, 'display_number' => $loan->displayNumber()],
+            'registered_at' => $registration->registered_at?->toIso8601String(),
+            'created_at' => $registration->created_at?->toIso8601String(),
+            'updated_at' => $registration->updated_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * One list row. A registered row reads its loan's figures now, from the
+     * loan summary, so it agrees with the loan page.
+     *
+     * @return array<string, mixed>
+     */
+    public function row(ExistingLoanRegistration $registration, ?Loan $loan): array
+    {
+        $details = $registration->payload['details'] ?? [];
+        $summary = $loan === null ? null : $this->repayments->getLoanSummary($loan);
+        $displayStatus = $loan?->displayStatus();
+
+        return [
+            'id' => $registration->id,
+            'status' => $registration->status,
+            'status_label' => ExistingLoanRegistration::STATUS_WORDS[$registration->status] ?? $registration->status,
+            'loan_number' => $loan?->displayNumber() ?? ($details['external_loan_no'] ?? null),
+            'member' => $this->member($registration->borrower_id),
+            'original_release_date' => $details['date_released'] ?? null,
+            'original_loan_amount' => $details['principal_amount'] ?? null,
+            'as_of_date' => $details['as_of_date'] ?? null,
+            'total_outstanding' => $summary === null ? null : self::money($summary['total_outstanding']),
+            'loan' => $loan === null ? null : ['id' => $loan->id, 'display_number' => $loan->displayNumber()],
+            'display_status' => $displayStatus,
+            'display_status_label' => $displayStatus === null ? null : (self::LOAN_STATUS_WORDS[$displayStatus] ?? $displayStatus),
+            'registered_at' => $registration->registered_at?->toIso8601String(),
+            'updated_at' => $registration->updated_at?->toIso8601String(),
+        ];
+    }
+
+    /**
+     * The replay's preview: both schedules, each past payment's allocation,
+     * each period as the replay leaves it, the opening figures and the
+     * reconciliation.
+     *
+     * @param  array<string, mixed>  $replay
+     * @return array<string, mixed>
+     */
+    public function preview(ExistingLoanRegistration $registration, RegistrationPlan $plan, array $replay): array
+    {
+        $original = array_map(static fn (array $row): array => [
+            'period_number' => (int) $row['period_number'],
+            'due_date' => (string) $row['due_date'],
+            'principal_due' => self::money($row['principal_due']),
+            'interest_due' => self::money($row['interest_due']),
+            'total_due' => ImportedLoanWriter::pesos(LoanService::toCentavos((float) $row['principal_due']) + LoanService::toCentavos((float) $row['interest_due'])),
+        ], $plan->engineRows);
+
+        $rows = array_map(static fn (array $row): array => [
+            'period_number' => $row['period_number'],
+            'due_date' => $row['due_date'],
+            'principal_due' => ImportedLoanWriter::pesos($row['principal_due']),
+            'interest_due' => ImportedLoanWriter::pesos($row['interest_due']),
+            'total_due' => ImportedLoanWriter::pesos($row['principal_due'] + $row['interest_due']),
+        ], $plan->rows);
+
+        $payments = $replay['payments'];
+        usort($payments, static fn (array $a, array $b): int => $a['index'] <=> $b['index']);
+
+        $figures = $replay['figures'];
+        $confirmed = $registration->confirmed_figures;
+        $recorded = $registration->recorded_figures ?? [];
+
+        return [
+            'schedule' => [
+                'original' => $original,
+                'adjusted' => $plan->adjusted ? $rows : null,
+                'totals' => [
+                    'principal_due' => ImportedLoanWriter::pesos(array_sum(array_column($plan->rows, 'principal_due'))),
+                    'interest_due' => ImportedLoanWriter::pesos(array_sum(array_column($plan->rows, 'interest_due'))),
+                    'total_due' => ImportedLoanWriter::pesos(array_sum(array_column($plan->rows, 'principal_due')) + array_sum(array_column($plan->rows, 'interest_due'))),
+                ],
+            ],
+            'fees' => [
+                'items' => array_map(static fn (array $fee): array => [
+                    'name' => $fee['name'],
+                    'type' => $fee['type'],
+                    'type_label' => RegistrationSteps::FEE_TYPE_WORDS[$fee['type']] ?? $fee['type'],
+                    'amount' => ImportedLoanWriter::pesos($fee['amount']),
+                    'status' => $fee['status'],
+                    'status_label' => RegistrationSteps::FEE_STATUS_WORDS[$fee['status']] ?? $fee['status'],
+                ], $plan->fees),
+                'total_deductions' => ImportedLoanWriter::pesos($plan->deductedCentavos()),
+                'net_proceeds' => ImportedLoanWriter::pesos($plan->principalCentavos() - $plan->deductedCentavos()),
+            ],
+            'payments' => array_map(static fn (array $payment): array => [
+                ...array_diff_key($payment, ['index' => true]),
+                'method_label' => PaymentRules::METHOD_WORDS[$payment['method']] ?? $payment['method'],
+            ], $payments),
+            'periods' => array_map(static fn (array $period): array => [
+                'period_number' => (int) $period['period_number'],
+                'due_date' => (string) $period['due_date'],
+                'principal_due' => self::money($period['principal_due']),
+                'interest_due' => self::money($period['interest_due']),
+                'penalty_due' => self::money($period['penalty_amount']),
+                'principal_paid' => self::money($period['principal_paid']),
+                'interest_paid' => self::money($period['interest_paid']),
+                'penalty_paid' => self::money($period['penalty_paid']),
+                'remaining_balance' => self::money($period['remaining_balance']),
+                'status' => (string) $period['status'],
+                'status_label' => self::PERIOD_STATUS_WORDS[(string) $period['status']] ?? (string) $period['status'],
+            ], $replay['periods']),
+            'figures' => $figures,
+            'computed_before_adjustments' => $replay['before'],
+            'reconciliation' => [
+                'confirmed' => $confirmed !== null && self::same($figures, $confirmed),
+                'components' => array_map(static function (string $component) use ($figures, $recorded): array {
+                    $computed = (int) Money::toCentavos((string) $figures[RegistrationReplay::COMPONENT_FIGURES[$component]]);
+                    $record = isset($recorded[$component]) ? (int) Money::toCentavos((string) $recorded[$component]) : null;
+
+                    return [
+                        'component' => $component,
+                        'label' => ExistingLoanAdjustment::COMPONENT_WORDS[$component],
+                        'computed' => ImportedLoanWriter::pesos($computed),
+                        'recorded' => $record === null ? null : ImportedLoanWriter::pesos($record),
+                        'difference' => $record === null ? null : self::signed($record - $computed),
+                    ];
+                }, array_keys(RegistrationReplay::COMPONENT_FIGURES)),
+                'adjustments' => $registration->adjustments()->orderBy('id')->get()
+                    ->map(fn (ExistingLoanAdjustment $a): array => $this->adjustment($a))->all(),
+            ],
+            'registration_fee' => ImportedLoanWriter::pesos($this->billing->registrationFeeCentavos()),
+            'opening_balances' => [
+                'answer_required' => $this->openingPosition->answerRequired(),
+                'as_of' => $this->openingPosition->finalisedAsOf(),
+            ],
+        ];
+    }
+
+    /** @return array<string, mixed> */
+    public function adjustment(ExistingLoanAdjustment $adjustment): array
+    {
+        return [
+            'id' => $adjustment->id,
+            'component' => $adjustment->component,
+            'label' => ExistingLoanAdjustment::COMPONENT_WORDS[$adjustment->component] ?? $adjustment->component,
+            'computed' => self::money($adjustment->computed),
+            'recorded' => self::money($adjustment->recorded),
+            'difference' => self::money($adjustment->difference),
+            'reason' => $adjustment->reason,
+            'document_id' => $adjustment->document_id,
+            'approved_by' => $adjustment->approved_by,
+            'created_at' => $adjustment->created_at?->toIso8601String(),
+        ];
+    }
+
+    /** @return array{id: int, name: string, borrower_code: ?string}|null */
+    private function member(?int $borrowerId): ?array
+    {
+        if ($borrowerId === null) {
+            return null;
+        }
+
+        $member = Borrower::query()->find($borrowerId, ['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code']);
+
+        return $member === null ? null : ['id' => $member->id, 'name' => $member->full_name, 'borrower_code' => $member->borrower_code];
+    }
+
+    private static function money(mixed $pesos): string
+    {
+        return self::signed(LoanService::toCentavos((float) $pesos));
+    }
+
+    private static function signed(int $centavos): string
+    {
+        return ($centavos < 0 ? '-' : '').ImportedLoanWriter::pesos(abs($centavos));
+    }
+
+    /**
+     * @param  array<string, string|null>  $a
+     * @param  array<string, mixed>  $b
+     */
+    private static function same(array $a, array $b): bool
+    {
+        foreach (RegistrationReplay::CONFIRMED_KEYS as $key) {
+            if (($a[$key] ?? null) !== ($b[$key] ?? null)) {
+                return false;
+            }
+        }
+
+        return true;
+    }
+}
