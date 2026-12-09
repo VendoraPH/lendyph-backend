@@ -21,7 +21,7 @@ use Illuminate\Support\Facades\DB;
  * payment dated on or before it.
  *
  * Writes only the loan and its schedule: no repayments, journals, approval
- * steps or notifications.
+ * steps, notifications, co-makers or collateral (RegistrationSecurity's).
  */
 final class RegisteredLoanWriter
 {
@@ -75,10 +75,10 @@ final class RegisteredLoanWriter
             'insurance_partial_amount' => $unpaidPremium > 0 ? ImportedLoanWriter::pesos($premium - $unpaidPremium) : null,
             'insurance_remaining_balance' => ImportedLoanWriter::pesos($unpaidPremium),
             /*
-             * `ongoing` at once, as an imported loan is: an existing loan is
-             * part-way through its life. A Loan::create() holding no
-             * collateral (the wizard has no collateral step in v1), so it can
-             * add no second active holder (CollateralIntegrityGuardsTest).
+             * `ongoing` at once, as an imported loan is. A Loan::create(), so
+             * it holds no collateral when it becomes active; step 2's is
+             * pledged after it, under the registrar's collateral locks and
+             * CollateralPledgeGuard (CollateralIntegrityGuardsTest).
              */
             'status' => 'ongoing',
             // The money went out on the historical date; no user of Lendy released it.
@@ -90,6 +90,9 @@ final class RegisteredLoanWriter
             'registered_by' => $userId,
             'registration_id' => $registrationId,
         ]);
+
+        // The day its due dates keep, for every later rebuild (ScheduleAnchor).
+        $loan->forceFill(['schedule_anchor_day' => $plan->anchorDay()])->saveQuietly();
 
         $now = now();
         $balance = $principal;

@@ -6,11 +6,13 @@ use App\Models\Borrower;
 use App\Models\ExistingLoanAdjustment;
 use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
-use App\Services\Accounting\Money;
+use App\Models\LoanProduct;
+use App\Models\User;
 use App\Services\Billing\BillableEvents;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\LoanService;
 use App\Services\RepaymentService;
+use Illuminate\Validation\ValidationException;
 
 /**
  * The wizard's answers (plan §5): a draft as saved, a list row, and the
@@ -44,6 +46,8 @@ final class RegistrationPresenter
         private readonly OpeningPosition $openingPosition,
         private readonly BillableEvents $billing,
         private readonly RepaymentService $repayments,
+        private readonly RegistrationPlanner $planner,
+        private readonly RegistrationCatalogFees $catalog,
     ) {}
 
     /** @return array<string, mixed> */
@@ -58,6 +62,9 @@ final class RegistrationPresenter
             'status_label' => ExistingLoanRegistration::STATUS_WORDS[$registration->status] ?? $registration->status,
             'member' => $this->member($registration->borrower_id),
             'branch_id' => $registration->branch_id,
+            'account_officer' => $this->officer($payload['details']['account_officer_id'] ?? null),
+            'co_makers' => $this->coMakers($payload['details']['co_maker_ids'] ?? []),
+            'catalog_fees' => $registration->isDraft() ? $this->catalogFees($payload['details'] ?? null) : [],
             'steps' => array_intersect_key($payload, array_flip(ExistingLoanRegistration::STEPS)),
             'completed_steps' => array_values(array_filter(
                 ExistingLoanRegistration::STEPS,
@@ -85,14 +92,17 @@ final class RegistrationPresenter
 
     /**
      * One list row. A registered row reads its loan's figures now, from the
-     * loan summary, so it agrees with the loan page.
+     * loan summary, so it agrees with the loan page. A voided row owes nothing
+     * in Lendy, so its `total_outstanding` is null.
      *
      * @return array<string, mixed>
      */
     public function row(ExistingLoanRegistration $registration, ?Loan $loan): array
     {
         $details = $registration->payload['details'] ?? [];
-        $summary = $loan === null ? null : $this->repayments->getLoanSummary($loan);
+        // A voided registration owes nothing in Lendy: no outstanding.
+        $owes = $loan !== null && $registration->status !== ExistingLoanRegistration::STATUS_VOIDED && $loan->status !== 'void';
+        $summary = $owes ? $this->repayments->getLoanSummary($loan) : null;
         $displayStatus = $loan?->displayStatus();
 
         return [
@@ -158,6 +168,7 @@ final class RegistrationPresenter
             ],
             'fees' => [
                 'items' => array_map(static fn (array $fee): array => [
+                    'fee_id' => $fee['fee_id'] ?? null,
                     'name' => $fee['name'],
                     'type' => $fee['type'],
                     'type_label' => RegistrationSteps::FEE_TYPE_WORDS[$fee['type']] ?? $fee['type'],
@@ -188,10 +199,10 @@ final class RegistrationPresenter
             'figures' => $figures,
             'computed_before_adjustments' => $replay['before'],
             'reconciliation' => [
-                'confirmed' => $confirmed !== null && self::same($figures, $confirmed),
+                'confirmed' => $confirmed !== null && self::same($figures, $confirmed) && RegistrationRegistrar::sameDeductions($plan, $confirmed),
                 'components' => array_map(static function (string $component) use ($figures, $recorded): array {
-                    $computed = (int) Money::toCentavos((string) $figures[RegistrationReplay::COMPONENT_FIGURES[$component]]);
-                    $record = isset($recorded[$component]) ? (int) Money::toCentavos((string) $recorded[$component]) : null;
+                    $computed = RegistrationRegistrar::signedCentavos((string) $figures[RegistrationReplay::COMPONENT_FIGURES[$component]]);
+                    $record = isset($recorded[$component]) ? RegistrationRegistrar::signedCentavos((string) $recorded[$component]) : null;
 
                     return [
                         'component' => $component,
@@ -227,6 +238,89 @@ final class RegistrationPresenter
             'approved_by' => $adjustment->approved_by,
             'created_at' => $adjustment->created_at?->toIso8601String(),
         ];
+    }
+
+    /**
+     * The account officer by name only, as the AO staff list answers
+     * (StaffResource): nothing else about the user.
+     *
+     * @return array{id: int, name: string}|null
+     */
+    private function officer(mixed $officerId): ?array
+    {
+        if ($officerId === null) {
+            return null;
+        }
+
+        $officer = User::query()->find((int) $officerId, ['id', 'first_name', 'last_name']);
+
+        return $officer === null ? null : ['id' => $officer->id, 'name' => $officer->full_name];
+    }
+
+    /**
+     * The Settings → Fees rules step 3 can pick for the saved terms, each
+     * with the server's amount; none until step 2 is saved, or while its
+     * terms no longer hold (the preview names why).
+     *
+     * @param  array<string, mixed>|null  $details
+     * @return list<array<string, mixed>>
+     */
+    private function catalogFees(?array $details): array
+    {
+        if ($details === null) {
+            return [];
+        }
+
+        $product = LoanProduct::query()->find((int) $details['loan_product_id']);
+
+        if ($product === null) {
+            return [];
+        }
+
+        try {
+            $stub = $this->planner->stub($product, $details);
+            $this->planner->engineRows($stub, $details);
+            $applicable = $this->catalog->applicable($stub);
+        } catch (ValidationException) {
+            return [];
+        }
+
+        return array_values(array_map(static fn (array $fee): array => [
+            'fee_id' => $fee['fee_id'],
+            'name' => $fee['name'],
+            'type' => $fee['type'],
+            'type_label' => RegistrationSteps::FEE_TYPE_WORDS[$fee['type']] ?? $fee['type'],
+            'amount' => ImportedLoanWriter::pesos($fee['amount']),
+            'calculation' => $fee['calculation'],
+            'calculation_label' => $fee['calculation_label'],
+        ], $applicable));
+    }
+
+    /**
+     * Step 2's co-makers, in the order `co_maker_ids` lists them, by id, name
+     * and member code only (the round fz minimum), in one read, so the screen
+     * reads no member per co-maker. A member no longer on file is left out.
+     *
+     * @return list<array{id: int, name: string, member_code: ?string}>
+     */
+    private function coMakers(mixed $ids): array
+    {
+        $ids = RegistrationSecurity::ids($ids);
+
+        if ($ids === []) {
+            return [];
+        }
+
+        $members = Borrower::query()->whereKey($ids)
+            ->get(['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code'])
+            ->keyBy('id');
+
+        return array_values(array_filter(array_map(
+            static fn (int $id): ?array => $members->has($id)
+                ? ['id' => $id, 'name' => $members[$id]->full_name, 'member_code' => $members[$id]->borrower_code]
+                : null,
+            $ids,
+        )));
     }
 
     /** @return array{id: int, name: string, borrower_code: ?string}|null */

@@ -222,7 +222,7 @@ class RegistrationActivationTest extends TestCase
         $this->assertSame(Loan::class, $row->auditable_type);
         $this->assertSame($loan->id, $row->auditable_id);
         $this->assertSame(
-            'Existing loan OLD-0001 registered for '.$this->member->full_name.' ('.$this->member->borrower_code.'): released Jan 15, 2026, entered Dec 9, 2026; Loan Amount ₱12,000.00; balances as of Dec 9, 2026: Total Outstanding ₱2,720.00; 10 past payments, 0 fees, 0 adjustments.',
+            'Existing loan OLD-0001 registered for '.$this->member->full_name.' ('.$this->member->borrower_code.') by '.$this->admin->full_name.', entered Dec 9, 2026 at 10:00 AM; originally released Jan 15, 2026; Loan Amount ₱12,000.00, deductions ₱0.00, net proceeds ₱12,000.00; balances as of Dec 9, 2026: Principal Balance ₱2,000.00, unpaid interest ₱720.00, unpaid penalty ₱0.00, insurance premium owed ₱0.00, Total Outstanding ₱2,720.00; 10 past payments, 0 past penalties, 0 fees, 0 adjustments.',
             $row->description,
         );
     }

@@ -34,6 +34,10 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'external_loan_no', type: 'string', nullable: true, description: "The cooperative's own reference for a loan migrated in by the CSV importer. Kept separate from `loan_account_number`, which is a generated LN- sequence."),
         new OA\Property(property: 'payments_counted_until', type: 'string', format: 'date', nullable: true, description: "An imported loan's as-of date: its file already counts payments up to this day, so a payment dated on or before it is refused (422 on `payment_date`). Null on a loan that wasn't imported with one."),
         new OA\Property(property: 'is_imported', type: 'boolean', description: 'True when this loan was migrated in from an existing book rather than originated here, so its amortization schedule is reconstructed and its pre-import arrears are not penalised.'),
+        new OA\Property(property: 'registration_source', type: 'string', enum: ['application', 'csv_import', 'existing_loan'], description: 'How the loan entered Lendy: the loan form, the Data Import loans file or the Add Existing Loan quick entry, or the Existing Loans Registration wizard.'),
+        new OA\Property(property: 'registration_source_label', type: 'string', example: 'Registered existing loan', description: '"Loan application", "Imported" or "Registered existing loan".'),
+        new OA\Property(property: 'registered_at', type: 'string', format: 'date-time', nullable: true, description: 'When a registered existing loan was entered into Lendy (not its release date); null on any other loan.'),
+        new OA\Property(property: 'registration_id', type: 'integer', nullable: true, description: 'The registration a registered existing loan came from (GET /api/existing-loans/registrations/{id}); null on any other loan.'),
         new OA\Property(property: 'interest_rate', type: 'number'),
         new OA\Property(property: 'interest_rate_frequency', type: 'string', enum: ['daily', 'weekly', 'bi_weekly', 'semi_monthly', 'monthly', 'annual']),
         new OA\Property(property: 'interest_method', type: 'string'),
@@ -172,6 +176,13 @@ use OpenApi\Attributes as OA;
 )]
 class LoanResource extends JsonResource
 {
+    /** `registration_source` in words, as the loan page and the Releases List show it. */
+    public const REGISTRATION_SOURCE_WORDS = [
+        Loan::REGISTRATION_SOURCE_APPLICATION => 'Loan application',
+        Loan::REGISTRATION_SOURCE_CSV_IMPORT => 'Imported',
+        Loan::REGISTRATION_SOURCE_EXISTING_LOAN => 'Registered existing loan',
+    ];
+
     /**
      * What this loan's periods still owe, set by self::summaryCollection():
      * present only on a GET /loans?view=summary row.
@@ -306,6 +317,15 @@ class LoanResource extends JsonResource
             // read the baseline through
             // AmortizationSchedule::isPenalisable(), never this flag.
             'is_imported' => $this->isImported(),
+            // How the loan entered Lendy (Existing Loans plan §2.1, D1):
+            // `application`, `csv_import` (the Data Import loans file and the
+            // Add Existing Loan quick entry) or `existing_loan` (the Existing
+            // Loans Registration wizard), with its words. A registered loan
+            // also says when it was entered and from which registration.
+            'registration_source' => $this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION,
+            'registration_source_label' => self::REGISTRATION_SOURCE_WORDS[$this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION] ?? null,
+            'registered_at' => $this->isRegisteredExisting() ? $this->registered_at : null,
+            'registration_id' => $this->isRegisteredExisting() ? $this->registration_id : null,
             'interest_rate' => $this->interest_rate,
             'interest_rate_frequency' => $this->interest_rate_frequency,
             'interest_method' => $this->interest_method,
@@ -627,6 +647,10 @@ class LoanResource extends JsonResource
             // up to this day, so a payment on it or before is refused
             // (ImportedPaymentsCutoff). Null on every other loan.
             'payments_counted_until' => ImportedPaymentsCutoff::until($this->resource),
+            // How the loan entered Lendy, as the full row says it, so the
+            // payment form words the as-of hint for a registered loan.
+            'registration_source' => $this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION,
+            'registration_source_label' => self::REGISTRATION_SOURCE_WORDS[$this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION] ?? null,
             'created_at' => $this->created_at,
             'next_due_date' => $figures['next_due_date'],
             'next_due_amount' => $figures['current_due'],

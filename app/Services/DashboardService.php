@@ -220,16 +220,27 @@ class DashboardService
             ->join('borrowers', 'loans.borrower_id', '=', 'borrowers.id')
             ->whereDate('amortization_schedules.due_date', $targetDate)
             ->whereIn('loans.status', ['released', 'ongoing'])
+            // A registered existing loan's periods before its as-of date were
+            // due under the old books (ReportService::outsideRegisteredHistorySql()).
+            ->whereRaw(ReportService::outsideRegisteredHistorySql())
+            // What its past payments paid in advance is no collection of
+            // Lendy's: off both the due and the paid (ReportService::joinHistoricalPaid()).
+            ->tap(ReportService::joinHistoricalPaid(...))
             ->when($branchIds !== null, fn ($q) => $q->whereIn('loans.branch_id', $branchIds))
-            // A period with nothing due (closed by an adjustment) is not a due.
-            ->where('amortization_schedules.total_due', '>', 0)
+            // A period with nothing due (closed by an adjustment, or paid
+            // before Lendy) is not a due.
+            ->whereRaw(ReportService::LENDY_DUE_SQL.' > 0')
             ->select(
                 'amortization_schedules.id',
                 'amortization_schedules.loan_id',
-                'amortization_schedules.total_due',
-                'amortization_schedules.principal_paid',
-                'amortization_schedules.interest_paid',
-                'amortization_schedules.penalty_paid',
+                DB::raw(ReportService::LENDY_DUE_SQL.' as total_due'),
+                // What past payments paid on the period (principal and
+                // interest as one figure) comes off the principal paid, never
+                // below zero, and the rest off the interest paid. The item
+                // reads only their sum, which is exact either way.
+                DB::raw('GREATEST(amortization_schedules.principal_paid - COALESCE(historical_paid.principal_interest, 0), 0) as principal_paid'),
+                DB::raw('amortization_schedules.interest_paid - GREATEST(COALESCE(historical_paid.principal_interest, 0) - amortization_schedules.principal_paid, 0) as interest_paid'),
+                DB::raw('amortization_schedules.penalty_paid - COALESCE(historical_paid.penalty, 0) as penalty_paid'),
                 'loans.loan_account_number',
                 'loans.external_loan_no',
                 'loans.application_number',

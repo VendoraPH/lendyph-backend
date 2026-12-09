@@ -76,9 +76,11 @@ final class PortalStatements
                     ['Past due', Pesos::printed($summary['overdue_amount'])],
                     ['Total paid', Pesos::printed($summary['total_paid'])],
                     // Inside Total paid, on a loan brought in from the
-                    // cooperative's earlier books: the Ledger line's words.
+                    // cooperative's earlier books: an imported loan's Ledger
+                    // line's words, or a registered existing loan's past
+                    // payments, recorded at registration.
                     ...(Pesos::centavos($summary['paid_before_import']) > 0
-                        ? [['Paid before the loan was imported', Pesos::printed($summary['paid_before_import'])]]
+                        ? [[$loan->isRegisteredExisting() ? 'Paid before Lendy' : 'Paid before the loan was imported', Pesos::printed($summary['paid_before_import'])]]
                         : []),
                 ]),
                 $this->table('Transactions', ['Date', 'Particulars', 'Receipt', 'Debit', 'Credit'], [3, 4], $rows, [

@@ -13,6 +13,7 @@ use App\Services\AmortizationCalculatorService;
 use App\Services\ExistingLoans\LoanNumberDuplicates;
 use App\Services\LoanRateRange;
 use App\Services\LoanService;
+use App\Services\LoanTermSchedule;
 use App\Services\Penalties\PenaltyTerms;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
@@ -47,16 +48,36 @@ final class RegistrationPlanner
         'reconciliation' => 'Reconciliation',
     ];
 
-    public function __construct(private readonly LoanService $loans) {}
+    /** @var array<string, string> how often each frequency is paid, in words */
+    private const FREQUENCY_WORDS = [
+        'daily' => 'daily',
+        'weekly' => 'weekly',
+        'bi_weekly' => 'every 2 weeks',
+        'semi_monthly' => 'twice a month',
+        'monthly' => 'monthly',
+    ];
+
+    /** How many periods after the release the First Payment Date may fall. */
+    private const FIRST_PAYMENT_PERIODS = 2;
+
+    public function __construct(
+        private readonly LoanService $loans,
+        private readonly RegistrationSecurity $security,
+        private readonly RegistrationCatalogFees $catalog,
+    ) {}
 
     /**
      * Every read of a draft (preview, reconciliation, adjustment, Confirm)
      * goes through here, so a Loan No. another loan took after step 2 was
      * saved is refused in words before anything is written.
      *
+     * `$writing` is Confirm & Save: the account officer, co-makers and
+     * collateral are then also held to the confirming user's permissions and
+     * branches, as the step save holds them; a preview checks the data only.
+     *
      * @throws ValidationException when a required step is missing or no longer holds
      */
-    public function plan(ExistingLoanRegistration $registration, User $user): RegistrationPlan
+    public function plan(ExistingLoanRegistration $registration, User $user, bool $writing = false): RegistrationPlan
     {
         foreach (self::REQUIRED_STEPS as $step) {
             if ($registration->stepPayload($step) === null) {
@@ -82,9 +103,10 @@ final class RegistrationPlanner
         $stub = $this->stub($product, $details);
         $engineRows = $this->engineRows($stub, $details);
         $rows = $this->rows($registration, $engineRows);
+        $this->security->check($details, (int) $member->id, (int) $member->branch_id, $writing ? $user : null);
         $adjusted = $registration->stepPayload('schedule') !== null && ($registration->stepPayload('schedule')['rows'] ?? null) !== null;
 
-        $fees = $this->fees($registration);
+        $fees = $this->fees($registration, $stub);
         self::assertFeesWithinPrincipal(
             array_sum(array_map(static fn (array $fee): int => $fee['status'] === 'deducted' ? $fee['amount'] : 0, $fees)),
             (int) Money::toCentavos((string) $details['principal_amount']),
@@ -158,7 +180,7 @@ final class RegistrationPlanner
         try {
             $unit = $stub->term_unit instanceof TermUnit ? $stub->term_unit->value : (string) $stub->term_unit;
             $stub->maturity_date = $this->loans->maturityDateFor((string) $details['date_released'], (int) $details['term'], $unit, (string) $details['frequency']);
-            $rows = $this->loans->buildAmortizationPreview($stub);
+            $rows = array_values($this->loans->buildAmortizationPreview($stub));
         } catch (ValidationException $refused) {
             throw $refused;
         } catch (Throwable) {
@@ -177,7 +199,81 @@ final class RegistrationPlanner
             )]]);
         }
 
-        return array_values($rows);
+        $first = $details['first_payment_date'] ?? null;
+
+        if ($first !== null) {
+            $rows = $this->fromFirstPayment($rows, $stub, $details, (string) $first);
+            $stub->maturity_date = Carbon::parse((string) $rows[array_key_last($rows)]['due_date']);
+        }
+
+        return $rows;
+    }
+
+    /**
+     * The engine's rows dated from the First Payment Date (plan §3.1): it is
+     * the first due date, and the amounts stay the engine's.
+     *
+     * - A months term paid monthly steps by calendar months anchored to its
+     *   day of the month, capped at a shorter month's end
+     *   (LoanTermSchedule::calendarMonthDueDate(), the standing rule).
+     * - Any other frequency keeps the engine's spacing from the new first
+     *   date.
+     * - A loan paid upon maturity is paid once: its date is the maturity date.
+     *
+     * It falls after the release date and at most two of the frequency's
+     * periods after it.
+     *
+     * @param  list<array<string, mixed>>  $rows
+     * @param  array<string, mixed>  $details
+     * @return list<array<string, mixed>>
+     *
+     * @throws ValidationException on `first_payment_date`
+     */
+    private function fromFirstPayment(array $rows, Loan $stub, array $details, string $first): array
+    {
+        $frequency = (string) $details['frequency'];
+        $released = Carbon::parse((string) $details['date_released']);
+        $firstDate = Carbon::parse($first);
+        $refuse = static fn (string $message): ValidationException => ValidationException::withMessages(['first_payment_date' => [$message]]);
+
+        if ($frequency === 'upon_maturity') {
+            $maturity = (string) $rows[array_key_last($rows)]['due_date'];
+
+            if ($first !== $maturity) {
+                throw $refuse(sprintf('A loan paid upon maturity is paid once, on %s. Leave the first payment date blank, or change the term.', self::day($maturity)));
+            }
+
+            return $rows;
+        }
+
+        if ($first <= $released->toDateString()) {
+            throw $refuse(sprintf('The first payment date must be after the original release date, %s.', self::day($released->toDateString())));
+        }
+
+        $unit = $stub->term_unit instanceof TermUnit ? $stub->term_unit->value : (string) $stub->term_unit;
+        $byCalendarMonth = LoanTermSchedule::stepsByCalendarMonth($unit, $frequency);
+        $latest = $byCalendarMonth
+            ? LoanTermSchedule::calendarMonthDueDate($released, self::FIRST_PAYMENT_PERIODS, $released->day)
+            : $released->copy()->addDays(self::FIRST_PAYMENT_PERIODS * LoanTermSchedule::PERIOD_DAYS[$frequency]);
+
+        if ($first > $latest->toDateString()) {
+            throw $refuse(sprintf(
+                'For a loan paid %s, the first payment date can be at most %d periods after the original release date: on or before %s.',
+                self::FREQUENCY_WORDS[$frequency] ?? $frequency,
+                self::FIRST_PAYMENT_PERIODS,
+                self::day($latest->toDateString()),
+            ));
+        }
+
+        $engineFirst = Carbon::parse((string) $rows[0]['due_date']);
+
+        foreach ($rows as $i => $row) {
+            $rows[$i]['due_date'] = ($byCalendarMonth
+                ? LoanTermSchedule::calendarMonthDueDate($firstDate, $i, $firstDate->day)
+                : $firstDate->copy()->addDays((int) $engineFirst->diffInDays(Carbon::parse((string) $row['due_date']))))->toDateString();
+        }
+
+        return $rows;
     }
 
     /**
@@ -215,18 +311,41 @@ final class RegistrationPlanner
     }
 
     /**
-     * Step 3's items, in centavos.
+     * Step 3's items, in centavos. A catalog fee (`fee_id`) is worked out
+     * again from the loan's figures now, so a change to step 2 never leaves a
+     * stale amount.
      *
-     * @return list<array{name: string, type: string, amount: int, status: string}>
+     * @return list<array{fee_id: ?int, name: string, type: string, amount: int, status: string}>
+     *
+     * @throws ValidationException when a picked catalog fee no longer applies
      */
-    private function fees(ExistingLoanRegistration $registration): array
+    private function fees(ExistingLoanRegistration $registration, Loan $stub): array
     {
-        return array_map(static fn (array $item): array => [
-            'name' => (string) $item['name'],
-            'type' => (string) $item['type'],
-            'amount' => (int) Money::toCentavos((string) $item['amount']),
-            'status' => (string) $item['status'],
-        ], array_values($registration->stepPayload('fees')['items'] ?? []));
+        $items = array_values($registration->stepPayload('fees')['items'] ?? []);
+        $catalog = array_filter($items, static fn (array $item): bool => isset($item['fee_id'])) === [] ? [] : $this->catalog->applicable($stub);
+        $fees = [];
+
+        foreach ($items as $i => $item) {
+            if (isset($item['fee_id'])) {
+                $fee = $catalog[(int) $item['fee_id']] ?? throw ValidationException::withMessages([
+                    "items.{$i}.fee_id" => [sprintf(RegistrationCatalogFees::NO_LONGER_APPLIES, (string) ($item['name'] ?? ''))],
+                ]);
+
+                $fees[] = ['fee_id' => $fee['fee_id'], 'name' => $fee['name'], 'type' => $fee['type'], 'amount' => $fee['amount'], 'status' => (string) $item['status']];
+
+                continue;
+            }
+
+            $fees[] = [
+                'fee_id' => null,
+                'name' => (string) $item['name'],
+                'type' => (string) $item['type'],
+                'amount' => (int) Money::toCentavos((string) $item['amount']),
+                'status' => (string) $item['status'],
+            ];
+        }
+
+        return $fees;
     }
 
     /**

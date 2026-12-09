@@ -13,8 +13,8 @@ use Carbon\Carbon;
  * A period is matured once its due date has come and it is either paid
  * (principal and interest) or past the loan's grace period unpaid. Left out:
  * - periods an extension, adjustment or restructure closed early;
- * - an imported loan's periods due before its arrears baseline, whose
- *   history belongs to the cooperative's old books;
+ * - a CSV-imported loan's periods due before its arrears baseline, whose
+ *   history belongs to the cooperative's old books (the file has no dates);
  * - periods with nothing due.
  *
  * A loan restructured into a new loan stops being late on the restructure
@@ -30,6 +30,14 @@ use Carbon\Carbon;
  * were recorded (1 October 2026, then backfilled by replay), is a legacy
  * period: it counts as matured, and when its date is unknown it is left out
  * of the on-time and lateness measures. Legacy periods cap the confidence.
+ *
+ * A registered existing loan (the Existing Loans wizard, plan §6.2) counts
+ * its periods before the as-of date too: its past payments carry their own
+ * dates, allocated by the release engine (MemberCreditData), so a period
+ * paid late or never paid counts as late, and none of them is legacy by the
+ * allocation cutoff. A period its dated payments never paid in full, that
+ * reads paid only because a reconciliation adjustment lowered what it owed,
+ * is legacy: when it was settled is unknown.
  */
 final class PaymentHistory
 {
@@ -70,7 +78,9 @@ final class PaymentHistory
             $loan = $loans->get($period->loan_id);
             $due = Carbon::parse($period->due_date)->startOfDay();
             $loanAsOf = self::lateUntil($loan, $asOf);
-            $baseline = $loan->imported_arrears_baseline !== null ? Carbon::parse($loan->imported_arrears_baseline) : null;
+            $registered = ($loan->registration_source ?? null) === Loan::REGISTRATION_SOURCE_EXISTING_LOAN;
+            // A registered loan's past is dated, so it counts from the start.
+            $baseline = $loan->imported_arrears_baseline !== null && ! $registered ? Carbon::parse($loan->imported_arrears_baseline) : null;
             $owedCentavos = Centavos::of($period->principal_due) + Centavos::of($period->interest_due);
             $paidCentavos = Centavos::of($period->principal_paid) + Centavos::of($period->interest_paid);
 
@@ -101,7 +111,16 @@ final class PaymentHistory
                 continue;
             }
 
-            $paidOn = self::completedOn($period->allocations, $owedCentavos);
+            $completing = self::completing($period->allocations, $owedCentavos);
+            $owedAtRegistration = $period->owed_at_registration ?? null;
+
+            // Paid only because a reconciliation lowered what it owed.
+            if ($completing !== null && $owedAtRegistration !== null && $owedCentavos < $owedAtRegistration
+                && self::completing($period->allocations, $owedAtRegistration) === null) {
+                $completing = null;
+            }
+
+            $paidOn = $completing === null ? null : Carbon::parse($completing->payment_date)->startOfDay();
 
             if ($paidOn === null) {
                 $outcomes[] = ['loan_id' => (int) $loan->id, 'due_date' => $due->toDateString(), 'on_time' => null, 'days_late' => null, 'legacy' => true];
@@ -114,7 +133,8 @@ final class PaymentHistory
                 'due_date' => $due->toDateString(),
                 'on_time' => $paidOn->lte($due->copy()->addDays($grace)),
                 'days_late' => $paidOn->gt($due) ? (int) $due->diffInDays($paidOn) : 0,
-                'legacy' => $paidOn->lt($cutoff),
+                // A past payment of a registered loan carries its own date.
+                'legacy' => ! ($completing->historical ?? false) && $paidOn->lt($cutoff),
             ];
         }
 
@@ -176,12 +196,12 @@ final class PaymentHistory
     }
 
     /**
-     * The date the allocations completed the period's principal and
-     * interest, or null when they never do.
+     * The allocation that completed the period's principal and interest
+     * (`$owedCentavos`), or null when they never do.
      *
      * @param  iterable<int, object>  $allocations
      */
-    private static function completedOn(iterable $allocations, int $owedCentavos): ?Carbon
+    private static function completing(iterable $allocations, int $owedCentavos): ?object
     {
         $applied = 0;
 
@@ -189,7 +209,7 @@ final class PaymentHistory
             $applied += Centavos::of($allocation->principal) + Centavos::of($allocation->interest);
 
             if ($applied >= $owedCentavos) {
-                return Carbon::parse($allocation->payment_date)->startOfDay();
+                return $allocation;
             }
         }
 

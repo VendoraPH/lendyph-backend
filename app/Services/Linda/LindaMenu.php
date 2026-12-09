@@ -14,8 +14,9 @@ use App\Models\User;
  * Every page is listed, the module pages shown only while their screens are
  * switched on (Savings, CDA, Credit Scoring, Member Portal, Linda,
  * Penalties) included: the backend can't read the frontend's build flags.
- * CIC Reporting has a backend switch too (`CIC_ENABLED`): while it is off,
- * LindaVisibility treats its pages as hidden, so no answer names or links them.
+ * CIC Reporting and Existing Loans have a backend switch too (`CIC_ENABLED`,
+ * `EXISTING_LOANS_ENABLED`): while one is off, LindaVisibility treats its pages
+ * as hidden, so no answer names or links them.
  * Each module's settings page sits under Settings (frontend #650: Settings →
  * Accounting, Savings Products, Savings, CDA, Scorecard Configuration,
  * Credit Scoring and CIC), with its module's permissions as before.
@@ -46,6 +47,9 @@ final class LindaMenu
         ['Members', 'New Member', '/borrowers/new', ['borrowers:view', 'borrowers:create'], ['add member', 'register member', 'add miyembro', 'register miyembro']],
         ['Loans', 'All Loans', '/loans', ['loans:view'], ['loan list', 'list of loan']],
         ['Loans', 'New Application', '/loans/new', ['loans:view', 'loans:create'], ['add loan', 'apply loan', 'loan application', 'add loan application', 'create loan application']],
+        // The Existing Loans Registration wizard: only while EXISTING_LOANS_ENABLED
+        // is on and Menu Visibility shows it (LindaVisibility).
+        ['Loans', 'Existing Loans', '/loans/existing', ['loans:view', 'existing_loans:view'], ['add existing loan', 'existing loan registration', 'old loan', 'add old loan']],
         ['Loans', 'Amortization Calculator', '/loans/amortization', ['loans:view'], ['amortization', 'compute amortization', 'amortization schedule calculator']],
         ['Loans', 'Restructure', '/loans/restructure', ['loans:view', 'loans:restructure'], ['restructure loan']],
         ['Loans', 'Reminders', '/loans/reminders', ['loans:view', 'reminders:view'], ['payment reminder', 'send reminder']],

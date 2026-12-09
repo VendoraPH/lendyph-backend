@@ -17,7 +17,7 @@ it('hides a menu\'s submenus with it, in the side menu\'s order', function (arra
     'nothing' => [[], []],
     'a parent' => [['share_capital'], ['share_capital', 'share_capital.auto_credit']],
     'a submenu alone' => [['payments.auto_pay'], ['payments.auto_pay']],
-    'out of order, twice' => [['savings', 'loans', 'savings'], ['loans', 'loans.reminders', 'loans.origination', 'savings']],
+    'out of order, twice' => [['savings', 'loans', 'savings'], ['loans', 'loans.reminders', 'loans.origination', 'loans.existing_loans', 'savings']],
     'an unknown key' => [['payroll', 'gcash'], ['gcash']],
 ]);
 

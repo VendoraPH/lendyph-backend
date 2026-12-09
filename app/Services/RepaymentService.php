@@ -1270,10 +1270,10 @@ class RepaymentService
         $nextSchedule = AmortizationSchedule::nextDue($schedules);
 
         // Every posted receipt, plus, on a loan the CSV importer brought in,
-        // what its file says was paid before the import (PaidBeforeImport),
+        // what its file says was paid before the import (PaidBeforeLendy),
         // which no receipt here records. So Total Paid agrees with Principal
         // Paid and Interest Paid, which read the periods.
-        $paidBeforeImport = PaidBeforeImport::forLoan($loan, $schedules)['total'];
+        $paidBeforeImport = PaidBeforeLendy::forLoan($loan, $schedules)['total'];
         $totalRepaid = LoanService::toCentavos((float) $loan->repayments()->where('status', 'posted')->sum('amount_paid')) + $paidBeforeImport;
 
         return [

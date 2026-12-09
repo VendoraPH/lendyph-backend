@@ -8,7 +8,7 @@ use App\Models\CsvImportRow;
 use App\Models\Loan;
 use App\Services\Accounting\Money;
 use App\Services\CsvImport\NormalizedRow;
-use App\Services\PaidBeforeImport;
+use App\Services\PaidBeforeLendy;
 use Illuminate\Console\Attributes\Description;
 use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
@@ -17,7 +17,7 @@ use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use InvalidArgumentException;
 
 /**
- * The imported loans whose "paid before the import" figure (PaidBeforeImport)
+ * The imported loans whose "paid before the import" figure (PaidBeforeLendy)
  * should be checked before it is relied on, part by part:
  *  - a part (principal, interest or penalty) below zero, even when the other
  *    parts keep the total above it;
@@ -81,11 +81,14 @@ class CheckPaidBeforeImport extends Command
 
         Loan::query()
             ->where(fn (Builder $q) => $q->whereNotNull('external_loan_no')->orWhereNotNull('imported_arrears_baseline'))
+            // A registered existing loan's figure is its own past payments
+            // (`historical_payments`), not a file's: nothing here to compare.
+            ->where('registration_source', '!=', Loan::REGISTRATION_SOURCE_EXISTING_LOAN)
             ->when($branch !== null, fn (Builder $q) => $q->where('branch_id', (int) $branch))
             ->with('borrower:id,borrower_code')
             ->select(['id', 'borrower_id', 'branch_id', 'loan_account_number', 'application_number', 'external_loan_no'])
             ->chunkById(self::CHUNK, function (EloquentCollection $loans) use (&$listed, &$read, &$notCompared): void {
-                $figures = PaidBeforeImport::partsByLoan($loans->modelKeys());
+                $figures = PaidBeforeLendy::partsByLoan($loans->modelKeys());
                 $inFile = $this->filePaidByLoan($loans->modelKeys());
 
                 foreach ($loans as $loan) {

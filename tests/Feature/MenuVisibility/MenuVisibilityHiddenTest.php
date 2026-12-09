@@ -27,7 +27,7 @@ it('hides a menu\'s submenus with it', function () {
 
     $this->asToken($this->tokenFor($this->staffWithRole('viewer')), 'GET', '/api/menu-visibility/hidden')
         ->assertOk()
-        ->assertExactJson(['data' => ['hidden' => ['loans', 'loans.reminders', 'loans.origination', 'savings']]]);
+        ->assertExactJson(['data' => ['hidden' => ['loans', 'loans.reminders', 'loans.origination', 'loans.existing_loans', 'savings']]]);
 });
 
 it('counts a menu with no row, or one switched back on, as shown', function () {
