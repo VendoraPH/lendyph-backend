@@ -73,6 +73,14 @@ class StaffForExistingLoansTest extends TestCase
             ->assertUnprocessable()
             ->assertJsonPath('errors.borrower_id.0', 'Choose one of the members in your branches.');
 
+        // A branch clerk sees exactly whom step 2 accepts: head office staff
+        // who can create loans are listed though they share no branch.
+        $headOffice = $this->staffWith(['loans:create', 'branches:view_all'], [$this->otherBranch->id]);
+        $this->assertContains($headOffice->id, array_column(
+            $this->actingAs($clerk)->getJson("/api/staff?for=existing_loans&borrower_id={$this->member->id}&per_page=100")->assertOk()->json('data'),
+            'id',
+        ));
+
         // A clerk holding only the wizard's permission doesn't open the loan list.
         $this->actingAs($clerk)->getJson('/api/staff')->assertForbidden();
     }

@@ -89,8 +89,10 @@ class StaffController extends Controller
         $staff = User::query()
             ->active()
             // Staff sharing one of the caller's branches (all of them with
-            // `branches:view_all`).
-            ->visibleTo($request->user())
+            // `branches:view_all`). The Existing Loans picker is scoped by its
+            // member instead (the member is in one of the caller's branches),
+            // so it lists exactly whom the wizard's step 2 accepts.
+            ->when($request->existingLoansBorrowerId() === null, fn (Builder $query) => $query->visibleTo($request->user()))
             // The online applications' assign picker lists only who could be
             // assigned: holders of `loan_origination:update` through an
             // active role (admin and super_admin always count) or directly.
@@ -133,8 +135,10 @@ class StaffController extends Controller
     /**
      * Active staff holding `loans:create` (through an active role, or
      * super_admin) who can see the member's branch: assigned to it, or
-     * holding `branches:view_all`. As amlaCaseHolderIds(), Spatie's scopes
-     * narrow the candidates and `can()` decides.
+     * holding `branches:view_all`. The same rule as the wizard's step 2
+     * (RegistrationSecurity::isOfficer()), so the picker lists exactly whom a
+     * save accepts. As amlaCaseHolderIds(), Spatie's scopes narrow the
+     * candidates and `can()` decides.
      *
      * @return list<int>
      */
