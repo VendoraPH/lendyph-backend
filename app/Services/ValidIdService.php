@@ -131,16 +131,16 @@ class ValidIdService
 
     public const NEW_MEMBER_REPEATED = 'This ID is already listed above.';
 
-    /**
-     * A file the disk didn't write (the private disk answers false rather than
-     * throwing): nothing of the save is kept.
-     */
     public const SOURCE_STAFF_CREATE = 'staff_create';
 
     public const SOURCE_ADDED_LATER = 'added_later';
 
     public const SOURCE_PUBLIC_REGISTRATION = 'public_registration';
 
+    /**
+     * A file the disk didn't write (the private disk answers false rather than
+     * throwing): nothing of the save is kept.
+     */
     public const STORAGE_FAILED = 'We couldn\'t save the ID pictures, so nothing was saved. Please try again.';
 
     /**
