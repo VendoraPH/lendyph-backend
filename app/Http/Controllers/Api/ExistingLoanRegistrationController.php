@@ -135,7 +135,7 @@ class ExistingLoanRegistrationController extends Controller
     #[OA\Get(
         path: '/api/existing-loans/registrations/{registration}',
         summary: 'Show an existing loan registration',
-        description: 'The draft as saved: `steps` (each step\'s entries), `completed_steps`, `confirmed`, the adjustments, the registration fee (list amount) and whether the opening-balances question applies. Needs existing_loans:view.',
+        description: 'The draft as saved: `steps` (each step\'s entries), `completed_steps`, `confirmed`, the adjustments, the registration fee (list amount), whether the opening-balances question applies, `account_officer` ({id, name} or null) and `catalog_fees` (the Settings → Fees rules step 3 can pick for the saved terms, each {fee_id, name, type, type_label, amount, calculation, calculation_label}). Needs existing_loans:view.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         responses: [
@@ -153,7 +153,7 @@ class ExistingLoanRegistrationController extends Controller
     #[OA\Put(
         path: '/api/existing-loans/registrations/{registration}/steps/{step}',
         summary: 'Save one step of an existing loan registration',
-        description: 'Steps: `member` {borrower_id}; `details` {external_loan_no, loan_product_id, principal_amount, interest_rate, term, frequency, date_released, as_of_date, purpose?, account_officer_id?, scb_amount?}; `fees` {items: [{name, type, amount, status}]}; `schedule` {rows: [{period_number, due_date, principal_due, interest_due}] or null}; `payments` {payments: [{payment_date, amount, method, reference_number?, remarks?}], penalties: [{period_number, charged_on, amount, remarks?}]}; `reconciliation` {recorded: {principal, interest, penalty, insurance}}. Money in pesos (2 decimals), dates YYYY-MM-DD. Any save clears the confirmed balances. Needs existing_loans:create.',
+        description: 'Steps: `member` {borrower_id}; `details` {external_loan_no, loan_product_id, principal_amount, interest_rate, term, frequency, date_released, as_of_date, purpose?, account_officer_id?, scb_amount?, first_payment_date?, co_maker_ids? (member ids), collateral_ids?}: the first payment date is the first due date (after the release date, at most 2 periods after it; an upon-maturity loan\'s is its maturity date), later monthly dates keep its day, capped at month end; the account officer is active staff holding loans:create in the member\'s branch; co-makers and collateral follow the loan form\'s rules (collateral needs collaterals:update) and are linked at Confirm & Save; `fees` {items: [{fee_id, status} for a Settings → Fees rule, worked out by the server, or {name, type, amount, status}]}; `schedule` {rows: [{period_number, due_date, principal_due, interest_due}] or null}; `payments` {payments: [{payment_date, amount, method, reference_number?, remarks?}], penalties: [{period_number, charged_on, amount, remarks?}]}; `reconciliation` {recorded: {principal, interest, penalty, insurance}}. Money in pesos (2 decimals), dates YYYY-MM-DD. Any save clears the confirmed balances. Needs existing_loans:create.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         responses: [
@@ -198,6 +198,7 @@ class ExistingLoanRegistrationController extends Controller
         responses: [
             new OA\Response(response: 200, description: '`{data}`'),
             new OA\Response(response: 404, description: 'Missing, or in a branch the caller can\'t see'),
+            new OA\Response(response: 409, description: 'The draft is already registered: "This draft is already registered as <display number>."'),
             new OA\Response(response: 422, description: 'A step missing or no longer valid, in words'),
         ],
     )]
@@ -291,7 +292,7 @@ class ExistingLoanRegistrationController extends Controller
         security: [['sanctum' => []]],
         responses: [
             new OA\Response(response: 201, description: '`{message, data: {id, display_number, registration_id}}`'),
-            new OA\Response(response: 409, description: 'The balances changed since they were confirmed, the draft was registered under another key, or a colliding save; nothing written'),
+            new OA\Response(response: 409, description: 'The balances changed since they were confirmed, the draft was registered under another key, the same Loan No. registered at the same moment, or another registration being saved at that moment ("Save again."); nothing written'),
             new OA\Response(response: 422, description: 'In words'),
         ],
     )]

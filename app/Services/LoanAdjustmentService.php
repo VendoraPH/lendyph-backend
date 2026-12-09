@@ -1110,12 +1110,52 @@ class LoanAdjustmentService
     }
 
     /**
-     * The day of the month a loan's calendar-month due dates fall on: the day
-     * it started, whichever row a rebuild or a roll-forward starts from.
+     * The day of the month a loan's calendar-month due dates fall on,
+     * whichever row a rebuild or a roll-forward starts from: the day it
+     * started, or a registered existing loan's First Payment Date day
+     * (ScheduleAnchor).
      */
     private function anchorDay(Loan $loan): int
     {
-        return $loan->start_date->day;
+        return ScheduleAnchor::dayFor($loan);
+    }
+
+    /**
+     * The date a rebuild of `$loan`'s schedule counts its periods from: the
+     * last period paid in full, else the loan's start.
+     *
+     * A registered existing loan (one with a stored ScheduleAnchor day) need
+     * not fall due one period after its release: its First Payment Date may
+     * fall in the release month or more than a month later. Rebuilt from the
+     * start, it counts from one period before its first row's due date
+     * instead, so its registered first due date stays the first, and the
+     * rest follow the anchor day, capped at a shorter month's end. Every
+     * other loan, and an upon-maturity loan (paid once, at its maturity),
+     * counts from its start as before.
+     */
+    private function rebuildFrom(Loan $loan, ?AmortizationSchedule $lastPaidSchedule): Carbon
+    {
+        if ($lastPaidSchedule !== null) {
+            return Carbon::parse($lastPaidSchedule->due_date);
+        }
+
+        $start = Carbon::parse($loan->start_date);
+
+        if ($loan->getAttribute('schedule_anchor_day') === null || $loan->frequency === 'upon_maturity') {
+            return $start;
+        }
+
+        $firstDue = $loan->amortizationSchedules()->orderBy('period_number')->value('due_date');
+
+        if ($firstDue === null) {
+            return $start;
+        }
+
+        $firstDue = Carbon::parse($firstDue);
+
+        return LoanTermSchedule::stepsByCalendarMonth($loan->term_unit->value, $loan->frequency)
+            ? LoanTermSchedule::calendarMonthDueDate($firstDue, -1, $this->anchorDay($loan))
+            : $firstDue->copy()->subDays(LoanTermSchedule::PERIOD_DAYS[$loan->frequency]);
     }
 
     /**
@@ -1306,6 +1346,8 @@ class LoanAdjustmentService
         // schedule starts after, both from the periods paid in full.
         $instalmentsBefore = $this->instalmentsBefore($loan);
         $lastPaidSchedule = $this->lastPaidInFull($loan);
+        // Read before the open periods are closed: a registered loan's first row.
+        $rebuildFrom = $this->rebuildFrom($loan, $lastPaidSchedule);
 
         $this->closeOpenSchedules($loan, $adjustment, $outstanding);
         $lastKeptPeriod = (int) $loan->amortizationSchedules()->max('period_number');
@@ -1332,8 +1374,10 @@ class LoanAdjustmentService
         // Use the last due date of paid schedules as new start date. The rows
         // still fall on the loan's own anchor day, not on that row's day,
         // starting at the next anchored date after it (see
-        // LoanTermSchedule::nthAnchoredDateAfter()).
-        $tempLoan->start_date = $lastPaidSchedule ? $lastPaidSchedule->due_date : $loan->start_date;
+        // LoanTermSchedule::nthAnchoredDateAfter()). A new frequency starts
+        // from the loan's start, as before.
+        $tempLoan->start_date = $lastPaidSchedule ? $lastPaidSchedule->due_date
+            : ($newFrequency === $loan->frequency ? $rebuildFrom : $loan->start_date);
         $tempLoan->maturity_date = $this->rescheduledMaturityDate($tempLoan, $loan);
 
         $newSchedule = $this->loanService->buildAmortizationPreview($tempLoan, $this->anchorDay($loan));
@@ -1689,6 +1733,7 @@ class LoanAdjustmentService
         // As in applyRestructure().
         $instalmentsBefore = $this->instalmentsBefore($loan);
         $lastPaidSchedule = $this->lastPaidInFull($loan);
+        $rebuildFrom = $this->rebuildFrom($loan, $lastPaidSchedule);
 
         $this->closeOpenSchedules($loan, $adjustment, $outstanding);
         $lastKeptPeriod = (int) $loan->amortizationSchedules()->max('period_number');
@@ -1701,7 +1746,7 @@ class LoanAdjustmentService
         $tempLoan = $loan->replicate();
         $tempLoan->principal_amount = $outstanding;
         $tempLoan->fill($this->termForInstalments($loan, $newTerm, $loan->frequency));
-        $tempLoan->start_date = $lastPaidSchedule ? $lastPaidSchedule->due_date : $loan->start_date;
+        $tempLoan->start_date = $rebuildFrom;
         $tempLoan->maturity_date = $this->rescheduledMaturityDate($tempLoan, $loan);
 
         // On the loan's own anchor day, as applyRestructure() rebuilds.

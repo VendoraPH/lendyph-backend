@@ -6,6 +6,7 @@ use App\Models\AmortizationSchedule;
 use App\Models\ExistingLoanAdjustment;
 use App\Models\Loan;
 use App\Models\User;
+use App\Services\Accounting\Money;
 use App\Services\AuditLogService;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\LoanService;
@@ -223,7 +224,9 @@ final class RegistrationReplay
 
             if ($adjustment['component'] === 'insurance') {
                 $loan->refresh();
-                $loan->update(['insurance_remaining_balance' => ImportedLoanWriter::pesos(max(0, $centavos($loan->insurance_remaining_balance) + $difference))]);
+                $owed = $centavos($loan->insurance_remaining_balance);
+                self::assertLowerable($adjustment['component'], $owed, $difference);
+                $loan->update(['insurance_remaining_balance' => ImportedLoanWriter::pesos($owed + $difference)]);
 
                 continue;
             }
@@ -249,14 +252,11 @@ final class RegistrationReplay
             }
 
             $unpaid = $open->map(fn (AmortizationSchedule $s): int => max(0, $centavos($s->{$dueColumn}) - $centavos($s->{$paidColumn})))->all();
+            self::assertLowerable($adjustment['component'], array_sum($unpaid), $difference);
 
             // Nothing of the component is owed on any open period: an increase
             // goes on the first open period.
             if (array_sum($unpaid) === 0) {
-                if ($difference < 0) {
-                    continue;
-                }
-
                 $unpaid[0] = 1;
             }
 
@@ -282,6 +282,31 @@ final class RegistrationReplay
         }
 
         $this->restateRemainingBalances($loan);
+    }
+
+    /**
+     * A reduction is applied in full or refused, never skipped or cut short:
+     * a step changed after the adjustment was documented can leave less owed
+     * than it lowers, and a skipped one would still show as restated.
+     *
+     * @throws ValidationException when the reduction is more than is owed
+     */
+    private static function assertLowerable(string $component, int $owed, int $difference): void
+    {
+        if ($difference >= 0 || $owed + $difference >= 0) {
+            return;
+        }
+
+        $words = mb_strtolower(ExistingLoanAdjustment::COMPONENT_WORDS[$component]);
+
+        throw ValidationException::withMessages(['component' => [sprintf(
+            $owed === 0
+                ? 'Lendy\'s %1$s is already %2$s, so it can\'t be lowered by %3$s. Check the payments and the schedule, then record the adjustment again.'
+                : 'Lendy\'s %1$s is %2$s, so it can\'t be lowered by %3$s. Check the payments and the schedule, then record the adjustment again.',
+            $words,
+            Money::format($owed),
+            Money::format(-$difference),
+        )]]);
     }
 
     /**

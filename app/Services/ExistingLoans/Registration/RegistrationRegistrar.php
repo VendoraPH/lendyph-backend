@@ -17,6 +17,7 @@ use App\Services\Billing\BillableEvents;
 use App\Services\Billing\ExistingLoanBilling;
 use App\Services\Branches\BranchWriteGuard;
 use App\Services\Branches\MemberLock;
+use App\Services\CollateralAttacher;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\ExistingLoans\LoanNumberDuplicates;
 use App\Services\LoanWriteTransaction;
@@ -54,11 +55,17 @@ final class RegistrationRegistrar
 
     public const KEY_OTHER_ANSWER = 'This Idempotency-Key was already used with a different answer about the opening balances. Save again with a new key.';
 
-    /** The unique index two registrations of the same Loan No. race on. */
-    private const LOAN_NO_INDEX = 'loans_external_loan_no_unique';
+    /** A deadlock or lock wait while saving, such as two loans confirmed at once (RegistrationTransaction). */
+    public const BUSY = 'Another registration was being saved at that moment. Save again.';
+
+    public const CHANGED_WHILE_SAVING = 'This draft changed while it was being saved. Reload and try again.';
+
+    public const MEMBER_FIRST = 'Fill in the Member step first.';
+
+    public const DEDUCTIONS_CHANGED = 'The fees deducted from proceeds changed since the balances were compared with your record (a Settings → Fees rule may have changed). Open the Fees step and check them, then compare the balances again.';
 
     /** The step-2 fields that change the schedule the engine makes. */
-    private const SCHEDULE_FIELDS = ['loan_product_id', 'principal_amount', 'interest_rate', 'term', 'frequency', 'date_released', 'scb_amount'];
+    private const SCHEDULE_FIELDS = ['loan_product_id', 'principal_amount', 'interest_rate', 'term', 'frequency', 'date_released', 'first_payment_date', 'scb_amount'];
 
     public function __construct(
         private readonly RegistrationPlanner $planner,
@@ -67,6 +74,8 @@ final class RegistrationRegistrar
         private readonly ExistingLoanBilling $billing,
         private readonly OpeningPosition $openingPosition,
         private readonly BranchWriteGuard $branches,
+        private readonly RegistrationSecurity $security,
+        private readonly RegistrationCatalogFees $catalog,
     ) {}
 
     public function start(User $user): ExistingLoanRegistration
@@ -112,54 +121,59 @@ final class RegistrationRegistrar
         }
 
         $validated = RegistrationSteps::validate($step, $input, $user);
-        $payload = $registration->payload ?? [];
-        $notices = [];
-        $columns = [];
 
-        switch ($step) {
-            case 'member':
-                $member = Borrower::query()->findOrFail((int) $validated['borrower_id'], ['id', 'branch_id']);
-                $payload['member'] = ['borrower_id' => (int) $member->id];
-                $columns = ['borrower_id' => $member->id, 'branch_id' => $member->branch_id];
-                break;
-
-            case 'details':
-                $details = $this->details($validated, $user);
-                $previous = $payload['details'] ?? null;
-                $payload['details'] = $details;
-                $columns = ['as_of_date' => $details['as_of_date']];
-
-                if ($previous !== null && $this->scheduleChanged($previous, $details)) {
-                    $hadRows = ($payload['schedule']['rows'] ?? null) !== null;
-                    unset($payload['schedule']);
-                    $notices[] = [
-                        'code' => 'schedule_changed',
-                        'message' => 'The terms changed, so the schedule was made again from them. Past payments are kept and allocated again on the new schedule; review them before saving.',
-                        'adjusted_rows_discarded' => $hadRows,
-                        'payments_reallocated' => count($payload['payments']['payments'] ?? []),
-                    ];
-                }
-
-                // Checked here so step 2 answers the rate range and the
-                // engine's refusals on its own fields.
-                $this->planner->engineRows($this->planner->stub($this->product($details), $details), $details);
-                break;
-
-            case 'fees':
-                $payload['fees'] = ['items' => $this->fees($validated['items'], $payload['details'] ?? null)];
-                break;
-
-            case 'schedule':
-                $payload['schedule'] = ['rows' => $validated['rows'] === null ? null : $this->scheduleRows($registration, $validated['rows'])];
-                break;
-
-            case 'payments':
-                $payload['payments'] = $this->payments($validated, $payload);
-                break;
-        }
-
-        DB::transaction(function () use ($registration, $payload, $columns, $step, $user): void {
+        // Merged into the row as read under its lock, so two saves of one
+        // draft at the same moment each keep the other's step.
+        return DB::transaction(function () use ($registration, $step, $validated, $user): array {
             $registration = $this->lockedDraft($registration->id);
+            $payload = $registration->payload ?? [];
+            $notices = [];
+            $columns = [];
+
+            switch ($step) {
+                case 'member':
+                    $member = Borrower::query()->findOrFail((int) $validated['borrower_id'], ['id', 'branch_id']);
+                    $payload['member'] = ['borrower_id' => (int) $member->id];
+                    $columns = ['borrower_id' => $member->id, 'branch_id' => $member->branch_id];
+                    break;
+
+                case 'details':
+                    $details = $this->details($validated, $user);
+                    $previous = $payload['details'] ?? null;
+                    $payload['details'] = $details;
+                    $columns = ['as_of_date' => $details['as_of_date']];
+
+                    if ($previous !== null && $this->scheduleChanged($previous, $details)) {
+                        $hadRows = ($payload['schedule']['rows'] ?? null) !== null;
+                        unset($payload['schedule']);
+                        $notices[] = [
+                            'code' => 'schedule_changed',
+                            'message' => 'The terms changed, so the schedule was made again from them. Past payments are kept and allocated again on the new schedule; review them before saving.',
+                            'adjusted_rows_discarded' => $hadRows,
+                            'payments_reallocated' => count($payload['payments']['payments'] ?? []),
+                        ];
+                    }
+
+                    // Checked here so step 2 answers the rate range, the
+                    // engine's refusals and the First Payment Date on its own
+                    // fields.
+                    $this->planner->engineRows($this->planner->stub($this->product($details), $details), $details);
+                    $this->checkSecurity($registration, $details, $user);
+                    break;
+
+                case 'fees':
+                    $payload['fees'] = ['items' => $this->fees($validated['items'], $payload['details'] ?? null)];
+                    break;
+
+                case 'schedule':
+                    $payload['schedule'] = ['rows' => $validated['rows'] === null ? null : $this->scheduleRows($registration, $validated['rows'])];
+                    break;
+
+                case 'payments':
+                    $payload['payments'] = $this->payments($validated, $payload);
+                    break;
+            }
+
             $registration->fill([
                 ...$columns,
                 'payload' => $payload,
@@ -175,9 +189,9 @@ final class RegistrationRegistrar
                 description: sprintf('Existing loan draft #%d: %s saved', $registration->id, RegistrationPlanner::STEP_WORDS[$step]),
                 userId: $user->id,
             );
-        });
 
-        return $notices;
+            return $notices;
+        });
     }
 
     /**
@@ -189,6 +203,10 @@ final class RegistrationRegistrar
      */
     public function replay(ExistingLoanRegistration $registration, User $user): array
     {
+        if ($registration->status === ExistingLoanRegistration::STATUS_REGISTERED) {
+            throw LoanWriteTransaction::conflict(self::registeredAs($registration));
+        }
+
         $plan = $this->planner->plan($registration, $user);
 
         return ['plan' => $plan, 'replay' => $this->replay->run($plan, $registration->id, $user, $this->adjustmentsOf($registration))];
@@ -217,7 +235,7 @@ final class RegistrationRegistrar
 
         $replay = $this->replay($registration, $user)['replay'];
         $component = (string) $validated['component'];
-        $computed = (int) Money::toCentavos((string) $replay['before'][RegistrationReplay::COMPONENT_FIGURES[$component]]);
+        $computed = self::signedCentavos((string) $replay['before'][RegistrationReplay::COMPONENT_FIGURES[$component]]);
         $recorded = (int) Money::toCentavos((string) $validated['recorded']);
 
         return DB::transaction(function () use ($registration, $component, $computed, $recorded, $validated, $document, $user): ExistingLoanAdjustment {
@@ -345,13 +363,14 @@ final class RegistrationRegistrar
 
         $memberId = (int) $registration->borrower_id;
         $branchId = (int) $registration->branch_id;
+        // Read before the transaction, to be locked as its first statement;
+        // checked again under the draft's lock.
+        $collateralIds = RegistrationSecurity::ids($registration->payload['details']['collateral_ids'] ?? []);
 
-        return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId): array {
+        return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds): array {
             try {
-                return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): array => LoanWriteTransaction::run(
-                    fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId),
-                    racedUniqueIndex: self::LOAN_NO_INDEX,
-                    conflictMessage: self::CONFLICT,
+                return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): array => RegistrationTransaction::run(
+                    fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds),
                 ));
             } catch (ValidationException $refused) {
                 $errors = $refused->errors();
@@ -365,9 +384,19 @@ final class RegistrationRegistrar
         });
     }
 
-    /** @return array{loan: Loan, replayed: bool} */
-    private function registerLocked(int $registrationId, string $key, ?bool $inOpeningBalances, User $user, int $memberId, int $branchId): array
+    /**
+     * The lock order of every pledge write (CollateralAttacher): the
+     * collateral rows first, in id order, as the transaction's first
+     * statement, so CollateralPledgeGuard reads a snapshot taken after them;
+     * then the draft, the member, and the loan rows the new loan's numbering
+     * reads.
+     *
+     * @param  list<int>  $collateralIds  the draft's collateral, read before the transaction
+     * @return array{loan: Loan, replayed: bool}
+     */
+    private function registerLocked(int $registrationId, string $key, ?bool $inOpeningBalances, User $user, int $memberId, int $branchId, array $collateralIds): array
     {
+        $collaterals = CollateralAttacher::lock($collateralIds);
         $registration = ExistingLoanRegistration::query()->whereKey($registrationId)->lockForUpdate()->firstOrFail();
 
         if ($registration->status === ExistingLoanRegistration::STATUS_REGISTERED) {
@@ -383,8 +412,11 @@ final class RegistrationRegistrar
             return ['loan' => Loan::query()->findOrFail($registration->loan_id), 'replayed' => true];
         }
 
-        if (! $registration->isDraft() || $registration->confirmed_figures === null) {
-            throw LoanWriteTransaction::conflict('This draft changed while it was being saved. Reload and try again.');
+        $lockedIds = RegistrationSecurity::ids($registration->payload['details']['collateral_ids'] ?? []);
+
+        if (! $registration->isDraft() || $registration->confirmed_figures === null
+            || array_diff($lockedIds, $collateralIds) !== [] || array_diff($collateralIds, $lockedIds) !== []) {
+            throw LoanWriteTransaction::conflict(self::CHANGED_WHILE_SAVING);
         }
 
         // Locked on the unique index, so two drafts confirmed with one key
@@ -406,7 +438,7 @@ final class RegistrationRegistrar
             throw LoanWriteTransaction::conflict('This member changed while the loan was being saved. Reload and try again.');
         }
 
-        $plan = $this->planner->plan($registration, $user);
+        $plan = $this->planner->plan($registration, $user, writing: true);
         $openingRefusal = $this->openingPosition->refusal($inOpeningBalances, $plan->releaseDate());
 
         if ($openingRefusal !== null) {
@@ -417,6 +449,10 @@ final class RegistrationRegistrar
 
         if ($replay['loan']['status'] === 'completed' || $replay['figures']['total_outstanding'] === '0.00') {
             throw ValidationException::withMessages(['payments' => [self::FULLY_PAID]]);
+        }
+
+        if (! self::sameDeductions($plan, (array) $registration->confirmed_figures)) {
+            throw LoanWriteTransaction::conflict(self::DEDUCTIONS_CHANGED);
         }
 
         if (! self::sameFigures($replay['figures'], (array) $registration->confirmed_figures)) {
@@ -437,6 +473,12 @@ final class RegistrationRegistrar
         $loan->forceFill(['insurance_remaining_balance' => $replay['loan']['insurance_remaining_balance']])->saveQuietly();
 
         $this->writeHistory($loan, $registration, $plan, $replay['payments'], $now);
+
+        // Step 2's co-makers and collateral, by the loan form's writes. The
+        // registered loan is ongoing, so from here they are as fixed as a
+        // released loan's.
+        $this->security->link($loan, $plan->coMakerIds(), $user);
+        $this->security->pledge($loan, $collaterals, $plan->collateralIds(), $user);
 
         $loan->refresh();
 
@@ -490,6 +532,14 @@ final class RegistrationRegistrar
         return "This draft was already registered as loan {$number}.";
     }
 
+    /** A preview of a registered draft: "This draft is already registered as OLD-0001." */
+    public static function registeredAs(ExistingLoanRegistration $registration): string
+    {
+        $number = Loan::query()->whereKey($registration->loan_id)->first(Loan::DISPLAY_NUMBER_COLUMNS)?->displayNumber();
+
+        return "This draft is already registered as {$number}.";
+    }
+
     /**
      * Step 6: compare the replay with the record, per component. Every
      * difference must be ₱0.00 once the documented adjustments are applied;
@@ -502,7 +552,7 @@ final class RegistrationRegistrar
     private function reconcile(ExistingLoanRegistration $registration, array $input, User $user): void
     {
         $validated = RegistrationSteps::validate('reconciliation', $input, $user);
-        $replay = $this->replay($registration, $user)['replay'];
+        ['plan' => $plan, 'replay' => $replay] = $this->replay($registration, $user);
         $figures = $replay['figures'];
 
         if ($replay['loan']['status'] === 'completed' || $figures['total_outstanding'] === '0.00') {
@@ -513,7 +563,7 @@ final class RegistrationRegistrar
         $names = [];
 
         foreach (RegistrationReplay::COMPONENT_FIGURES as $component => $key) {
-            $computed = (int) Money::toCentavos((string) $figures[$key]);
+            $computed = self::signedCentavos((string) $figures[$key]);
             $recorded = (int) Money::toCentavos((string) $validated['recorded'][$component]);
 
             if ($computed !== $recorded) {
@@ -540,14 +590,16 @@ final class RegistrationRegistrar
             ], 422));
         }
 
-        DB::transaction(function () use ($registration, $validated, $figures, $user): void {
+        DB::transaction(function () use ($registration, $validated, $figures, $plan, $user): void {
             $registration = $this->lockedDraft($registration->id);
             $registration->fill([
                 'recorded_figures' => array_map(
                     static fn (string $value): string => ImportedLoanWriter::pesos((int) Money::toCentavos($value)),
                     array_map('strval', $validated['recorded']),
                 ),
-                'confirmed_figures' => $figures,
+                // With the fees deducted, so a catalog amount that moves
+                // before Confirm is caught, never recorded silently.
+                'confirmed_figures' => [...$figures, 'total_deductions' => ImportedLoanWriter::pesos($plan->deductedCentavos())],
                 'updated_by' => $user->id,
             ])->save();
 
@@ -573,6 +625,7 @@ final class RegistrationRegistrar
         LoanNumberDuplicates::refuse($loanNo, $user);
 
         $purpose = isset($validated['purpose']) ? trim((string) $validated['purpose']) : '';
+        $firstPayment = $validated['first_payment_date'] ?? null;
 
         return [
             'external_loan_no' => $loanNo,
@@ -586,7 +639,33 @@ final class RegistrationRegistrar
             'purpose' => $purpose === '' ? null : $purpose,
             'account_officer_id' => isset($validated['account_officer_id']) ? (int) $validated['account_officer_id'] : null,
             'scb_amount' => ImportedLoanWriter::pesos((int) (Money::toCentavos((string) ($validated['scb_amount'] ?? '0')) ?? 0)),
+            'first_payment_date' => $firstPayment === null ? null : (string) $firstPayment,
+            'co_maker_ids' => RegistrationSecurity::ids($validated['co_maker_ids'] ?? []),
+            'collateral_ids' => RegistrationSecurity::ids($validated['collateral_ids'] ?? []),
         ];
+    }
+
+    /**
+     * Step 2's account officer, co-makers and collateral, against the member
+     * the draft holds and the saving user's permissions and branches.
+     *
+     * @param  array<string, mixed>  $details
+     *
+     * @throws ValidationException
+     */
+    private function checkSecurity(ExistingLoanRegistration $registration, array $details, User $user): void
+    {
+        $chosen = ($details['account_officer_id'] ?? null) !== null || $details['co_maker_ids'] !== [] || $details['collateral_ids'] !== [];
+
+        if (! $chosen) {
+            return;
+        }
+
+        if ($registration->borrower_id === null || $registration->branch_id === null) {
+            throw ValidationException::withMessages(['step' => [self::MEMBER_FIRST]]);
+        }
+
+        $this->security->check($details, (int) $registration->borrower_id, (int) $registration->branch_id, $user);
     }
 
     /**
@@ -616,8 +695,23 @@ final class RegistrationRegistrar
         $errors = [];
         $deducted = 0;
         $stored = [];
+        $items = array_values($items);
+        $catalog = $this->catalogFor($items, $details);
 
-        foreach (array_values($items) as $i => $item) {
+        foreach ($items as $i => $item) {
+            if (isset($item['fee_id'])) {
+                $fee = $catalog[(int) $item['fee_id']] ?? null;
+
+                if ($fee === null) {
+                    $errors["items.{$i}.fee_id"] = [RegistrationCatalogFees::NOT_APPLICABLE];
+
+                    continue;
+                }
+
+                // The server's name, type and amount; a sent amount is ignored.
+                $item = ['fee_id' => $fee['fee_id'], 'name' => $fee['name'], 'type' => $fee['type'], 'amount' => ImportedLoanWriter::pesos($fee['amount']), 'status' => $item['status']];
+            }
+
             $centavos = (int) Money::toCentavos((string) $item['amount']);
 
             if ($item['status'] === 'unpaid' && $item['type'] !== 'insurance_premium') {
@@ -629,6 +723,7 @@ final class RegistrationRegistrar
             }
 
             $stored[] = [
+                ...(isset($item['fee_id']) ? ['fee_id' => (int) $item['fee_id']] : []),
                 'name' => trim((string) $item['name']),
                 'type' => (string) $item['type'],
                 'amount' => ImportedLoanWriter::pesos($centavos),
@@ -645,6 +740,31 @@ final class RegistrationRegistrar
         }
 
         return $stored;
+    }
+
+    /**
+     * The catalog fees step 2's terms make, when any item picks one.
+     *
+     * @param  list<array<string, mixed>>  $items
+     * @param  array<string, mixed>|null  $details
+     * @return array<int, array<string, mixed>>
+     *
+     * @throws ValidationException when no terms are saved yet
+     */
+    private function catalogFor(array $items, ?array $details): array
+    {
+        if (array_filter($items, static fn (array $item): bool => isset($item['fee_id'])) === []) {
+            return [];
+        }
+
+        if ($details === null) {
+            throw ValidationException::withMessages(['step' => [sprintf(RegistrationPlanner::MISSING_STEPS, RegistrationPlanner::STEP_WORDS['details'])]]);
+        }
+
+        $stub = $this->planner->stub($this->product($details), $details);
+        $this->planner->engineRows($stub, $details);
+
+        return $this->catalog->applicable($stub);
     }
 
     /**
@@ -813,6 +933,24 @@ final class RegistrationRegistrar
     }
 
     /**
+     * A signed peso amount in exact centavos: the sign, then the amount
+     * through Money::toCentavos (which refuses negatives). Never reads an
+     * unusable amount as ₱0.00.
+     */
+    public static function signedCentavos(string $pesos): int
+    {
+        $pesos = trim($pesos);
+        $negative = str_starts_with($pesos, '-');
+        $centavos = Money::toCentavos($negative ? substr($pesos, 1) : $pesos);
+
+        if ($centavos === null) {
+            throw new \UnexpectedValueException('Not a peso amount.');
+        }
+
+        return $negative ? -$centavos : $centavos;
+    }
+
+    /**
      * The documented adjustments' differences, in centavos.
      *
      * @return list<array{component: string, difference: int}>
@@ -825,7 +963,7 @@ final class RegistrationRegistrar
             ->get(['component', 'difference'])
             ->map(static fn (ExistingLoanAdjustment $a): array => [
                 'component' => $a->component,
-                'difference' => (int) Money::toCentavos((string) $a->difference),
+                'difference' => self::signedCentavos((string) $a->difference),
             ])
             ->all();
     }
@@ -875,48 +1013,87 @@ final class RegistrationRegistrar
     }
 
     /**
-     * The `existing_loan_registered` row, in words (plan §6.2).
+     * The `existing_loan_registered` row, in words (plan §6.2): who
+     * registered it and when it was entered, the original release date, the
+     * figures (the loan amount, its deductions and net proceeds, and each
+     * balance it opens with), and the counts of past payments, past
+     * penalties, fees and adjustments.
      *
      * @param  array<string, string|null>  $figures
      */
     private function audit(Loan $loan, Borrower $member, RegistrationPlan $plan, array $figures, bool $posted, User $user, Carbon $now): void
     {
-        $count = static fn (int $n, string $one, string $many): string => $n.' '.($n === 1 ? $one : $many);
+        $count = static fn (int $n, string $one, string $many): string => number_format($n).' '.($n === 1 ? $one : $many);
+        $pesos = static fn (?string $value): string => Money::format((int) Money::toCentavos((string) ($value ?? '0')));
         $adjustments = ExistingLoanAdjustment::query()->where('registration_id', $loan->registration_id)->count();
+        $deducted = $plan->deductedCentavos();
+        $registeredBy = trim((string) $user->full_name);
 
         AuditLogService::log(
             action: 'existing_loan_registered',
             auditable: $loan,
             newValues: [
                 'external_loan_no' => $loan->external_loan_no,
-                'principal_amount' => ImportedLoanWriter::pesos($plan->principalCentavos()),
-                'date_released' => $plan->releaseDate(),
+                'registered_by' => $registeredBy,
                 'registered_at' => $now->toDateTimeString(),
+                'date_released' => $plan->releaseDate(),
+                'principal_amount' => ImportedLoanWriter::pesos($plan->principalCentavos()),
+                'total_deductions' => ImportedLoanWriter::pesos($deducted),
+                'net_proceeds' => ImportedLoanWriter::pesos($plan->principalCentavos() - $deducted),
                 'as_of_date' => $plan->asOf,
-                'total_outstanding' => $figures['total_outstanding'],
                 'outstanding_principal' => $figures['outstanding_principal'],
+                'outstanding_interest' => $figures['outstanding_interest'],
+                'outstanding_penalty' => $figures['outstanding_penalty'],
+                'insurance_owed' => $figures['insurance_owed'],
+                'total_outstanding' => $figures['total_outstanding'],
                 'past_payments' => count($plan->payments),
                 'past_penalties' => count($plan->penalties),
                 'fees' => count($plan->fees),
                 'adjustments' => $adjustments,
+                'co_makers' => count($plan->coMakerIds()),
+                'collaterals' => count($plan->collateralIds()),
                 'opening_position_posted' => $posted,
             ],
             description: sprintf(
-                'Existing loan %s registered for %s (%s): released %s, entered %s; Loan Amount %s; balances as of %s: Total Outstanding %s; %s, %s, %s.',
+                'Existing loan %s registered for %s (%s) by %s, entered %s; originally released %s; Loan Amount %s, deductions %s, net proceeds %s; balances as of %s: Principal Balance %s, unpaid interest %s, unpaid penalty %s, insurance premium owed %s, Total Outstanding %s; %s, %s, %s, %s.',
                 $loan->displayNumber(),
                 $member->full_name,
                 $member->borrower_code,
+                $registeredBy,
+                $now->format('M j, Y \\a\\t g:i A'),
                 RegistrationPlanner::day($plan->releaseDate()),
-                $now->format('M j, Y'),
                 Money::format($plan->principalCentavos()),
+                Money::format($deducted),
+                Money::format($plan->principalCentavos() - $deducted),
                 RegistrationPlanner::day($plan->asOf),
-                Money::format((int) Money::toCentavos((string) $figures['total_outstanding'])),
+                $pesos($figures['outstanding_principal']),
+                $pesos($figures['outstanding_interest']),
+                $pesos($figures['outstanding_penalty']),
+                $pesos($figures['insurance_owed']),
+                $pesos($figures['total_outstanding']),
                 $count(count($plan->payments), 'past payment', 'past payments'),
+                $count(count($plan->penalties), 'past penalty', 'past penalties'),
                 $count(count($plan->fees), 'fee', 'fees'),
                 $count($adjustments, 'adjustment', 'adjustments'),
             ),
             userId: $user->id,
         );
+    }
+
+    /**
+     * Whether the fees deducted from proceeds are still those the balances
+     * were confirmed with. Figures confirmed before the deductions were
+     * recorded with them carry none, and are never refused for it.
+     *
+     * @param  array<string, mixed>  $confirmed
+     */
+    public static function sameDeductions(RegistrationPlan $plan, array $confirmed): bool
+    {
+        if (! array_key_exists('total_deductions', $confirmed)) {
+            return true;
+        }
+
+        return $confirmed['total_deductions'] === ImportedLoanWriter::pesos($plan->deductedCentavos());
     }
 
     /**
