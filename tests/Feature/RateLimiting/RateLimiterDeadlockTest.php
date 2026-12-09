@@ -2,8 +2,11 @@
 
 namespace Tests\Feature\RateLimiting;
 
+use App\Models\AuditLog;
+use App\Models\MenuVisibilityOverride;
 use App\Models\User;
 use App\Support\RateLimiterStore;
+use Illuminate\Cache\RateLimiter as CacheRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Contracts\Console\Kernel;
 use Illuminate\Database\QueryException;
@@ -14,6 +17,8 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\Facades\Route;
+use ReflectionProperty;
+use Tests\Feature\MenuVisibility\MenuVisibilityTestHelpers;
 use Tests\TestCase;
 
 /**
@@ -28,6 +33,8 @@ use Tests\TestCase;
  */
 class RateLimiterDeadlockTest extends TestCase
 {
+    use MenuVisibilityTestHelpers;
+
     /**
      * The retry is refused inside a transaction (a deadlock rolls the whole
      * transaction back), so these tests run outside the usual wrapping one, as
@@ -69,6 +76,16 @@ class RateLimiterDeadlockTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        // A parallel run moves each process to its own database after the
+        // application boots, purging the connection (and the cache stores) the
+        // limiter's store was built with. Its store counts on the current
+        // connection, so its transaction level is the one a test opens.
+        $limiter = $this->app->make(CacheRateLimiter::class);
+        $limiterStore = (new ReflectionProperty(CacheRateLimiter::class, 'cache'))->getValue($limiter)->getStore();
+        $store = (new ReflectionProperty(RateLimiterStore::class, 'store'))->getValue($limiterStore);
+        $store->setConnection(DB::connection());
+        $store->setLockConnection(DB::connection());
 
         DeadlockingDatabaseStore::reset();
 
@@ -197,6 +214,79 @@ class RateLimiterDeadlockTest extends TestCase
 
         $this->assertSame(1, DeadlockingDatabaseStore::$calls['increment']);
         $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_inside_a_transaction_a_lock_wait_timeout_answers_409(): void
+    {
+        DeadlockingDatabaseStore::failNext('increment', DeadlockingDatabaseStore::LOCK_WAIT_TIMEOUT);
+
+        try {
+            DB::transaction(fn () => RateLimiter::hit('in-a-transaction'));
+            $this->fail('The lock wait timeout inside a transaction was not answered 409.');
+        } catch (HttpResponseException $e) {
+            $this->assertSame(409, $e->getResponse()->getStatusCode());
+        }
+
+        $this->assertSame(1, DeadlockingDatabaseStore::$calls['increment']);
+        $this->assertSame(0, DB::transactionLevel());
+    }
+
+    public function test_the_menu_visibility_override_is_never_checked_uncounted(): void
+    {
+        config(['cache.default' => 'database']);
+        $this->setUpOverrideHash();
+        $token = $this->tokenFor($this->superAdmin());
+        DeadlockingDatabaseStore::failNext('increment', ...array_fill(0, RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::DEADLOCK));
+
+        $this->openOverride($token)
+            ->assertStatus(409)
+            ->assertJsonPath('message', RateLimiterStore::BUSY_MESSAGE);
+
+        $this->assertFalse(MenuVisibilityOverride::query()->exists());
+        $this->assertFalse(AuditLog::query()->where('action', 'like', 'menu_visibility_override_%')->exists(), 'the password was never checked');
+    }
+
+    public function test_the_menu_visibility_lockout_still_trips_through_limiter_deadlocks(): void
+    {
+        config(['cache.default' => 'database']);
+        $this->setUpOverrideHash();
+        $token = $this->tokenFor($this->superAdmin());
+        DeadlockingDatabaseStore::deadlockEachCallOnce('add', 'increment', 'put');
+
+        foreach (range(1, 5) as $try) {
+            $this->asToken($token, 'POST', '/api/menu-visibility/override', ['password' => "wrong {$try}"])->assertStatus(422);
+        }
+
+        $this->openOverride($token)
+            ->assertStatus(429)
+            ->assertJsonPath('message', 'Too many tries. Try again in 15 minutes.');
+
+        $this->assertFalse(MenuVisibilityOverride::query()->exists());
+    }
+
+    /**
+     * The lockout counts in the default cache, not through the limiter, so a
+     * deadlock there isn't retried; it still never lets a try reach the
+     * password check uncounted.
+     */
+    public function test_a_deadlock_in_the_lockouts_own_count_never_checks_the_password(): void
+    {
+        config(['cache.default' => 'deadlocking']);
+        $this->setUpOverrideHash();
+        $token = $this->tokenFor($this->superAdmin());
+        DeadlockingDatabaseStore::failNext('put', DeadlockingDatabaseStore::DEADLOCK);
+
+        $this->withoutExceptionHandling();
+
+        try {
+            $this->openOverride($token);
+            $this->fail('A try the lockout could not count went on to the password check.');
+        } catch (QueryException $e) {
+            $this->assertSame(DeadlockingDatabaseStore::DEADLOCK, $e->errorInfo[1]);
+        }
+
+        $this->assertFalse(MenuVisibilityOverride::query()->exists());
+        $this->assertFalse(AuditLog::query()->where('action', 'like', 'menu_visibility_override_%')->exists(), 'the password was never checked');
     }
 
     public function test_only_the_limiters_own_database_cache_is_wrapped(): void

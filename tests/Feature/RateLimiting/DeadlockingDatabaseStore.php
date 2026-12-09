@@ -13,6 +13,12 @@ use ReflectionProperty;
  * another error thrown on chosen calls to `add`, `increment` and `put`, before
  * the call reaches the table (so a failed call writes nothing, as InnoDB rolls a
  * deadlock victim back).
+ *
+ * An `increment` fails inside a transaction of its own, as the real one's
+ * SELECT … FOR UPDATE does, so the error reaches the caller the way Laravel's
+ * transaction handling passes it on: as it is with no transaction open, and as
+ * a DeadlockException (code 0, the database's error as its previous) inside an
+ * open one.
  */
 final class DeadlockingDatabaseStore extends DatabaseStore
 {
@@ -61,7 +67,7 @@ final class DeadlockingDatabaseStore extends DatabaseStore
 
     public function increment($key, $value = 1)
     {
-        $this->failIfPlanned('increment');
+        $this->getConnection()->transaction(fn () => $this->failIfPlanned('increment'));
 
         return parent::increment($key, $value);
     }

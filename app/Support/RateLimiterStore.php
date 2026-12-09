@@ -167,11 +167,13 @@ final class RateLimiterStore implements Store
             try {
                 return $operation();
             } catch (PDOException $e) {
-                $deadlock = self::isDeadlock($e);
+                $error = self::driverError($e);
 
-                if (! $deadlock && ! self::isLockWaitTimeout($e)) {
+                if ($error === null || (! self::isDeadlock($error) && ! self::isLockWaitTimeout($error))) {
                     throw $e;
                 }
+
+                $deadlock = self::isDeadlock($error);
 
                 $inTransaction = $this->store->getConnection()->transactionLevel() > 0;
 
@@ -179,8 +181,8 @@ final class RateLimiterStore implements Store
                     Log::warning('Rate limiter cache contention: answered 409.', [
                         'operation' => $name,
                         'tries' => $try,
-                        'sqlstate' => (string) $e->getCode(),
-                        'driver_code' => $e->errorInfo[1] ?? null,
+                        'sqlstate' => (string) $error->getCode(),
+                        'driver_code' => $error->errorInfo[1] ?? null,
                         'in_transaction' => $inTransaction,
                     ]);
 
@@ -190,6 +192,24 @@ final class RateLimiterStore implements Store
                 usleep(random_int(self::MIN_BACKOFF_MILLISECONDS, self::MAX_BACKOFF_MILLISECONDS) * 1000);
             }
         }
+    }
+
+    /**
+     * The database's own error behind `$e`. Inside an open transaction Laravel
+     * rethrows a deadlock or lock wait timeout from a nested transaction (the
+     * store's increment runs in one) as a DeadlockException, with code 0 and no
+     * errorInfo, and keeps the database's error as its previous exception; so
+     * the chain is read until an error carrying the SQLSTATE or driver code.
+     */
+    private static function driverError(PDOException $e): ?PDOException
+    {
+        for ($error = $e; $error !== null; $error = $error->getPrevious()) {
+            if ($error instanceof PDOException && (isset($error->errorInfo[1]) || (string) $error->getCode() === self::DEADLOCK_SQLSTATE)) {
+                return $error;
+            }
+        }
+
+        return null;
     }
 
     private static function isDeadlock(PDOException $e): bool
