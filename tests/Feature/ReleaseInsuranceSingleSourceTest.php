@@ -1,0 +1,189 @@
+<?php
+
+namespace Tests\Feature;
+
+use App\Models\AccountingJournal;
+use App\Models\Borrower;
+use App\Models\Fee;
+use App\Models\Loan;
+use App\Models\LoanProduct;
+use App\Services\DisclosureService;
+use App\Services\LoanService;
+use Tests\TestCase;
+use Tests\Traits\PostsJournals;
+use Tests\Traits\SetupLendyPH;
+
+/**
+ * One insurance premium per release (ClickUp 14zfbg0fydy).
+ *
+ * A fee in Settings → Fees named "Insurance Premium" is withheld at release
+ * (LoanReleaseFeeService), booked to 2040 Insurance Premium Payable and
+ * disclosed as the loan's insurance premium. The Release dialog's own
+ * Insurance Premium section knows nothing of it: the release preview names no
+ * premium, so the section shows blank, and a percentage typed there is
+ * withheld on top, as a second "Insurance Premium" on 2040. The same happens
+ * when the application already carries an "Insurance Premium" deduction.
+ *
+ * These tests pin the recommended plan: the premium the deductions already
+ * carry is the loan's premium, the preview names it for the dialog, and a
+ * second premium typed in the dialog is refused (422 on
+ * `insurance_premium_percentage`) by the release and by its preview.
+ */
+class ReleaseInsuranceSingleSourceTest extends TestCase
+{
+    use PostsJournals, SetupLendyPH;
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        $this->seedAndLogin();
+        $this->seedChartOfAccounts();
+    }
+
+    public function test_a_release_refuses_the_dialogs_premium_when_a_catalog_insurance_premium_applies(): void
+    {
+        Fee::create(['name' => 'Insurance Premium', 'type' => 'fixed', 'value' => 750]);
+        $loan = $this->approvedLoan(50000);
+
+        $response = $this->patchJson("/api/loans/{$loan->id}/release", [
+            'insurance_premium_percentage' => 1.5,
+            'insurance_payment_type' => 'full',
+        ]);
+
+        $this->assertSame(422, $response->status(), $this->whatTheReleaseWithheld($loan->fresh()));
+        $response->assertJsonValidationErrors('insurance_premium_percentage');
+        $this->assertNothingReleased($loan);
+    }
+
+    public function test_the_release_preview_refuses_the_dialogs_premium_when_a_catalog_insurance_premium_applies(): void
+    {
+        Fee::create(['name' => 'Insurance Premium', 'type' => 'fixed', 'value' => 750]);
+        $loan = $this->approvedLoan(50000);
+
+        $response = $this->getJson("/api/loans/{$loan->id}/release-preview?insurance_premium_percentage=1.5");
+
+        $this->assertSame(422, $response->status(), 'The preview quoted a second premium of ₱'
+            .$response->json('data.insurance.premium_amount').' on top of the fee list, withholding ₱'
+            .$response->json('data.total_deductions_after_insurance').' in all.');
+        $response->assertJsonValidationErrors('insurance_premium_percentage');
+    }
+
+    public function test_the_release_preview_names_the_insurance_premium_the_deductions_already_carry(): void
+    {
+        $fee = Fee::create(['name' => 'Insurance Premium', 'type' => 'fixed', 'value' => 750]);
+        $loan = $this->approvedLoan(50000);
+
+        $data = $this->getJson("/api/loans/{$loan->id}/release-preview")->assertOk()->json('data');
+
+        $this->assertNull($data['insurance']);
+        $this->assertSame(
+            [['name' => 'Insurance Premium', 'amount' => '750.00', 'fee_id' => $fee->id]],
+            $data['insurance_in_deductions'] ?? null,
+            'The preview names no insurance premium for the Release dialog to show, though its fee list withholds one.',
+        );
+    }
+
+    public function test_a_release_refuses_the_dialogs_premium_when_the_application_already_carries_one(): void
+    {
+        $loan = $this->approvedLoan(50000, [['name' => 'Insurance Premium', 'amount' => 750, 'type' => 'fixed']]);
+
+        $response = $this->patchJson("/api/loans/{$loan->id}/release", [
+            'insurance_premium_percentage' => 1.5,
+            'insurance_payment_type' => 'full',
+        ]);
+
+        $this->assertSame(422, $response->status(), $this->whatTheReleaseWithheld($loan->fresh()));
+        $response->assertJsonValidationErrors('insurance_premium_percentage');
+        $this->assertNothingReleased($loan);
+    }
+
+    /** Passes today; the fix must keep it: the catalog premium alone, booked and disclosed once. */
+    public function test_a_catalog_insurance_premium_alone_is_booked_to_2040_and_disclosed_once(): void
+    {
+        Fee::create(['name' => 'Insurance Premium', 'type' => 'fixed', 'value' => 750]);
+        $loan = $this->approvedLoan(50000);
+
+        $this->patchJson("/api/loans/{$loan->id}/release", [])->assertOk();
+        $loan->refresh();
+
+        $this->assertSame(750_00, $this->lineOn($this->releaseJournal($loan), '2040', 'credit'));
+        $this->assertEquals(
+            [['name' => 'Insurance Premium', 'amount' => 750, 'deducted' => 750, 'owed' => 0]],
+            app(DisclosureService::class)->generateDisclosure($loan)['non_finance_charges']['items'],
+        );
+    }
+
+    /** What a release that went through withheld as insurance, for a failure message. */
+    private function whatTheReleaseWithheld(Loan $loan): string
+    {
+        if ($loan->status !== 'released') {
+            return "The release was refused, but not on the insurance percentage (loan status: {$loan->status}).";
+        }
+
+        $premiums = collect($loan->deductions)
+            ->filter(fn (array $item): bool => $item['name'] === 'Insurance Premium')
+            ->map(fn (array $item): string => number_format((float) $item['amount'], 2).(isset($item['fee_id']) ? ' (Fees settings)' : ' (application or dialog)'))
+            ->values()->all();
+        $disclosed = collect(app(DisclosureService::class)->generateDisclosure($loan)['non_finance_charges']['items'])
+            ->map(fn (array $item): string => "{$item['name']} ₱".number_format($item['amount'], 2))
+            ->implode(', ');
+
+        return 'The release went through, withholding '.count($premiums).' insurance premiums ['.implode(', ', $premiums)
+            .']; net proceeds ₱'.number_format((float) $loan->net_proceeds, 2)
+            .'; the journal credits 2040 with ₱'.number_format($this->lineOn($this->releaseJournal($loan), '2040', 'credit') / 100, 2)
+            ."; the disclosure's non-finance charges read: {$disclosed}.";
+    }
+
+    private function assertNothingReleased(Loan $loan): void
+    {
+        $loan->refresh();
+        $this->assertSame('approved', $loan->status);
+        $this->assertNull($loan->insurance_premium_amount);
+        $this->assertSame(0, $loan->amortizationSchedules()->count());
+    }
+
+    private function releaseJournal(Loan $loan): AccountingJournal
+    {
+        return AccountingJournal::query()
+            ->where('postable_type', $loan->getMorphClass())
+            ->where('postable_id', $loan->getKey())
+            ->where('source', 'loan_release')
+            ->firstOrFail();
+    }
+
+    private function lineOn(AccountingJournal $journal, string $code, string $side): int
+    {
+        return (int) $journal->lines()->where('accounting_account_id', $this->account($code))->sum($side);
+    }
+
+    /**
+     * @param  list<array{name: string, amount: float|int, type: string}>|null  $deductions
+     */
+    private function approvedLoan(float $principal, ?array $deductions = null): Loan
+    {
+        $product = LoanProduct::factory()->create([
+            'interest_rate' => 3.0,
+            'interest_method' => 'straight',
+            'term' => 6,
+            'frequency' => 'monthly',
+            'processing_fee' => 0,
+            'service_fee' => 0,
+            'notarial_fee' => 0,
+            'min_amount' => 0,
+        ]);
+
+        $service = app(LoanService::class);
+        $loan = $service->createLoan(array_filter([
+            'borrower_id' => Borrower::factory()->create(['branch_id' => $this->branch->id])->id,
+            'loan_product_id' => $product->id,
+            'principal_amount' => $principal,
+            'start_date' => now()->toDateString(),
+            'deductions' => $deductions,
+        ], fn (mixed $value): bool => $value !== null), $this->admin);
+
+        $service->submitForReview($loan);
+        $service->approve($loan->fresh(), $this->admin, 'ok');
+
+        return $loan->fresh();
+    }
+}
