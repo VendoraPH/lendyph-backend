@@ -6,7 +6,9 @@ use App\Models\Borrower;
 use App\Models\CoMaker;
 use App\Models\Document;
 use App\Services\Portal\Read\MemberWords;
+use Closure;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\Request;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Carbon;
@@ -117,6 +119,23 @@ class ValidIdService
     public const NEW_MEMBER_REQUIRED = 'Add at least one valid ID: its type, its number and a picture of it.';
 
     /**
+     * nginx, PHP's post_max_size and the frontend's proxy each stop a request
+     * at 25 MB, so the create's ID pictures together stay under 20 MB and
+     * leave room for the member's fields. Each file keeps its own 10 MB limit.
+     */
+    public const NEW_MEMBER_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+
+    public const NEW_MEMBER_TOO_LARGE = 'The ID pictures add up to more than 20 MB. Use smaller pictures, or add more IDs from the member\'s page once they\'re saved.';
+
+    public const NEW_MEMBER_REPEATED = 'This ID is already listed above.';
+
+    /**
+     * A file the disk didn't write (the private disk answers false rather than
+     * throwing): nothing of the save is kept.
+     */
+    public const STORAGE_FAILED = 'We couldn\'t save the ID pictures, so nothing was saved. Please try again.';
+
+    /**
      * The rules for the IDs a staff create carries: at least one, each with
      * its type, its number and a picture of its front (the back is optional),
      * held to the same file checks as the upload endpoint (rules()).
@@ -129,7 +148,14 @@ class ValidIdService
         $file = ['file', 'max:10240', 'mimes:jpg,jpeg,png,pdf', self::EXTENSIONS];
 
         return [
-            self::NEW_MEMBER_FIELD => ['bail', 'required', 'array', 'list', 'min:1', 'max:'.self::NEW_MEMBER_MAX_IDS],
+            self::NEW_MEMBER_FIELD => [
+                'bail', 'required', 'array', 'list', 'min:1', 'max:'.self::NEW_MEMBER_MAX_IDS,
+                static function (string $attribute, mixed $ids, Closure $fail): void {
+                    if (self::totalFileBytes($ids) > self::NEW_MEMBER_MAX_TOTAL_BYTES) {
+                        $fail(self::NEW_MEMBER_TOO_LARGE);
+                    }
+                },
+            ],
             self::NEW_MEMBER_FIELD.'.*' => ['array'],
             $prefix.'type' => ['required', 'string', 'max:100'],
             $prefix.'custom_type_name' => ['nullable', 'string', 'max:100', 'required_if:'.$prefix.'type,others'],
@@ -137,6 +163,54 @@ class ValidIdService
             $prefix.'front_file' => ['bail', 'required', ...$file],
             $prefix.'back_file' => ['bail', 'nullable', ...$file],
         ];
+    }
+
+    /**
+     * The bytes of every ID picture a create carries, front and back.
+     */
+    private static function totalFileBytes(mixed $ids): int
+    {
+        $total = 0;
+        foreach (is_array($ids) ? $ids : [] as $id) {
+            foreach (['front_file', 'back_file'] as $side) {
+                $file = is_array($id) ? ($id[$side] ?? null) : null;
+                if ($file instanceof UploadedFile) {
+                    $total += (int) $file->getSize();
+                }
+            }
+        }
+
+        return $total;
+    }
+
+    /**
+     * The rows of a create's IDs that repeat an ID listed above them: the same
+     * type and number, the number compared as walk-in IDs are (spaces, dashes
+     * and case ignored). Listing one ID twice would store two pairs of pictures
+     * that grouped() shows as one, hiding the second.
+     *
+     * @return list<int>
+     */
+    public static function repeatedRows(mixed $ids): array
+    {
+        $seen = [];
+        $repeated = [];
+        foreach (is_array($ids) ? array_values($ids) : [] as $row => $id) {
+            $type = is_array($id) && is_string($id['type'] ?? null) ? mb_strtolower(trim($id['type'])) : '';
+            $number = is_array($id) && is_string($id['id_number'] ?? null)
+                ? mb_strtoupper((string) preg_replace('/[\s-]+/u', '', $id['id_number']))
+                : '';
+            if ($type === '' || $number === '') {
+                continue;
+            }
+            $key = $type.'|'.$number;
+            if (isset($seen[$key])) {
+                $repeated[] = $row;
+            }
+            $seen[$key] = true;
+        }
+
+        return $repeated;
     }
 
     /**
@@ -299,6 +373,16 @@ class ValidIdService
     }
 
     /**
+     * 503 in words: the disk didn't write an ID picture. Every caller stores
+     * inside a transaction and deletes the files already written, so nothing
+     * of the save is kept.
+     */
+    public static function storageFailed(): HttpResponseException
+    {
+        return new HttpResponseException(response()->json(['message' => self::STORAGE_FAILED], 503));
+    }
+
+    /**
      * The owner's valid IDs, one entry per ID rather than one per file.
      *
      * Documents sharing (label, id_number) are one ID, so a front and a back
@@ -381,6 +465,12 @@ class ValidIdService
     private function storeFile(Borrower|CoMaker $owner, string $directory, UploadedFile $file, string $type, ?string $customTypeName, ?string $idNumber, ?string $side, array &$storedPaths): Document
     {
         $path = $file->store($directory, 'private');
+
+        // The private disk is set not to throw, so a full or unwritable disk
+        // answers false. Saving the row anyway would keep an ID with no picture.
+        if (! is_string($path) || $path === '') {
+            throw self::storageFailed();
+        }
         $storedPaths[] = $path;
 
         return $owner->documents()->create([

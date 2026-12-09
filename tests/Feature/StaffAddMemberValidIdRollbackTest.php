@@ -5,6 +5,7 @@ namespace Tests\Feature;
 use App\Models\AuditLog;
 use App\Models\Borrower;
 use App\Models\Document;
+use App\Services\ValidIdService;
 use Exception;
 use Illuminate\Database\QueryException;
 use Illuminate\Filesystem\FilesystemAdapter;
@@ -93,38 +94,110 @@ class StaffAddMemberValidIdRollbackTest extends TestCase
         $this->assertSame([], Storage::disk('private')->allFiles());
     }
 
-    public function test_a_disk_that_fails_rolls_the_create_back_and_leaves_no_file(): void
+    /**
+     * The private disk, failing its second write: `false`, as the real disk
+     * answers with `'throw' => false`, or an exception.
+     */
+    private function diskFailingOnSecondWrite(bool $throws): FilesystemAdapter
     {
-        $before = $this->state();
         $real = Storage::disk('private');
         $failing = new class($real->getDriver(), $real->getAdapter(), $real->getConfig()) extends FilesystemAdapter
         {
+            public bool $throws = false;
+
             private int $writes = 0;
 
             public function putFileAs($path, $file, $name = null, $options = [])
             {
                 if (++$this->writes === 2) {
-                    throw new RuntimeException('disk full');
+                    if ($this->throws) {
+                        throw new RuntimeException('disk full');
+                    }
+
+                    return false;
                 }
 
                 return parent::putFileAs($path, $file, $name, $options);
             }
         };
+        $failing->throws = $throws;
         Storage::set('private', $failing);
+
+        return $real;
+    }
+
+    /** @return array<string, mixed> */
+    private function frontAndBack(): array
+    {
+        return [
+            'type' => 'passport',
+            'id_number' => 'P1',
+            'front_file' => UploadedFile::fake()->image('a.jpg'),
+            'back_file' => UploadedFile::fake()->image('b.jpg'),
+        ];
+    }
+
+    public function test_a_disk_that_answers_false_fails_the_create_in_words_and_keeps_nothing(): void
+    {
+        $before = $this->state();
+        $real = $this->diskFailingOnSecondWrite(throws: false);
+
+        $this->postJson('/api/borrowers', $this->memberPayload([$this->frontAndBack()]))
+            ->assertStatus(503)
+            ->assertExactJson(['message' => ValidIdService::STORAGE_FAILED]);
+
+        $this->assertSame($before, $this->state());
+        $this->assertSame([], $real->allFiles());
+    }
+
+    public function test_a_disk_that_throws_rolls_the_create_back_and_leaves_no_file(): void
+    {
+        $before = $this->state();
+        $real = $this->diskFailingOnSecondWrite(throws: true);
 
         $this->withoutExceptionHandling();
 
         try {
-            $this->postJson('/api/borrowers', $this->memberPayload([[
-                'type' => 'passport',
-                'id_number' => 'P1',
-                'front_file' => UploadedFile::fake()->image('a.jpg'),
-                'back_file' => UploadedFile::fake()->image('b.jpg'),
-            ]]));
+            $this->postJson('/api/borrowers', $this->memberPayload([$this->frontAndBack()]));
             $this->fail('The create should have failed.');
         } catch (RuntimeException $e) {
             $this->assertSame('disk full', $e->getMessage());
         }
+
+        $this->assertSame($before, $this->state());
+        $this->assertSame([], $real->allFiles());
+    }
+
+    public function test_an_id_added_later_on_a_disk_that_answers_false_is_refused_in_words_and_keeps_nothing(): void
+    {
+        $member = Borrower::factory()->create(['branch_id' => $this->branch->id]);
+        $before = $this->state();
+        $real = $this->diskFailingOnSecondWrite(throws: false);
+
+        $this->postJson("/api/borrowers/{$member->id}/valid-ids", $this->frontAndBack())
+            ->assertStatus(503)
+            ->assertExactJson(['message' => ValidIdService::STORAGE_FAILED]);
+
+        $this->assertSame($before, $this->state());
+        $this->assertSame([], $real->allFiles());
+    }
+
+    public function test_a_public_registrations_id_on_a_disk_that_answers_false_is_refused_in_words_and_keeps_nothing(): void
+    {
+        $this->app['auth']->forgetGuards();
+        $payload = $this->memberPayload([]);
+        unset($payload['valid_ids']);
+        $registration = $this->postJson('/api/borrowers', [...$payload, 'status' => 'pending'])->assertCreated();
+        $memberId = $registration->json('data.id');
+        $token = $registration->json('data.submission_token');
+
+        $before = $this->state();
+        $real = $this->diskFailingOnSecondWrite(throws: false);
+
+        $this->withHeader('X-Submission-Token', $token)
+            ->postJson("/api/borrowers/{$memberId}/valid-ids", $this->frontAndBack())
+            ->assertStatus(503)
+            ->assertExactJson(['message' => ValidIdService::STORAGE_FAILED]);
 
         $this->assertSame($before, $this->state());
         $this->assertSame([], $real->allFiles());

@@ -140,6 +140,49 @@ class StaffAddMemberValidIdTest extends TestCase
         $this->assertSame(0, $this->memberCount());
     }
 
+    public function test_the_id_pictures_together_stay_under_20_mb_and_nothing_is_stored(): void
+    {
+        $ids = [
+            ['type' => 'passport', 'id_number' => 'P1', 'front_file' => UploadedFile::fake()->image('a.jpg')->size(7000), 'back_file' => UploadedFile::fake()->image('b.jpg')->size(7000)],
+            ['type' => 'sss', 'id_number' => 'S1', 'front_file' => UploadedFile::fake()->image('c.jpg')->size(7000)],
+        ];
+
+        $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => $ids]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.valid_ids.0', ValidIdService::NEW_MEMBER_TOO_LARGE);
+
+        $this->assertSame(0, $this->memberCount());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+
+        // Each file keeps its own 10 MB limit, and up to 20 MB together saves.
+        $ids[1]['front_file'] = UploadedFile::fake()->image('c.jpg')->size(6000);
+        $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => $ids]))->assertCreated();
+    }
+
+    public function test_one_id_listed_twice_is_refused_on_the_repeated_rows_number(): void
+    {
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [
+                ['type' => 'passport', 'id_number' => 'P-123 4a', 'front_file' => UploadedFile::fake()->image('a.jpg')],
+                ['type' => 'sss', 'id_number' => 'P1234A', 'front_file' => UploadedFile::fake()->image('b.jpg')],
+                ['type' => 'Passport', 'id_number' => 'p1234a', 'front_file' => UploadedFile::fake()->image('c.jpg')],
+            ],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors', ['valid_ids.2.id_number' => [ValidIdService::NEW_MEMBER_REPEATED]]);
+
+        $this->assertSame(0, $this->memberCount());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+
+        // The same number on another type is another ID.
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [
+                ['type' => 'passport', 'id_number' => 'P1234A', 'front_file' => UploadedFile::fake()->image('a.jpg')],
+                ['type' => 'sss', 'id_number' => 'P1234A', 'front_file' => UploadedFile::fake()->image('b.jpg')],
+            ],
+        ]))->assertCreated();
+    }
+
     public function test_a_staff_create_stores_the_member_and_its_ids_with_audit_rows(): void
     {
         $response = $this->postJson('/api/borrowers', $this->memberPayload([

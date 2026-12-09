@@ -10,9 +10,11 @@ use App\Services\BorrowerSubmissionTokenService;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchWriteGuard;
 use App\Services\ValidIdService;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class StoreBorrowerRequest extends FormRequest
 {
@@ -191,6 +193,27 @@ class StoreBorrowerRequest extends FormRequest
         }
 
         return $rules;
+    }
+
+    /**
+     * A staff create may not list one ID twice (ValidIdService::repeatedRows()):
+     * refused on the repeated row's number.
+     *
+     * @return list<Closure(Validator): void>
+     */
+    public function after(): array
+    {
+        if (! $this->requiresValidIds()) {
+            return [];
+        }
+
+        return [
+            function (Validator $validator): void {
+                foreach (ValidIdService::repeatedRows($this->input(ValidIdService::NEW_MEMBER_FIELD)) as $row) {
+                    $validator->errors()->add(ValidIdService::NEW_MEMBER_FIELD.".{$row}.id_number", ValidIdService::NEW_MEMBER_REPEATED);
+                }
+            },
+        ];
     }
 
     public function messages(): array
