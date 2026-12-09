@@ -934,9 +934,11 @@ it('has no path writing an active loan status outside the ones that are accounte
         // RegisteredLoanWriter::write(), behind the Existing Loans Registration
         // wizard (its replay, always rolled back, and Confirm & Save): the
         // same case as ImportedLoanWriter above. A Loan::create() straight as
-        // `ongoing`, and the wizard has no collateral step, so the loan holds
-        // nothing when it becomes active and cannot be a second holder. A
-        // collateral step moves this line to the guarded list.
+        // `ongoing`, so the loan holds nothing at the moment it becomes
+        // active and cannot be a second holder. The wizard's collateral is
+        // pledged only AFTER the create, as its own pivot write through
+        // CollateralAttacher under the collateral locks, checked by
+        // CollateralPledgeGuard, so it is guarded there, not by this line.
         'app/Services/ExistingLoans/Registration/RegisteredLoanWriter.php:83 — \'status\' => \'ongoing\',',
         // release(): approved → released. Its lock is the first statement of the
         // transaction; the assertion runs at the end, after
