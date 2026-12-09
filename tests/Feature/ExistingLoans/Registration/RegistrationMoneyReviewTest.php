@@ -83,6 +83,70 @@ class RegistrationMoneyReviewTest extends TestCase
         $this->assertSame([28], array_values(array_unique(array_map(fn (string $date): int => (int) substr($date, 8, 2), $open))));
     }
 
+    /**
+     * A loan registered with no past payments, so a rebuild starts from the
+     * beginning: twelve ₱1,000.00 + ₱360.00 periods, the first unpaid.
+     */
+    private function registeredUnpaid(string $released, string $firstPayment): Loan
+    {
+        $id = $this->draft(['date_released' => $released, 'first_payment_date' => $firstPayment], payments: []);
+        $this->reconcile($id, ['principal' => '12000.00', 'interest' => '4320.00', 'penalty' => '0.00', 'insurance' => '0.00'])->assertOk();
+
+        return Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+    }
+
+    /** @return list<string> the due dates of the periods numbered after `$after` */
+    private function rebuiltDueDates(Loan $loan, int $after): array
+    {
+        return AmortizationSchedule::query()->where('loan_id', $loan->id)->where('period_number', '>', $after)
+            ->orderBy('period_number')->pluck('due_date')
+            ->map(fn ($date): string => $date->toDateString())->all();
+    }
+
+    /** @param  array<string, mixed>  $body */
+    private function applyAdjustment(Loan $loan, array $body): void
+    {
+        $id = $this->postJson("/api/loans/{$loan->id}/adjustments", $body)->assertCreated()->json('data.id');
+        $this->patchJson("/api/loan-adjustments/{$id}/approve")->assertOk();
+        $this->patchJson("/api/loan-adjustments/{$id}/apply")->assertOk();
+    }
+
+    public function test_a_rebuild_from_the_start_keeps_a_first_due_date_in_the_release_month(): void
+    {
+        // Released Nov 5, first paid Nov 30: due on the 30th, capped at a
+        // shorter month's end.
+        $loan = $this->registeredUnpaid('2026-11-05', '2026-11-30');
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'term_extension',
+            'new_values' => ['additional_terms' => 2],
+            'description' => 'Extend the term',
+        ]);
+
+        // No period was paid, so the whole schedule is made again.
+        $dates = $this->rebuiltDueDates($loan, 0);
+        $this->assertCount(14, $dates);
+        $this->assertSame(['2026-11-30', '2026-12-30', '2027-01-30', '2027-02-28', '2027-03-30'], array_slice($dates, 0, 5));
+        $this->assertSame('2027-12-30', $dates[13]);
+    }
+
+    public function test_a_rebuild_from_the_start_keeps_a_first_due_date_more_than_a_month_after_release(): void
+    {
+        // Released Oct 5, first paid Dec 5.
+        $loan = $this->registeredUnpaid('2026-10-05', '2026-12-05');
+
+        $this->applyAdjustment($loan, [
+            'adjustment_type' => 'restructure',
+            'new_values' => ['term' => 12],
+            'description' => 'Reschedule the outstanding balance',
+        ]);
+
+        $dates = $this->rebuiltDueDates($loan, 0);
+        $this->assertCount(12, $dates);
+        $this->assertSame(['2026-12-05', '2027-01-05', '2027-02-05'], array_slice($dates, 0, 3));
+        $this->assertSame('2027-11-05', $dates[11]);
+    }
+
     public function test_the_same_settings_fee_cant_be_picked_twice(): void
     {
         $fee = Fee::factory()->create(['name' => 'Credit Investigation Fee', 'type' => 'fixed', 'value' => 250]);
