@@ -7,7 +7,9 @@ use App\Models\Borrower;
 use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
 use App\Models\LoanProduct;
+use App\Models\User;
 use App\Services\Accounting\Money;
+use App\Services\ExistingLoans\LoanNumberDuplicates;
 use App\Services\AmortizationCalculatorService;
 use App\Services\LoanRateRange;
 use App\Services\LoanService;
@@ -48,9 +50,13 @@ final class RegistrationPlanner
     public function __construct(private readonly LoanService $loans) {}
 
     /**
+     * Every read of a draft (preview, reconciliation, adjustment, Confirm)
+     * goes through here, so a Loan No. another loan took after step 2 was
+     * saved is refused in words before anything is written.
+     *
      * @throws ValidationException when a required step is missing or no longer holds
      */
-    public function plan(ExistingLoanRegistration $registration): RegistrationPlan
+    public function plan(ExistingLoanRegistration $registration, User $user): RegistrationPlan
     {
         foreach (self::REQUIRED_STEPS as $step) {
             if ($registration->stepPayload($step) === null) {
@@ -65,6 +71,8 @@ final class RegistrationPlanner
             throw ValidationException::withMessages(['borrower_id' => ['Choose the member again: the member chosen is no longer on file or has no branch.']]);
         }
 
+        LoanNumberDuplicates::refuse((string) $details['external_loan_no'], $user);
+
         $product = LoanProduct::query()->find((int) $details['loan_product_id']);
 
         if ($product === null) {
@@ -77,6 +85,10 @@ final class RegistrationPlanner
         $adjusted = $registration->stepPayload('schedule') !== null && ($registration->stepPayload('schedule')['rows'] ?? null) !== null;
 
         $fees = $this->fees($registration);
+        self::assertFeesWithinPrincipal(
+            array_sum(array_map(static fn (array $fee): int => $fee['status'] === 'deducted' ? $fee['amount'] : 0, $fees)),
+            (int) Money::toCentavos((string) $details['principal_amount']),
+        );
         [$payments, $penalties] = $this->history($registration, $details, $rows);
 
         return new RegistrationPlan(
@@ -283,6 +295,24 @@ final class RegistrationPlanner
         }
 
         return [$payments, $penalties];
+    }
+
+    /**
+     * Fees deducted from the proceeds can't exceed the loan amount: checked
+     * on step 3 and again on every plan, so lowering the principal later can
+     * never store negative net proceeds.
+     *
+     * @throws ValidationException
+     */
+    public static function assertFeesWithinPrincipal(int $deducted, int $principal): void
+    {
+        if ($deducted > $principal) {
+            throw ValidationException::withMessages(['items' => [sprintf(
+                'The fees deducted from proceeds (%s) are more than the original loan amount (%s).',
+                Money::format($deducted),
+                Money::format($principal),
+            )]]);
+        }
     }
 
     /** "Jan 15, 2026". */

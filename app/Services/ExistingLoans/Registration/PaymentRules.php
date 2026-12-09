@@ -56,6 +56,22 @@ final class PaymentRules
             return ['period', sprintf('Period %d isn\'t on this loan\'s schedule.', $period)];
         }
 
+        $asOf = (string) ($details['as_of_date'] ?? '');
+
+        // Only a period due before the as-of date: from that date on, Lendy
+        // charges the penalties itself (imported_arrears_baseline), and the
+        // nightly run would overwrite an entered one.
+        if ($asOf !== '' && $dueDates[$period] >= $asOf) {
+            return ['period', sprintf(
+                $dueDates[$period] === $asOf
+                    ? 'Period %d falls due on %s, the balances-as-of date (%s). Lendy charges its penalties from then on.'
+                    : 'Period %d falls due on %s, after the balances-as-of date (%s). Lendy charges its penalties from then on.',
+                $period,
+                RegistrationPlanner::day($dueDates[$period]),
+                RegistrationPlanner::day($asOf),
+            )];
+        }
+
         if ($chargedOn < $dueDates[$period]) {
             return ['date', sprintf(
                 'A penalty on period %d can\'t be charged before the period fell due (%s).',
@@ -63,8 +79,6 @@ final class PaymentRules
                 RegistrationPlanner::day($dueDates[$period]),
             )];
         }
-
-        $asOf = (string) ($details['as_of_date'] ?? '');
 
         if ($asOf !== '' && $chargedOn > $asOf) {
             return ['date', sprintf(

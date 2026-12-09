@@ -182,7 +182,7 @@ final class RegistrationRegistrar
      */
     public function replay(ExistingLoanRegistration $registration, User $user): array
     {
-        $plan = $this->planner->plan($registration);
+        $plan = $this->planner->plan($registration, $user);
 
         return ['plan' => $plan, 'replay' => $this->replay->run($plan, $registration->id, $user, $this->adjustmentsOf($registration))];
     }
@@ -377,8 +377,7 @@ final class RegistrationRegistrar
             throw LoanWriteTransaction::conflict('This member changed while the loan was being saved. Reload and try again.');
         }
 
-        $plan = $this->planner->plan($registration);
-        LoanNumberDuplicates::refuse((string) $plan->details['external_loan_no'], $user);
+        $plan = $this->planner->plan($registration, $user);
 
         $replay = $this->replay->run($plan, $registration->id, $user, $this->adjustmentsOf($registration));
 
@@ -584,18 +583,12 @@ final class RegistrationRegistrar
             ];
         }
 
-        $principal = $details === null ? null : Money::toCentavos((string) $details['principal_amount']);
-
-        if ($principal !== null && $deducted > $principal) {
-            $errors['items'] = [sprintf(
-                'The fees deducted from proceeds (%s) are more than the original loan amount (%s).',
-                Money::format($deducted),
-                Money::format($principal),
-            )];
-        }
-
         if ($errors !== []) {
             throw ValidationException::withMessages($errors);
+        }
+
+        if ($details !== null) {
+            RegistrationPlanner::assertFeesWithinPrincipal($deducted, (int) Money::toCentavos((string) $details['principal_amount']));
         }
 
         return $stored;
