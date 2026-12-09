@@ -12,12 +12,14 @@ use App\Models\LoanAdjustment;
 use App\Models\LoanLedgerEntry;
 use App\Models\Repayment;
 use App\Models\ShareCapitalLedger;
+use App\Services\ExistingLoans\Registration\RegistrationReplay;
 use App\Services\Penalties\BracketRate;
 use App\Services\Penalties\PenaltyTerms;
 use Carbon\CarbonInterface;
 use Illuminate\Database\Eloquent\Collection as EloquentCollection;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 
 /**
@@ -216,14 +218,21 @@ final class LoanLedgerService
      */
     private function originalInterestCentavos(Loan $loan, EloquentCollection $schedules, EloquentCollection $adjustments, EloquentCollection $debits): int
     {
+        // A registered existing loan was released with the schedule it was
+        // registered with (the wizard's adjusted schedule, else the engine's),
+        // before its interest reconciliation, which its own Ledger line
+        // states. Never rebuilt by the engine: step 4 may have changed it.
+        $registered = $this->registrationHistory($loan)['schedule_interest'] ?? null;
+
+        if ($registered !== null) {
+            return $registered;
+        }
+
         $firstRebuild = $adjustments->first(fn (LoanAdjustment $a) => in_array($a->adjustment_type, self::REBUILD_TYPES, true));
 
         if ($firstRebuild === null && $loan->restructured_at === null) {
-            // A registered loan's interest reconciliation moved its open
-            // periods' interest: its own Ledger line states it.
             return $schedules->sum(fn (AmortizationSchedule $s): int => $this->centavos($s->interest_due))
-                - $debits->sum(fn (LoanLedgerEntry $e): int => $this->centavos($e->amount))
-                - ($this->registrationHistory($loan)['reconciled']['interest'] ?? 0);
+                - $debits->sum(fn (LoanLedgerEntry $e): int => $this->centavos($e->amount));
         }
 
         $original = $loan->replicate();
@@ -359,15 +368,11 @@ final class LoanLedgerService
      * Each period's penalty total less what was stated before Lendy, so what
      * is left is what Lendy charged: the penalties the cooperative's record
      * shows (their own `historical_penalty` lines), and the penalty
-     * reconciliation (its `reconciliation_adjustment` line).
-     *
-     * The reconciliation spread its difference over the open periods by what
-     * each still owed, and only its total is recorded. A period due before
-     * the as-of date is never charged by Lendy, so whatever it carries beyond
-     * its recorded penalties is the reconciliation's share. What is left of
-     * the difference comes off the later periods in period order, never
-     * taking one below zero; anything beyond that lands on the schedule's
-     * restated row (landOnTheSchedule()).
+     * reconciliation's share that landed on the period (its
+     * `reconciliation_adjustment` line; reconciledByPeriod()). A period due
+     * before the as-of date is never charged by Lendy, so it is left at zero;
+     * anything that doesn't add up lands on the schedule's restated row
+     * (landOnTheSchedule()).
      *
      * @param  Collection<int, AmortizationSchedule>  $ordered  the periods in period order
      * @param  array<int, int>  $charges  centavos by schedule id
@@ -377,29 +382,96 @@ final class LoanLedgerService
     private function lessStatedBeforeLendy(Loan $loan, Collection $ordered, array $charges, array $history): array
     {
         $baseline = $loan->imported_arrears_baseline === null ? null : Carbon::parse($loan->imported_arrears_baseline);
-        $reconciled = $history['reconciled']['penalty'];
 
         foreach ($ordered as $schedule) {
-            $charges[$schedule->id] -= $history['penalties_by_period'][(int) $schedule->period_number] ?? 0;
-
-            if (! AmortizationSchedule::isPenalisable($baseline, $schedule->due_date)) {
-                $reconciled -= $charges[$schedule->id];
-                $charges[$schedule->id] = 0;
-            }
-        }
-
-        foreach ($ordered as $schedule) {
-            if ($reconciled === 0) {
-                break;
-            }
-
-            $charged = $charges[$schedule->id];
-            $share = $reconciled > 0 ? min($reconciled, max(0, $charged)) : max($reconciled, min(0, $charged));
-            $charges[$schedule->id] -= $share;
-            $reconciled -= $share;
+            $period = (int) $schedule->period_number;
+            $charges[$schedule->id] = AmortizationSchedule::isPenalisable($baseline, $schedule->due_date)
+                ? max(0, $charges[$schedule->id]
+                    - ($history['penalties_by_period'][$period] ?? 0)
+                    - ($history['reconciled_by_period']['penalty'][$period] ?? 0))
+                : 0;
         }
 
         return $charges;
+    }
+
+    /**
+     * Where each documented reconciliation adjustment landed, by component and
+     * period number, in centavos: the registration replay's spread
+     * (RegistrationReplay::applyAdjustments()) laid again on the periods as
+     * registered. Each period starts from the schedule it was registered with
+     * (`$rows`), its penalties from the record and what the past payments
+     * paid on it; each adjustment, in the order it was documented, spreads
+     * over the periods still open by what each still owes of its component
+     * (RegistrationReplay::shares()), an increase with nothing owed going on
+     * the first open period. Only the total of each adjustment is recorded.
+     *
+     * @param  list<array<string, mixed>>  $rows  the registered schedule
+     * @param  EloquentCollection<int, HistoricalPayment>  $payments
+     * @param  array<int, int>  $penaltiesByPeriod
+     * @param  EloquentCollection<int, ExistingLoanAdjustment>  $adjustments
+     * @return array<string, array<int, int>>
+     */
+    private function reconciledByPeriod(array $rows, EloquentCollection $payments, array $penaltiesByPeriod, EloquentCollection $adjustments): array
+    {
+        $periods = [];
+
+        foreach ($rows as $row) {
+            $n = (int) $row['period_number'];
+            $periods[$n] = [
+                'principal' => [$this->centavos($row['principal_due'] ?? 0), 0],
+                'interest' => [$this->centavos($row['interest_due'] ?? 0), 0],
+                'penalty' => [$penaltiesByPeriod[$n] ?? 0, 0],
+            ];
+        }
+
+        foreach ($payments as $payment) {
+            foreach ((array) $payment->allocations as $allocation) {
+                $n = (int) ($allocation['period_number'] ?? 0);
+
+                foreach (['principal', 'interest', 'penalty'] as $component) {
+                    if (isset($periods[$n])) {
+                        $periods[$n][$component][1] += $this->centavos($allocation[$component] ?? 0);
+                    }
+                }
+            }
+        }
+
+        ksort($periods);
+        $settled = static fn (array $p): bool => $p['principal'][1] >= $p['principal'][0]
+            && $p['interest'][1] >= $p['interest'][0]
+            && $p['penalty'][1] >= $p['penalty'][0];
+        $open = array_keys(array_filter($periods, static fn (array $p): bool => ! $settled($p)));
+        $landed = ['principal' => [], 'interest' => [], 'penalty' => []];
+
+        foreach ($adjustments as $adjustment) {
+            $component = $adjustment->component;
+            $difference = $this->centavos($adjustment->difference);
+
+            if ($difference === 0 || ! isset($landed[$component]) || $open === []) {
+                continue;
+            }
+
+            $unpaid = array_map(static fn (int $n): int => max(0, $periods[$n][$component][0] - $periods[$n][$component][1]), $open);
+
+            if (array_sum($unpaid) === 0) {
+                if ($difference < 0) {
+                    continue;
+                }
+
+                $unpaid[0] = 1;
+            }
+
+            foreach (RegistrationReplay::shares($difference, $unpaid) as $i => $share) {
+                $n = $open[$i];
+                $periods[$n][$component][0] += $share;
+                $landed[$component][$n] = ($landed[$component][$n] ?? 0) + $share;
+            }
+
+            $open = array_values(array_filter($open, static fn (int $n): bool => ! $settled($periods[$n])));
+        }
+
+        return $landed;
     }
 
     /**
@@ -573,13 +645,41 @@ final class LoanLedgerService
             $reconciled[$adjustment->component] += $this->centavos($adjustment->difference);
         }
 
+        $payments = HistoricalPayment::query()->where('loan_id', $loan->id)->orderBy('sequence')->get();
+        $rows = $this->registeredScheduleRows((int) $loan->registration_id);
+
         return $this->histories[$loan->id] = [
-            'payments' => HistoricalPayment::query()->where('loan_id', $loan->id)->orderBy('sequence')->get(),
+            'payments' => $payments,
             'penalties' => $penalties,
             'penalties_by_period' => $byPeriod,
             'adjustments' => $adjustments,
             'reconciled' => $reconciled,
+            'reconciled_by_period' => $this->reconciledByPeriod($rows, $payments, $byPeriod, $adjustments),
+            'schedule_interest' => $rows === [] ? null : array_sum(array_map(fn (array $row): int => $this->centavos($row['interest_due'] ?? 0), $rows)),
         ];
+    }
+
+    /**
+     * The schedule a registered existing loan was registered with: the
+     * wizard's adjusted rows (step 4) when saved, else the release engine's,
+     * before any reconciliation adjustment. Empty when the registration holds
+     * neither.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function registeredScheduleRows(int $registrationId): array
+    {
+        $registration = DB::table('existing_loan_registrations')->where('id', $registrationId)->first(['payload', 'original_schedule']);
+
+        if ($registration === null) {
+            return [];
+        }
+
+        $payload = (array) json_decode((string) $registration->payload, true);
+        $rows = $payload['schedule']['rows'] ?? null;
+        $rows = is_array($rows) ? $rows : json_decode((string) $registration->original_schedule, true);
+
+        return is_array($rows) ? array_values(array_filter($rows, 'is_array')) : [];
     }
 
     /**
