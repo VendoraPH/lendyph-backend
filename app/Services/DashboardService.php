@@ -234,8 +234,10 @@ class DashboardService
                 'amortization_schedules.id',
                 'amortization_schedules.loan_id',
                 DB::raw(ReportService::LENDY_DUE_SQL.' as total_due'),
-                // Past payments are split into principal first, so what they
-                // paid comes off the principal paid, then the interest paid.
+                // What past payments paid on the period (principal and
+                // interest as one figure) comes off the principal paid, never
+                // below zero, and the rest off the interest paid. The item
+                // reads only their sum, which is exact either way.
                 DB::raw('GREATEST(amortization_schedules.principal_paid - COALESCE(historical_paid.principal_interest, 0), 0) as principal_paid'),
                 DB::raw('amortization_schedules.interest_paid - GREATEST(COALESCE(historical_paid.principal_interest, 0) - amortization_schedules.principal_paid, 0) as interest_paid'),
                 DB::raw('amortization_schedules.penalty_paid - COALESCE(historical_paid.penalty, 0) as penalty_paid'),

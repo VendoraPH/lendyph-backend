@@ -68,6 +68,21 @@ class RegisteredLoanBuildUpAndWordingTest extends TestCase
         $this->assertSame(0, DB::table('accounting_journals')->count());
     }
 
+    public function test_a_non_members_build_up_loan_reads_its_past_excess_as_the_engine_would(): void
+    {
+        $loan = $this->registered();
+        DB::table('loans')->where('id', $loan->id)->update(['scb_amount' => 100]);
+        DB::table('borrowers')->where('id', $loan->borrower_id)->update(['status' => 'pending']);
+        DB::table('historical_payments')->where('loan_id', $loan->id)->update(['amount' => 1460, 'overpayment' => 100]);
+
+        $history = $this->getJson("/api/loans/{$loan->id}/repayments")->assertOk()->json('historical_payments');
+        $this->assertSame(['0.00', '100.00'], [$history[0]['build_up'], $history[0]['overpayment']]);
+
+        $statement = $this->getJson("/api/reports/statement-of-account/{$loan->id}")->assertOk()->json('data');
+        $this->assertSame(0.0, (float) $statement['summary']['build_up_paid']);
+        $this->assertSame(1000.0, (float) $statement['summary']['overpayment_paid']);
+    }
+
     public function test_an_ordinary_loans_past_excess_stays_an_overpayment(): void
     {
         $loan = $this->registered();
