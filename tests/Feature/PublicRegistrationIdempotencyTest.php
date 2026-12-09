@@ -11,6 +11,7 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Str;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 
 /**
  * A lost response must not cost the applicant their registration.
@@ -22,7 +23,7 @@ use Tests\TestCase;
  * frontend caches the created borrower, but only once it has SEEN a response,
  * so the key has to travel with the request instead.
  */
-uses(TestCase::class);
+uses(TestCase::class, AddsMemberValidIds::class);
 
 beforeEach(function () {
     $this->branch = Branch::first();
@@ -233,7 +234,7 @@ it('does not let an authenticated operator claim a pending applicant with their 
 
     $applicantId = $applicant->json('data.id');
 
-    $response = $this->actingAs($this->admin)->postJson('/api/borrowers', [
+    $response = $this->actingAs($this->admin)->postJson('/api/borrowers', $this->withValidId([
         'status' => 'active',
         'branch_id' => $this->branch->id,
         'first_name' => 'Operator',
@@ -247,7 +248,7 @@ it('does not let an authenticated operator claim a pending applicant with their 
         'address' => '12 Mabini St',
         'city' => 'Butuan',
         'province' => 'Agusan del Norte',
-    ])->assertCreated();
+    ]))->assertCreated();
 
     expect($response->json('data.id'))->not->toBe($applicantId);
     expect(Borrower::find($applicantId)->status)->toBe('pending');

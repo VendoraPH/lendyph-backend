@@ -9,9 +9,12 @@ use App\Rules\NoDuplicateBorrower;
 use App\Services\BorrowerSubmissionTokenService;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchWriteGuard;
+use App\Services\ValidIdService;
+use Closure;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\Rule;
+use Illuminate\Validation\Validator;
 
 class StoreBorrowerRequest extends FormRequest
 {
@@ -26,6 +29,12 @@ class StoreBorrowerRequest extends FormRequest
     private ?Borrower $existingRegistration = null;
 
     private bool $existingRegistrationResolved = false;
+
+    /**
+     * Whether a signed-in create must carry the new member's valid IDs
+     * (requiresValidIds()). Only the online application hand-off turns it off.
+     */
+    private bool $validIdsRequired = true;
 
     public function authorize(): bool
     {
@@ -90,6 +99,42 @@ class StoreBorrowerRequest extends FormRequest
         return $this->existingRegistration;
     }
 
+    /**
+     * For the online application hand-off (LoanOrigination\HandOff\
+     * ApplicantMember), which builds this request itself: its member is a
+     * pending registration whose ID is filed from the application's own
+     * documents in the hand-off's next step, and approving the registration
+     * still needs one.
+     */
+    public function withoutValidIds(): static
+    {
+        $this->validIdsRequired = false;
+
+        return $this;
+    }
+
+    /**
+     * Staff Add Member needs at least one valid ID, with its type, number and
+     * picture, sent with the create (ClickUp 14zfbg0fyd8, Arvin 2026-12-09:
+     * "Required for new members"). A public registration (anonymous) keeps its
+     * own rule: approving it needs one. Edits, Data Import and the hand-off
+     * never require one.
+     */
+    public function requiresValidIds(): bool
+    {
+        return $this->validIdsRequired && $this->user() !== null;
+    }
+
+    /**
+     * The validated IDs a staff create carries, files included.
+     *
+     * @return list<array<string, mixed>>
+     */
+    public function validIds(): array
+    {
+        return $this->requiresValidIds() ? array_values($this->validated(ValidIdService::NEW_MEMBER_FIELD, [])) : [];
+    }
+
     public function rules(): array
     {
         $firstNameRules = ['required', 'string', 'max:255'];
@@ -143,12 +188,37 @@ class StoreBorrowerRequest extends FormRequest
             $rules['status'] = ['required', Rule::in(['pending'])];
         }
 
+        if ($this->requiresValidIds()) {
+            $rules = array_merge($rules, ValidIdService::newMemberRules());
+        }
+
         return $rules;
+    }
+
+    /**
+     * A staff create may not list one ID twice (ValidIdService::repeatedRows()):
+     * refused on the repeated row's number.
+     *
+     * @return list<Closure(Validator): void>
+     */
+    public function after(): array
+    {
+        if (! $this->requiresValidIds()) {
+            return [];
+        }
+
+        return [
+            function (Validator $validator): void {
+                foreach (ValidIdService::repeatedRows($this->input(ValidIdService::NEW_MEMBER_FIELD)) as $row) {
+                    $validator->errors()->add(ValidIdService::NEW_MEMBER_FIELD.".{$row}.id_number", ValidIdService::NEW_MEMBER_REPEATED);
+                }
+            },
+        ];
     }
 
     public function messages(): array
     {
-        return $this->borrowerMessages();
+        return array_merge($this->borrowerMessages(), ValidIdService::newMemberMessages());
     }
 
     /**

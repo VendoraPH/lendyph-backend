@@ -105,7 +105,7 @@ class LoanDeductionsPreviewTest extends TestCase
         $data = $this->getJson("/api/loans/{$this->draftLoan()->id}/deductions-preview")->assertOk()->json('data');
 
         $this->assertEqualsCanonicalizing(
-            ['deductions', 'total_deductions', 'net_proceeds', 'provisional'],
+            ['deductions', 'total_deductions', 'net_proceeds', 'insurance_in_deductions', 'provisional'],
             array_keys($data),
         );
     }

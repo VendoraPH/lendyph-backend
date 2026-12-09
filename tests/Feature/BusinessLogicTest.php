@@ -8,11 +8,12 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use Illuminate\Support\Facades\Artisan;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 class BusinessLogicTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     protected function setUp(): void
     {
@@ -402,7 +403,7 @@ class BusinessLogicTest extends TestCase
 
     public function test_spouse_fields_saved_on_create(): void
     {
-        $response = $this->postJson('/api/borrowers', [
+        $response = $this->postJson('/api/borrowers', $this->withValidId([
             'first_name' => 'Maria',
             'last_name' => 'Santos',
             'branch_id' => $this->branch->id,
@@ -416,7 +417,7 @@ class BusinessLogicTest extends TestCase
             'city' => 'Butuan',
             'province' => 'Agusan del Norte',
             'contact_number' => '09170000222',
-        ]);
+        ]));
 
         $response->assertCreated();
         $this->assertDatabaseHas('borrowers', [

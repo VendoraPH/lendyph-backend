@@ -58,6 +58,7 @@ final class ApplicantMember
         $form = StoreBorrowerRequest::create('/api/borrowers', 'POST', $attributes);
         $form->setContainer(app())->setRedirector(app(Redirector::class));
         $form->setUserResolver(fn () => $user);
+        $form->withoutValidIds();
         $form->validateResolved();
 
         return $this->registration->createBorrower($form);

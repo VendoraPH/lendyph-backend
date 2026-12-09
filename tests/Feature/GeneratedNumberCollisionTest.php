@@ -29,6 +29,7 @@ use PDOException;
 use PHPUnit\Framework\Attributes\DataProvider;
 use ReflectionProperty;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
@@ -39,7 +40,7 @@ use Tests\Traits\SetupLendyPH;
  */
 class GeneratedNumberCollisionTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     /**
      * Opted out of the per-test transaction, as LoanWriteCollisionTest is:
@@ -560,6 +561,7 @@ class GeneratedNumberCollisionTest extends TestCase
             'branch_id' => $this->branch->id,
             ...$extra,
         ];
+        $payload = $this->withValidId($payload);
 
         return fn (): TestResponse => $this->postJson('/api/borrowers', $payload);
     }

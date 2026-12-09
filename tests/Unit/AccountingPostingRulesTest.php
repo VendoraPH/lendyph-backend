@@ -716,6 +716,23 @@ class AccountingPostingRulesTest extends TestCase
     }
 
     /**
+     * The insurance premium is the one name the books credit to 2040, in any
+     * case or spacing (task 14zfbg0fydy, D5a); the disclosure and the release
+     * dialog's single-premium guard read it by the same rule.
+     */
+    public function test_the_insurance_premium_is_the_name_the_books_credit_to_insurance_premium_payable(): void
+    {
+        foreach (['Insurance Premium', 'insurance  premium', ' INSURANCE PREMIUM '] as $name) {
+            $this->assertTrue(PostingRules::isInsurancePremium($name), "\"{$name}\" is not read as the premium.");
+            $this->assertSame(PostingRules::INSURANCE_PREMIUM_ROLE, PostingRules::deductionRoleFor($name));
+        }
+
+        foreach (['Credit Life Insurance', 'Insurance', 'Premium', 'Processing Fee'] as $name) {
+            $this->assertFalse(PostingRules::isInsurancePremium($name), "\"{$name}\" is read as the premium.");
+        }
+    }
+
+    /**
      * The lines a release posts for typical item lists: debit the gross,
      * credit the net, then each role its share in a fixed order — processing
      * fee income (with whatever no item explains), service fee income,

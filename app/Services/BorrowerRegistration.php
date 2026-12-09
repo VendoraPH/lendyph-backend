@@ -5,8 +5,11 @@ namespace App\Services;
 use App\Http\Requests\Borrower\StoreBorrowerRequest;
 use App\Models\Borrower;
 use App\Rules\NoDuplicateBorrower;
+use Closure;
 use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Support\Facades\Storage;
 use Illuminate\Support\Facades\Validator;
+use Throwable;
 
 /**
  * The one way a member is created from a validated StoreBorrowerRequest:
@@ -23,7 +26,52 @@ use Illuminate\Support\Facades\Validator;
  */
 final class BorrowerRegistration
 {
-    public function __construct(private readonly BorrowerDuplicateDetector $duplicates) {}
+    public function __construct(
+        private readonly BorrowerDuplicateDetector $duplicates,
+        private readonly ValidIdService $validIds,
+    ) {}
+
+    /**
+     * Staff Add Member: the member and the valid IDs the request carries
+     * (StoreBorrowerRequest::validIds()), stored together in the create's one
+     * transaction, so a failed file or row leaves no member behind.
+     *
+     * The disk has no rollback, so every file written is tracked: a create
+     * that fails deletes them all, and one that succeeds after a retry
+     * (GeneratedNumberWrite tries again on a member code collision) deletes
+     * the files its rolled-back tries wrote.
+     */
+    public function createWithValidIds(StoreBorrowerRequest $request): Borrower
+    {
+        $ids = $request->validIds();
+        $written = [];
+        $kept = [];
+
+        try {
+            $borrower = $this->createBorrower($request, function (Borrower $borrower) use ($ids, &$written, &$kept): void {
+                $paths = [];
+
+                try {
+                    $this->validIds->storeForNewMember($borrower, $ids, $paths);
+                } finally {
+                    array_push($written, ...$paths);
+                }
+
+                $kept = $paths;
+            });
+        } catch (Throwable $e) {
+            Storage::disk('private')->delete($written);
+
+            throw $e;
+        }
+
+        $orphans = array_values(array_diff($written, $kept));
+        if ($orphans !== []) {
+            Storage::disk('private')->delete($orphans);
+        }
+
+        return $borrower;
+    }
 
     /**
      * Inserts the borrower, settling a retry race against the unique index.
@@ -32,10 +80,12 @@ final class BorrowerRegistration
      * reach the insert. `borrowers.registration_uuid` is unique, so the index —
      * not the read — is what decides which one wins; the loser reads the
      * winner's row back rather than failing.
+     *
+     * @param  (Closure(Borrower): void)|null  $afterInsert  runs inside the create's transaction, once the member is saved
      */
-    public function createBorrower(StoreBorrowerRequest $request): Borrower
+    public function createBorrower(StoreBorrowerRequest $request, ?Closure $afterInsert = null): Borrower
     {
-        $attributes = $request->safe()->except('force');
+        $attributes = $request->safe()->except(['force', ValidIdService::NEW_MEMBER_FIELD]);
 
         // Staff creating a member makes them a member today (CDA design §1):
         // the membership date is today in Manila, and Borrower::booted() gives
@@ -54,7 +104,7 @@ final class BorrowerRegistration
             // takes the same `borrower_code` or the two deadlock; 409 if it keeps
             // happening.
             return GeneratedNumberWrite::run(
-                fn (): Borrower => $this->insertAfterDuplicateCheck($request, $attributes, $key),
+                fn (): Borrower => $this->insertAfterDuplicateCheck($request, $attributes, $key, $afterInsert),
                 GeneratedNumberWrite::MEMBER_CONFLICT,
             );
         } catch (UniqueConstraintViolationException $e) {
@@ -90,7 +140,7 @@ final class BorrowerRegistration
             unset($attributes['registration_uuid']);
 
             return GeneratedNumberWrite::run(
-                fn (): Borrower => $this->insertAfterDuplicateCheck($request, $attributes, null),
+                fn (): Borrower => $this->insertAfterDuplicateCheck($request, $attributes, null, $afterInsert),
                 GeneratedNumberWrite::MEMBER_CONFLICT,
             );
         }
@@ -101,8 +151,9 @@ final class BorrowerRegistration
      * staff create it refuses, a public registration it links.
      *
      * @param  array<string, mixed>  $attributes
+     * @param  (Closure(Borrower): void)|null  $afterInsert
      */
-    private function insertAfterDuplicateCheck(StoreBorrowerRequest $request, array $attributes, ?string $key): Borrower
+    private function insertAfterDuplicateCheck(StoreBorrowerRequest $request, array $attributes, ?string $key, ?Closure $afterInsert): Borrower
     {
         $possibleDuplicate = $this->checkDuplicateUnderLock($request, $key);
 
@@ -117,6 +168,14 @@ final class BorrowerRegistration
         }
 
         $borrower->save();
+
+        // In GeneratedNumberWrite's transaction, so a failure here undoes the
+        // member too. No savepoint of its own: a nested DB::transaction turns a
+        // lock wait timeout into a DeadlockException without its error code,
+        // which GeneratedNumberWrite would retry instead of answering 409.
+        if ($afterInsert !== null) {
+            $afterInsert($borrower);
+        }
 
         return $borrower;
     }
