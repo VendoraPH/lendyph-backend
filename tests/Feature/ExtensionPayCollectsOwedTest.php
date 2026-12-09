@@ -483,8 +483,9 @@ class ExtensionPayCollectsOwedTest extends TestCase
                 ?string $referenceNumber = null,
                 bool $postToBooks = true,
                 bool $preview = false,
+                bool $historical = false,
             ): Repayment {
-                $repayment = parent::recordRepaymentOnLockedLoan($loan, $amountPaid, $paymentDate, $user, $remarks, $method, $referenceNumber, $postToBooks, $preview);
+                $repayment = parent::recordRepaymentOnLockedLoan($loan, $amountPaid, $paymentDate, $user, $remarks, $method, $referenceNumber, $postToBooks, $preview, $historical);
                 ($this->misreport)($repayment);
 
                 return $repayment;
