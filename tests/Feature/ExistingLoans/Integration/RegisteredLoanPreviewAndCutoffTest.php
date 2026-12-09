@@ -79,6 +79,10 @@ class RegisteredLoanPreviewAndCutoffTest extends TestCase
             $this->postJson("/api/loans/{$loan->id}/repayments", ['amount_paid' => 1360, 'payment_date' => $day])
                 ->assertStatus(422)
                 ->assertJsonValidationErrors(['payment_date' => 'This loan was registered with its payments up to Dec 9, 2026. Record only payments made after that date.']);
+
+            $this->postJson("/api/loans/{$loan->id}/repayments/preview", ['amount_paid' => 1360, 'payment_date' => $day])
+                ->assertStatus(422)
+                ->assertJsonValidationErrors(['payment_date' => 'This loan was registered with its payments up to Dec 9, 2026. Record only payments made after that date.']);
         }
 
         $this->assertSame(0, Repayment::query()->where('loan_id', $loan->id)->count());
