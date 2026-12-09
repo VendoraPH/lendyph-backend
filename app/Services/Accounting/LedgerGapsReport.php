@@ -30,7 +30,13 @@ use Illuminate\Support\LazyCollection;
  *
  * One row per event, each kind read from its own lending table:
  *
- * - `release`: an ever-released loan with no `loan_release` journal;
+ * - `release`: an ever-released loan with no `loan_release` journal. A
+ *   registered existing loan (the Existing Loans wizard, plan §3.5) is
+ *   listed as one, with whether its opening position posted: an
+ *   `existing_loan` journal (`opening_position` `posted`), already in the
+ *   finalised opening balances (`in_opening_balances`), or nothing posted
+ *   because it was registered before the opening balances were finalised
+ *   (`not_posted`), for the accountant to bring into the books;
  * - `collection`: a posted (not voided) payment with no `loan_collection`
  *   journal. A voided one that posted nothing moved no money on the books;
  * - `build_up`: a payment whose collection journal holds its share capital
@@ -97,8 +103,22 @@ final class LedgerGapsReport
         WHEN TRIM(COALESCE(l.external_loan_no, '')) <> '' THEN l.external_loan_no
         ELSE l.application_number END";
 
-    /** Whether a part's loan came in through the CSV importer (Loan::isImported()). */
-    private const IMPORTED_LOAN = '(l.external_loan_no IS NOT NULL OR l.imported_arrears_baseline IS NOT NULL)';
+    /**
+     * Whether a part's loan came in through the CSV importer or the Add
+     * Existing Loan quick entry (Loan::isImported()), never a registered
+     * existing loan, which reads as registered.
+     */
+    private const IMPORTED_LOAN = "((l.external_loan_no IS NOT NULL OR l.imported_arrears_baseline IS NOT NULL) AND l.registration_source <> 'existing_loan')";
+
+    /** Whether a part's loan is a registered existing loan (Loan::isRegisteredExisting()). */
+    private const REGISTERED_LOAN = "(l.registration_source = 'existing_loan')";
+
+    /** A registered existing loan's opening position in words (`opening_position`). */
+    public const OPENING_POSITION_LABELS = [
+        'posted' => 'Opening position posted',
+        'in_opening_balances' => 'Already in the opening balances',
+        'not_posted' => 'Not posted: registered before the opening balances were finalised',
+    ];
 
     /**
      * Whether a share capital entry came in through the CSV importer's share
@@ -325,8 +345,22 @@ final class LedgerGapsReport
             ->selectRaw('DATE(l.released_at) AS event_date, l.branch_id, l.borrower_id')
             ->selectRaw('CAST(ROUND(l.principal_amount * 100) AS SIGNED) AS amount')
             ->selectRaw("'none' AS posted")
-            ->selectRaw("CASE WHEN l.external_loan_no IS NOT NULL OR l.imported_arrears_baseline IS NOT NULL THEN 'imported'
+            ->selectRaw('CASE WHEN '.self::REGISTERED_LOAN." THEN CASE
+                    WHEN EXISTS ({$this->openingPositionSql()}) THEN 'registered_posted'
+                    WHEN EXISTS (SELECT 1 FROM existing_loan_registrations e WHERE e.id = l.registration_id AND e.in_opening_balances = 1) THEN 'registered_in_opening'
+                    ELSE 'registered_unposted' END
+                WHEN l.external_loan_no IS NOT NULL OR l.imported_arrears_baseline IS NOT NULL THEN 'imported'
                 WHEN l.source_loan_id IS NOT NULL THEN 'restructure' ELSE NULL END AS detail");
+    }
+
+    /** A registered existing loan's `existing_loan` opening position journal, posted or reversed. */
+    private function openingPositionSql(): string
+    {
+        return sprintf(
+            "SELECT 1 FROM accounting_journals oj WHERE oj.postable_type = '%s' AND oj.postable_id = l.id AND oj.source = 'existing_loan' AND oj.status IN ('%s')",
+            addslashes(Loan::class),
+            implode("', '", AccountingJournal::HISTORICAL_STATUSES),
+        );
     }
 
     private function selectCollection(): Builder
@@ -501,8 +535,22 @@ final class LedgerGapsReport
                 'posted' => $row->posted,
                 'reason' => $this->reason($row->kind, $row->detail, $accounts),
                 'imported' => (bool) $row->imported,
+                'registered' => self::registeredOpening($row) !== null,
+                'opening_position' => self::registeredOpening($row),
+                'opening_position_label' => self::OPENING_POSITION_LABELS[self::registeredOpening($row)] ?? null,
             ];
         })->values()->all();
+    }
+
+    /** A registered existing loan's release row's `opening_position`, else null. */
+    private static function registeredOpening(object $row): ?string
+    {
+        return match ($row->kind === 'release' ? $row->detail : null) {
+            'registered_posted' => 'posted',
+            'registered_in_opening' => 'in_opening_balances',
+            'registered_unposted' => 'not_posted',
+            default => null,
+        };
     }
 
     /** @param  array{held: string|null, equity: string|null}  $accounts */
@@ -511,6 +559,9 @@ final class LedgerGapsReport
         return match ($kind) {
             'release' => match ($detail) {
                 'imported' => 'Imported loan, released under the old books: no loan release journal.',
+                'registered_posted' => 'Registered existing loan, released under the old books: its opening position posted, no loan release journal.',
+                'registered_in_opening' => 'Registered existing loan, released under the old books: its balance is already in the opening balances, so nothing posted.',
+                'registered_unposted' => 'Registered existing loan, registered before the opening balances were finalised: nothing posted. Include its balance in the opening balances, or post it with a journal entry.',
                 'restructure' => 'Restructure released with no loan release journal.',
                 default => 'Released with no loan release journal.',
             },

@@ -523,12 +523,54 @@ final class ContractRecordBuilder
 
     /**
      * Each loan's latest posted payment on or before the reference date (the
-     * aging's last payment), the latest recorded when two share the date.
+     * aging's last payment), the latest recorded when two share the date. A
+     * registered existing loan's past payments count too (Existing Loans plan
+     * §6.1): the latest of them and Lendy's own, Lendy's winning a tie.
      *
      * @param  list<int>  $ids
      * @return array<int, object{payment_date: string, amount_paid: string}>
      */
     private function lastPayments(array $ids): array
+    {
+        $posted = $this->lastPostedPayments($ids);
+
+        foreach ($this->lastHistoricalPayments($ids) as $loanId => $historical) {
+            $lendy = $posted[$loanId] ?? null;
+
+            if ($lendy === null || substr((string) $historical->payment_date, 0, 10) > substr((string) $lendy->payment_date, 0, 10)) {
+                $posted[$loanId] = $historical;
+            }
+        }
+
+        return $posted;
+    }
+
+    /**
+     * A registered existing loan's latest past payment on or before the
+     * reference date, the last in payment order when two share the date.
+     *
+     * @param  list<int>  $ids
+     * @return array<int, object{payment_date: string, amount_paid: string}>
+     */
+    private function lastHistoricalPayments(array $ids): array
+    {
+        return DB::table('historical_payments')
+            ->join('loans', 'loans.id', '=', 'historical_payments.loan_id')
+            ->whereIn('historical_payments.loan_id', $ids)
+            ->where('loans.registration_source', Loan::REGISTRATION_SOURCE_EXISTING_LOAN)
+            ->whereDate('historical_payments.payment_date', '<=', $this->context->reference->toDateString())
+            ->orderBy('historical_payments.payment_date')
+            ->orderBy('historical_payments.sequence')
+            ->get(['historical_payments.loan_id', 'historical_payments.payment_date', 'historical_payments.amount as amount_paid'])
+            ->keyBy('loan_id')
+            ->all();
+    }
+
+    /**
+     * @param  list<int>  $ids
+     * @return array<int, object{payment_date: string, amount_paid: string}>
+     */
+    private function lastPostedPayments(array $ids): array
     {
         $latest = DB::table('repayments')
             ->whereIn('loan_id', $ids)
