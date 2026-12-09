@@ -151,7 +151,8 @@ class RateLimiterDeadlockTest extends TestCase
         }
 
         $this->getJson('/deadlock-probe')->assertTooManyRequests();
-        $this->assertSame(self::PROBE_LIMIT, $this->probeHits());
+        // The refused try is counted too: the throttle counts first, then checks.
+        $this->assertSame(self::PROBE_LIMIT + 1, $this->probeHits());
         $this->assertSame(self::PROBE_LIMIT, $this->probeRuns);
     }
 
@@ -256,15 +257,23 @@ class RateLimiterDeadlockTest extends TestCase
         $this->assertSame(0, $this->probeRuns);
     }
 
-    public function test_a_contended_reset_before_the_controller_answers_409(): void
+    /**
+     * The framework reset a counter left without its timer before checking it.
+     * Counting first, a try never resets a counter (a reset between two tries
+     * could drop the other's hit): it counts and is refused, and nothing is
+     * deleted for a contended delete to fail on.
+     */
+    public function test_a_counter_left_without_its_timer_is_never_reset_by_a_try(): void
     {
         $key = md5('deadlock-probe'.'probe');
         RateLimiter::increment($key, 60, self::PROBE_LIMIT);
         $this->limiterCache->forget($key.':timer');
-        DeadlockingDatabaseStore::failNext('forget', ...array_fill(0, RateLimiterStore::MAX_TRIES, DeadlockingDatabaseStore::DEADLOCK));
+        DeadlockingDatabaseStore::reset();
 
-        $this->getJson('/deadlock-probe')->assertStatus(409)->assertJsonPath('message', RateLimiterStore::BUSY_MESSAGE);
+        $this->getJson('/deadlock-probe')->assertTooManyRequests();
 
+        $this->assertSame(0, DeadlockingDatabaseStore::$calls['forget'] ?? 0);
+        $this->assertSame(self::PROBE_LIMIT + 1, $this->probeHits());
         $this->assertSame(0, $this->probeRuns);
     }
 
