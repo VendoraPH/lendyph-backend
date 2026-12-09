@@ -311,6 +311,15 @@ class RoleAndPermissionSeeder extends Seeder
             // grants them on the already-migrated deployments.
             'cic:view', 'cic:prepare', 'cic:submit', 'cic:review', 'cic:settings',
 
+            // Existing Loans Registration (plan §2.7, D12): the list, drafts
+            // and previews; drafting and registering (which also needs
+            // loans:create and borrowers:view); documented reconciliation
+            // adjustments; and the billing usage page. admin and super_admin
+            // only, through Permission::all() below; no other role lists them.
+            // Mirrors 2026_12_09_100500_add_existing_loans_permissions, which
+            // grants them on the already-migrated deployments.
+            'existing_loans:view', 'existing_loans:create', 'existing_loans:reconcile', 'usage:view',
+
             // Phase 6: self::PHASE6_PERMISSIONS (AMLA, executive dashboard,
             // branches, member transfer, inter-branch transfers, loan
             // origination).

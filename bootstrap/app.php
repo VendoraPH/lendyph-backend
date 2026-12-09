@@ -4,6 +4,7 @@ use App\Http\Middleware\AllowAuthOrSubmissionToken;
 use App\Http\Middleware\BlockHiddenModules;
 use App\Http\Middleware\CheckTokenExpiry;
 use App\Http\Middleware\EnsureCicEnabled;
+use App\Http\Middleware\EnsureExistingLoansEnabled;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\OptionalSanctumAuth;
 use App\Http\Middleware\Portal\CheckPortalTokenExpiry;
@@ -206,6 +207,11 @@ return Application::configure(basePath: dirname(__DIR__))
         // and BlockHiddenModules, still ahead of SubstituteBindings, so no CIC
         // id is looked up while the module is off.
         $middleware->prependToPriorityList(SubstituteBindings::class, EnsureCicEnabled::class);
+
+        // The Existing Loans Registration wizard's switch
+        // (EXISTING_LOANS_ENABLED) answers 404 the same way, ahead of
+        // SubstituteBindings, so no registration id is looked up while it is off.
+        $middleware->prependToPriorityList(SubstituteBindings::class, EnsureExistingLoansEnabled::class);
 
         // An API guest is answered, never redirected. The framework default
         // sends every guest to route('login'), which this API-only app does

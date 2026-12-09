@@ -135,6 +135,9 @@ final class ImportedLoanWriter
             // Its principal ladder came from the exact engine
             // (LoanScheduleReconstructor::stubLoan()), so any rebuild matches.
             'schedule_rounding' => Loan::SCHEDULE_ROUNDING_EXACT,
+            // The Data Import's record, whichever way it arrives: the loans
+            // file or the Add Existing Loan quick entry (plan D1).
+            'registration_source' => Loan::REGISTRATION_SOURCE_CSV_IMPORT,
         ]);
 
         $now = now();

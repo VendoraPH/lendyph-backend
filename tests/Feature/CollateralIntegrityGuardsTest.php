@@ -931,23 +931,30 @@ it('has no path writing an active loan status outside the ones that are accounte
         // The moment either path learns to attach collateral, that stops
         // being true and this line has to move to the guarded list.
         'app/Services/CsvImport/ImportedLoanWriter.php:128 — \'status\' => \'ongoing\',',
+        // RegisteredLoanWriter::write(), behind the Existing Loans Registration
+        // wizard (its replay, always rolled back, and Confirm & Save): the
+        // same case as ImportedLoanWriter above. A Loan::create() straight as
+        // `ongoing`, and the wizard has no collateral step, so the loan holds
+        // nothing when it becomes active and cannot be a second holder. A
+        // collateral step moves this line to the guarded list.
+        'app/Services/ExistingLoans/Registration/RegisteredLoanWriter.php:83 — \'status\' => \'ongoing\',',
         // release(): approved → released. Its lock is the first statement of the
         // transaction; the assertion runs at the end, after
         // closeRestructuredSource() has taken any restructure source out of the
         // active set. The automatic accounting posting sits immediately BEFORE
         // that assertion, so the assertion is still the transaction's last
         // statement — which is what this entry is really asserting.
-        'app/Services/LoanService.php:1561 — \'status\' => \'released\',',
-        // voidRepayment(): completed → defaulted (a voided recovery, :1036) or
-        // ongoing/released (:1038). Both guarded before the status write, off a
+        'app/Services/LoanService.php:1562 — \'status\' => \'released\',',
+        // voidRepayment(): completed → defaulted (a voided recovery, :1052) or
+        // ongoing/released (:1054). Both guarded before the status write, off a
         // lock taken at the top of the transaction. The journal reversal is written before this
         // block and does not move either the lock or the assertion relative to
-        // the write. (Sorted as text, so :1038 comes before :418.)
-        'app/Services/RepaymentService.php:1036 — $loan->update([\'status\' => \'defaulted\']);',
-        'app/Services/RepaymentService.php:1038 — $loan->update([\'status\' => $remainingPayments > 0 ? \'ongoing\' : \'released\']);',
+        // the write. (Sorted as text, so :1054 comes before :430.)
+        'app/Services/RepaymentService.php:1052 — $loan->update([\'status\' => \'defaulted\']);',
+        'app/Services/RepaymentService.php:1054 — $loan->update([\'status\' => $remainingPayments > 0 ? \'ongoing\' : \'released\']);',
         // recordRepaymentOnLockedLoan(), which records every payment: released
         // → ongoing. Deliberately UNGUARDED — both are already active, so it
         // cannot add a holder.
-        'app/Services/RepaymentService.php:418 — $loan->update([\'status\' => \'ongoing\']);',
+        'app/Services/RepaymentService.php:430 — $loan->update([\'status\' => \'ongoing\']);',
     ], 'a new writer of an active loan status appeared; open its transaction with CollateralPledgeGuard::lockCollateralsOf() and call CollateralPledgeGuard::assertNoDoublePledge() before the write, or account for it here and say why it cannot add a second active holder');
 });
