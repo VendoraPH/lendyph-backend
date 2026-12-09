@@ -48,6 +48,12 @@ final class RegistrationRegistrar
 
     public const REGISTERED = 'This loan is already registered. Corrections go through the loan\'s adjustments.';
 
+    public const NO_LONGER_A_DRAFT = 'This draft was registered or discarded while you were changing it. Reload it to see where it stands.';
+
+    public const KEY_USED_ELSEWHERE = 'This Idempotency-Key was already used to register another loan. Save again with a new key.';
+
+    public const KEY_OTHER_ANSWER = 'This Idempotency-Key was already used with a different answer about the opening balances. Save again with a new key.';
+
     /** The unique index two registrations of the same Loan No. race on. */
     private const LOAN_NO_INDEX = 'loans_external_loan_no_unique';
 
@@ -153,6 +159,7 @@ final class RegistrationRegistrar
         }
 
         DB::transaction(function () use ($registration, $payload, $columns, $step, $user): void {
+            $registration = $this->lockedDraft($registration->id);
             $registration->fill([
                 ...$columns,
                 'payload' => $payload,
@@ -214,6 +221,7 @@ final class RegistrationRegistrar
         $recorded = (int) Money::toCentavos((string) $validated['recorded']);
 
         return DB::transaction(function () use ($registration, $component, $computed, $recorded, $validated, $document, $user): ExistingLoanAdjustment {
+            $registration = $this->lockedDraft($registration->id);
             $existing = ExistingLoanAdjustment::query()
                 ->where('registration_id', $registration->id)
                 ->where('component', $component)
@@ -272,6 +280,13 @@ final class RegistrationRegistrar
         $this->assertEditable($registration);
 
         DB::transaction(function () use ($registration, $adjustment, $user): void {
+            $registration = $this->lockedDraft($registration->id);
+            $adjustment = ExistingLoanAdjustment::query()
+                ->where('registration_id', $registration->id)
+                ->whereKey($adjustment->id)
+                ->lockForUpdate()
+                ->first() ?? throw LoanWriteTransaction::conflict(self::NO_LONGER_A_DRAFT);
+
             AuditLogService::log(
                 action: 'existing_loan_adjustment_removed',
                 auditable: $registration,
@@ -290,6 +305,7 @@ final class RegistrationRegistrar
         $this->assertEditable($registration);
 
         DB::transaction(function () use ($registration, $user): void {
+            $registration = $this->lockedDraft($registration->id);
             $registration->fill([
                 'status' => ExistingLoanRegistration::STATUS_DISCARDED,
                 'discarded_at' => Carbon::now(),
@@ -311,11 +327,13 @@ final class RegistrationRegistrar
      * draft queue on it), the member row, a fresh plan and replay held to the
      * confirmed figures, then the writes. A failure writes nothing.
      *
-     * @return Loan the registered loan (the earlier one, for a replayed key)
+     * @return array{loan: Loan, replayed: bool} the registered loan, and
+     *                                           whether it was registered earlier under this key (a repeat,
+     *                                           including one that waited on the first save's lock)
      *
      * @throws ValidationException|HttpResponseException
      */
-    public function register(ExistingLoanRegistration $registration, string $idempotencyKey, ?bool $inOpeningBalances, User $user): Loan
+    public function register(ExistingLoanRegistration $registration, string $idempotencyKey, ?bool $inOpeningBalances, User $user): array
     {
         if ($registration->status === ExistingLoanRegistration::STATUS_DISCARDED) {
             throw ValidationException::withMessages(['status' => [self::DISCARDED]]);
@@ -325,20 +343,13 @@ final class RegistrationRegistrar
             throw ValidationException::withMessages(['recorded' => [self::NOT_RECONCILED]]);
         }
 
-        if ($registration->isDraft() && $inOpeningBalances === null && $this->openingPosition->answerRequired()) {
-            throw ValidationException::withMessages(['in_opening_balances' => [sprintf(
-                'Say whether this loan\'s balance is already in the opening balances (as of %s).',
-                RegistrationPlanner::day((string) $this->openingPosition->finalisedAsOf()),
-            )]]);
-        }
-
         $memberId = (int) $registration->borrower_id;
         $branchId = (int) $registration->branch_id;
 
-        return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId): Loan {
+        return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId): array {
             try {
-                return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): Loan => LoanWriteTransaction::run(
-                    fn (): Loan => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId),
+                return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): array => LoanWriteTransaction::run(
+                    fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId),
                     racedUniqueIndex: self::LOAN_NO_INDEX,
                     conflictMessage: self::CONFLICT,
                 ));
@@ -354,20 +365,38 @@ final class RegistrationRegistrar
         });
     }
 
-    private function registerLocked(int $registrationId, string $key, ?bool $inOpeningBalances, User $user, int $memberId, int $branchId): Loan
+    /** @return array{loan: Loan, replayed: bool} */
+    private function registerLocked(int $registrationId, string $key, ?bool $inOpeningBalances, User $user, int $memberId, int $branchId): array
     {
         $registration = ExistingLoanRegistration::query()->whereKey($registrationId)->lockForUpdate()->firstOrFail();
 
         if ($registration->status === ExistingLoanRegistration::STATUS_REGISTERED) {
-            if (hash_equals((string) $registration->idempotency_key, $key)) {
-                return Loan::query()->findOrFail($registration->loan_id);
+            if (! hash_equals((string) $registration->idempotency_key, $key)) {
+                throw LoanWriteTransaction::conflict(self::alreadyRegistered($registration));
             }
 
-            throw LoanWriteTransaction::conflict(self::alreadyRegistered($registration));
+            // The key's body: a repeat must give the same answer.
+            if ($registration->in_opening_balances !== $inOpeningBalances) {
+                throw ValidationException::withMessages(['idempotency_key' => [self::KEY_OTHER_ANSWER]]);
+            }
+
+            return ['loan' => Loan::query()->findOrFail($registration->loan_id), 'replayed' => true];
         }
 
         if (! $registration->isDraft() || $registration->confirmed_figures === null) {
             throw LoanWriteTransaction::conflict('This draft changed while it was being saved. Reload and try again.');
+        }
+
+        // Locked on the unique index, so two drafts confirmed with one key
+        // queue here (or deadlock, which answers 409), never a 500.
+        $keyTaken = ExistingLoanRegistration::query()
+            ->where('idempotency_key', $key)
+            ->whereKeyNot($registration->id)
+            ->lockForUpdate()
+            ->exists();
+
+        if ($keyTaken) {
+            throw ValidationException::withMessages(['idempotency_key' => [self::KEY_USED_ELSEWHERE]]);
         }
 
         $member = Borrower::query()->whereKey($memberId)->lockForUpdate()
@@ -378,6 +407,11 @@ final class RegistrationRegistrar
         }
 
         $plan = $this->planner->plan($registration, $user);
+        $openingRefusal = $this->openingPosition->refusal($inOpeningBalances, $plan->releaseDate());
+
+        if ($openingRefusal !== null) {
+            throw ValidationException::withMessages(['in_opening_balances' => [$openingRefusal]]);
+        }
 
         $replay = $this->replay->run($plan, $registration->id, $user, $this->adjustmentsOf($registration));
 
@@ -406,8 +440,7 @@ final class RegistrationRegistrar
 
         $loan->refresh();
 
-        $posts = $inOpeningBalances === false && $this->openingPosition->answerRequired();
-        $journal = $posts
+        $journal = $this->openingPosition->posts($inOpeningBalances, $plan->releaseDate())
             ? $this->openingPosition->post($loan, (int) Money::toCentavos((string) $replay['figures']['outstanding_principal']), $plan->releaseDate(), $user)
             : null;
 
@@ -430,7 +463,24 @@ final class RegistrationRegistrar
             throw LoanWriteTransaction::conflict(self::BALANCES_CHANGED);
         }
 
-        return $loan;
+        return ['loan' => $loan, 'replayed' => false];
+    }
+
+    /**
+     * The draft re-read under its row lock, inside the caller's transaction:
+     * a draft registered or discarded since it was read answers 409.
+     *
+     * @throws HttpResponseException
+     */
+    private function lockedDraft(int $registrationId): ExistingLoanRegistration
+    {
+        $registration = ExistingLoanRegistration::query()->whereKey($registrationId)->lockForUpdate()->first();
+
+        if ($registration === null || ! $registration->isDraft()) {
+            throw LoanWriteTransaction::conflict(self::NO_LONGER_A_DRAFT);
+        }
+
+        return $registration;
     }
 
     public static function alreadyRegistered(ExistingLoanRegistration $registration): string
@@ -480,7 +530,9 @@ final class RegistrationRegistrar
         }
 
         if ($errors !== []) {
-            $registration->fill(['confirmed_figures' => null, 'recorded_figures' => null])->save();
+            DB::transaction(function () use ($registration): void {
+                $this->lockedDraft($registration->id)->fill(['confirmed_figures' => null, 'recorded_figures' => null])->save();
+            });
 
             throw new HttpResponseException(response()->json([
                 'message' => 'These balances don\'t match your record: '.implode(', ', $names).'.',
@@ -489,6 +541,7 @@ final class RegistrationRegistrar
         }
 
         DB::transaction(function () use ($registration, $validated, $figures, $user): void {
+            $registration = $this->lockedDraft($registration->id);
             $registration->fill([
                 'recorded_figures' => array_map(
                     static fn (string $value): string => ImportedLoanWriter::pesos((int) Money::toCentavos($value)),

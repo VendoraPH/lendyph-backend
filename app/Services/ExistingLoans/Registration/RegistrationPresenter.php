@@ -72,7 +72,7 @@ final class RegistrationPresenter
                 ->map(fn (ExistingLoanAdjustment $a): array => $this->adjustment($a))->all(),
             'registration_fee' => ImportedLoanWriter::pesos($this->billing->registrationFeeCentavos()),
             'opening_balances' => [
-                'answer_required' => $this->openingPosition->answerRequired(),
+                'answer_required' => $this->openingPosition->answerRequired($payload['details']['date_released'] ?? null),
                 'as_of' => $this->openingPosition->finalisedAsOf(),
             ],
             'in_opening_balances' => $registration->in_opening_balances,
@@ -206,7 +206,7 @@ final class RegistrationPresenter
             ],
             'registration_fee' => ImportedLoanWriter::pesos($this->billing->registrationFeeCentavos()),
             'opening_balances' => [
-                'answer_required' => $this->openingPosition->answerRequired(),
+                'answer_required' => $this->openingPosition->answerRequired($plan->releaseDate()),
                 'as_of' => $this->openingPosition->finalisedAsOf(),
             ],
         ];

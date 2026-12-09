@@ -313,10 +313,9 @@ class ExistingLoanRegistrationController extends Controller
             'in_opening_balances.boolean' => 'Answer yes or no: is this loan\'s balance already in the opening balances?',
         ])->validate();
 
-        $replayed = $found->status === ExistingLoanRegistration::STATUS_REGISTERED;
         $answer = $validated['in_opening_balances'] ?? null;
 
-        $loan = $this->registrar->register(
+        ['loan' => $loan, 'replayed' => $replayed] = $this->registrar->register(
             $found,
             strtolower((string) $validated['idempotency_key']),
             $answer === null ? null : filter_var($answer, FILTER_VALIDATE_BOOL),

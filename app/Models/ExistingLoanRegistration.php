@@ -6,6 +6,7 @@ use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
 use Illuminate\Support\Carbon;
+use LogicException;
 
 /**
  * One Existing Loans Registration wizard (plan §2.2): a draft holding steps 1–6
@@ -45,6 +46,24 @@ class ExistingLoanRegistration extends Model
         self::STATUS_REGISTERED => 'Registered',
         self::STATUS_DISCARDED => 'Discarded',
     ];
+
+    /**
+     * Only a draft changes: Confirm & Save moves it to registered, Discard to
+     * discarded, and from then on the row is a record (the loan's history),
+     * never edited.
+     */
+    protected static function booted(): void
+    {
+        static::updating(function (ExistingLoanRegistration $registration): void {
+            if ($registration->getOriginal('status') !== self::STATUS_DRAFT) {
+                throw new LogicException("Existing loan registration #{$registration->id} is no longer a draft and never changes.");
+            }
+        });
+
+        static::deleting(function (ExistingLoanRegistration $registration): void {
+            throw new LogicException("Existing loan registration #{$registration->id} is never deleted; a draft is discarded.");
+        });
+    }
 
     protected $fillable = [
         'status',

@@ -4,6 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
+use LogicException;
 
 /**
  * A documented reconciliation adjustment (plan §2.5): where the cooperative's
@@ -32,6 +33,24 @@ class ExistingLoanAdjustment extends Model
         'penalty' => 'Unpaid Penalty',
         'insurance' => 'Insurance Premium Owed',
     ];
+
+    /**
+     * An adjustment changes or goes only while its registration is a draft;
+     * once the loan is registered it is part of the loan's history.
+     */
+    protected static function booted(): void
+    {
+        $guard = static function (ExistingLoanAdjustment $adjustment): void {
+            $status = ExistingLoanRegistration::query()->whereKey($adjustment->registration_id)->value('status');
+
+            if ($status !== ExistingLoanRegistration::STATUS_DRAFT) {
+                throw new LogicException("Adjustment #{$adjustment->id} belongs to a registration that is no longer a draft and never changes.");
+            }
+        };
+
+        static::updating($guard);
+        static::deleting($guard);
+    }
 
     protected $fillable = [
         'registration_id',
