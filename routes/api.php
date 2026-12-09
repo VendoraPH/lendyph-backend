@@ -59,6 +59,7 @@ use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\ShareCapitalLedgerController;
 use App\Http\Controllers\Api\ShareCapitalPledgeController;
 use App\Http\Controllers\Api\StaffController;
+use App\Http\Controllers\Api\UsageController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Middleware\AllowAuthOrSubmissionToken;
 use App\Http\Middleware\CheckTokenExpiry;
@@ -920,6 +921,12 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
             require $cicPartial;
         }
     });
+
+    // Settings → Usage (notes/existing-loans/plan.md §4): the billable events
+    // by month and their export for Vendora's CRM (`usage:view` and
+    // `branches:view_all`; authorization in the controller).
+    Route::get('/usage/events', [UsageController::class, 'events']);
+    Route::get('/usage/export', [UsageController::class, 'export']);
 
     // Branding (organization logo + identity printed on reports and documents)
     Route::get('/settings/branding', [BrandingController::class, 'show']);
