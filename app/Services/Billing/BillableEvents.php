@@ -7,6 +7,7 @@ use App\Models\Loan;
 use App\Services\Accounting\Money;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use LogicException;
 
@@ -89,13 +90,27 @@ final class BillableEvents
         ]);
     }
 
+    /** The registration charge's list price (plan D6): ₱20.00. */
+    public const LIST_PRICE_CENTAVOS = 2000;
+
     /**
-     * The per-site list amount of the registration charge, in centavos.
-     * A value the config can't read as pesos counts as no charge.
+     * The per-site list amount of the registration charge, in centavos. An
+     * explicit 0 (or 0.00) means no charge on this site. A value that can't
+     * be read as pesos, or a negative one, keeps the ₱20.00 list price and
+     * logs a warning: a typo never turns billing off.
      */
     public static function registrationFeeCentavos(): int
     {
-        return max(0, Money::toCentavos((string) config('existing_loans.registration_fee', '20.00')) ?? 0);
+        $configured = config('existing_loans.registration_fee', '20.00');
+        $centavos = is_scalar($configured) ? Money::toCentavos(trim((string) $configured)) : null;
+
+        if ($centavos === null || $centavos < 0) {
+            Log::warning('EXISTING_LOAN_REGISTRATION_FEE is not an amount in pesos; the ₱20.00 list price applies.');
+
+            return self::LIST_PRICE_CENTAVOS;
+        }
+
+        return $centavos;
     }
 
     /** `YYYY-MM` of `$moment` in the app timezone (Manila). */
