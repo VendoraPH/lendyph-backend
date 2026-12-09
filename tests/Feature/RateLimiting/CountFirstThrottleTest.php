@@ -2,16 +2,25 @@
 
 namespace Tests\Feature\RateLimiting;
 
+use App\Models\Branch;
+use App\Models\OriginationApplication;
 use App\Models\PortalLoginEvent;
 use App\Models\PortalUser;
+use App\Models\Role;
+use App\Models\User;
+use App\Services\Portal\Auth\MemberNumber;
 use App\Support\DatabaseRateLimiter;
+use App\Support\PhilippineMobile;
 use App\Support\RateLimiterStore;
 use Illuminate\Cache\RateLimiter as CacheRateLimiter;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\Route;
+use Illuminate\Support\Str;
 use Illuminate\Testing\TestResponse;
 use ReflectionProperty;
+use Spatie\Permission\PermissionRegistrar;
+use Tests\Feature\Phase6\LoanOrigination\PublicIntake\PublicApplyHelpers;
 use Tests\Feature\Portal\PortalTestHelpers;
 use Tests\TestCase;
 use Tests\Traits\SetupLendyPH;
@@ -22,20 +31,23 @@ use Tests\Traits\SetupLendyPH;
  * at the same moment all read the count from before any of them landed, and a
  * burst got as many password checks as the server handled at once.
  *
+ * Every limit is read first: a try that finds one already full is refused
+ * and counts nowhere (security review of #445), so a full address or
+ * deployment-wide limit never spends the per-person limits ahead of it.
+ *
  * A burst is simulated deterministically: the burst limiter answers every
- * check with the count from before the burst (nothing counted yet), as each
- * try sees it when all arrive together, and records the count each try's own
- * increment got back.
+ * read with nothing counted yet, as each try reads the limits when all arrive
+ * together, and records the count each try's own increment got back.
  */
 class CountFirstThrottleTest extends TestCase
 {
-    use PortalTestHelpers, SetupLendyPH;
+    use PortalTestHelpers, PublicApplyHelpers, SetupLendyPH;
 
     /**
      * A limiter on the same cache as the application's, with its named
-     * limiters, whose every check sees nothing counted yet.
+     * limiters, whose every read sees nothing counted yet.
      *
-     * @return CacheRateLimiter&object{counts: array<string, list<int>>, checks: int}
+     * @return CacheRateLimiter&object{counts: array<string, list<int>>, reads: int}
      */
     private function burstLimiter(): CacheRateLimiter
     {
@@ -47,13 +59,13 @@ class CountFirstThrottleTest extends TestCase
             /** @var array<string, list<int>> */
             public array $counts = [];
 
-            public int $checks = 0;
+            public int $reads = 0;
 
-            public function tooManyAttempts($key, $maxAttempts)
+            public function attempts($key)
             {
-                $this->checks++;
+                $this->reads++;
 
-                return false;
+                return 0;
             }
 
             public function increment($key, $decaySeconds = 60, $amount = 1)
@@ -94,7 +106,7 @@ class CountFirstThrottleTest extends TestCase
 
         // 10 tries per credential in 5 minutes: the first 10 reach the password check.
         $this->assertSame([...array_fill(0, 10, 401), ...array_fill(0, 5, 429)], $statuses);
-        $this->assertSame(0, $limiter->checks, 'No try is decided on a count read before its own hit.');
+        $this->assertGreaterThanOrEqual(15, $limiter->reads, 'Every try read the limits as empty, as in a burst.');
 
         $credential = md5('auth'.'auth:cred:'.hash('sha256', 'super_admin|127.0.0.1'));
         $this->assertSame(range(1, 15), $limiter->counts[$credential], 'Each try got a count of its own.');
@@ -116,10 +128,10 @@ class CountFirstThrottleTest extends TestCase
         // 10 tries per member number in 15 minutes reach the sign-in.
         $this->assertSame([...array_fill(0, 10, 401), ...array_fill(0, 5, 429)], $statuses);
         $this->assertSame(10, PortalLoginEvent::query()->where('portal_user_id', $portalUser->id)->count());
-        $this->assertSame(0, $limiter->checks);
+        $this->assertGreaterThanOrEqual(15, $limiter->reads);
     }
 
-    public function test_a_refused_try_counts_and_the_window_still_ends_on_time(): void
+    public function test_a_try_refused_by_a_full_limit_counts_nowhere_and_the_window_ends_on_time(): void
     {
         $this->freezeTime();
 
@@ -137,20 +149,20 @@ class CountFirstThrottleTest extends TestCase
 
         $this->travel(120)->seconds();
 
-        // Refused again, counted, and the window's end hasn't moved.
+        // Refused again, uncounted, and the window's end hasn't moved.
         $this->staffLogin('password')->assertTooManyRequests()->assertHeader('Retry-After', 180);
 
         $credential = md5('auth'.'auth:cred:'.hash('sha256', 'super_admin|127.0.0.1'));
         $address = md5('auth'.'auth:ip:127.0.0.1');
-        $this->assertSame(12, $this->app->make(CacheRateLimiter::class)->attempts($credential));
-        $this->assertSame(10, $this->app->make(CacheRateLimiter::class)->attempts($address), 'A try the credential limit refused is not counted on the address limit after it.');
+        $this->assertSame(10, $this->app->make(CacheRateLimiter::class)->attempts($credential));
+        $this->assertSame(10, $this->app->make(CacheRateLimiter::class)->attempts($address));
 
         $this->travel(180)->seconds();
 
         $this->staffLogin('password')->assertOk()->assertHeader('X-RateLimit-Remaining', 9);
     }
 
-    public function test_the_database_limiter_counts_refused_tries_without_moving_the_window(): void
+    public function test_the_database_limiter_refuses_a_full_window_without_moving_it(): void
     {
         $real = $this->app->make(CacheRateLimiter::class);
         $limiter = new DatabaseRateLimiter(RateLimiterStore::for(Cache::store('database')));
@@ -174,13 +186,111 @@ class CountFirstThrottleTest extends TestCase
         $this->travel(30)->seconds();
         $this->getJson('/count-first-probe')->assertTooManyRequests()->assertHeader('Retry-After', 30);
 
-        $this->assertSame(5, $limiter->attempts(md5('count-first-probe'.'probe')));
+        $this->assertSame(3, $limiter->attempts(md5('count-first-probe'.'probe')));
         $this->assertSame(3, $runs);
 
         $this->travel(30)->seconds();
 
         $this->getJson('/count-first-probe')->assertOk()->assertHeader('X-RateLimit-Limit', 3)->assertHeader('X-RateLimit-Remaining', 2);
         $this->assertSame(4, $runs);
+    }
+
+    /**
+     * The framework added the timer on every hit, so a timer that expired
+     * while its counter lived on was opened again for a whole window, and
+     * Retry-After read up to a day long on the daily limits. The timer is put
+     * only with a new counter.
+     */
+    public function test_a_hit_into_an_open_window_never_opens_a_new_timer(): void
+    {
+        $limiter = new DatabaseRateLimiter(RateLimiterStore::for(Cache::store('database')));
+        $key = 'timer-probe';
+        $this->freezeTime();
+
+        $limiter->increment($key, 60);
+        $this->assertSame(60, $limiter->availableIn($key));
+
+        Cache::store('database')->forget($key.':timer');
+        $this->assertSame(2, $limiter->increment($key, 60));
+        $this->assertSame(0, $limiter->availableIn($key), 'The counter still open, no new timer.');
+
+        $this->travel(61)->seconds();
+
+        $this->assertSame(1, $limiter->increment($key, 60));
+        $this->assertSame(60, $limiter->availableIn($key), 'A new counter opens its own timer.');
+    }
+
+    private function fill(string $key, int $hits, int $decaySeconds): void
+    {
+        $this->app->make(CacheRateLimiter::class)->increment($key, $decaySeconds, $hits);
+    }
+
+    private function hits(string $key): int
+    {
+        return (int) $this->app->make(CacheRateLimiter::class)->attempts($key);
+    }
+
+    public function test_a_full_address_leaves_the_mobiles_code_limits_untouched(): void
+    {
+        $link = $this->enableIntake();
+        $address = md5('public-apply-codes'.'public-apply:codes:ip:127.0.0.1');
+        $this->fill($address, 10, 3600);
+
+        $this->requestCode($link)->assertTooManyRequests()->assertHeader('Retry-After', 3600);
+
+        $mobile = OriginationApplication::mobileHash((string) PhilippineMobile::normalise($this->staffMobile));
+        $this->assertSame(0, $this->hits(md5('public-apply-codes'.'public-apply:codes:minute:'.$mobile)));
+        $this->assertSame(0, $this->hits(md5('public-apply-codes'.'public-apply:codes:hour:'.$mobile)));
+        $this->assertSame(10, $this->hits($address));
+    }
+
+    public function test_a_full_deployment_wide_portal_limit_leaves_the_members_sign_in_limit_untouched(): void
+    {
+        $this->enablePortal();
+        $portalUser = $this->portalMember();
+        $number = $this->memberNumber($portalUser);
+        $this->fill(md5('portal-login'.'portal:login:all'), 300, 60);
+
+        $this->portalJson('POST', '/api/portal/auth/login', ['member_number' => $number, 'password' => 'Wrong-pass-1'])->assertTooManyRequests();
+
+        $this->assertSame(0, $this->hits(md5('portal-login'.'portal:login:'.MemberNumber::limiterKey($number))));
+        $this->assertSame(0, PortalLoginEvent::query()->where('portal_user_id', $portalUser->id)->count());
+    }
+
+    public function test_staff_behind_a_full_address_dont_use_up_their_own_sign_in_limit(): void
+    {
+        $this->freezeTime();
+        $this->fill(md5('auth'.'auth:ip:127.0.0.1'), 40, 300);
+
+        foreach (range(1, 12) as $ignored) {
+            $this->staffLogin('password')->assertTooManyRequests()->assertHeader('Retry-After', 300);
+        }
+
+        $this->assertSame(0, $this->hits(md5('auth'.'auth:cred:'.hash('sha256', 'super_admin|127.0.0.1'))));
+
+        $this->travel(301)->seconds();
+
+        $this->staffLogin('password')->assertOk();
+    }
+
+    public function test_lindas_full_daily_limit_answers_with_its_own_refusal_and_spares_the_minute(): void
+    {
+        config()->set('linda.enabled', true);
+        config()->set('linda.driver', 'none');
+
+        $role = Role::create(['name' => 'linda_'.Str::lower(Str::random(10)), 'guard_name' => 'web']);
+        $role->givePermissionTo(['linda:use']);
+        app(PermissionRegistrar::class)->forgetCachedPermissions();
+        $user = User::factory()->inBranches(Branch::query()->orderBy('id')->firstOrFail())->create();
+        $user->assignRole($role);
+
+        $this->fill(md5('linda'.'linda:day:'.$user->getKey()), (int) config('linda.limits.per_day'), 86400);
+
+        $this->actingAs($user)->postJson('/api/linda/chat', ['message' => 'Hi'])
+            ->assertTooManyRequests()
+            ->assertJsonPath('error_code', 'daily_limit');
+
+        $this->assertSame(0, $this->hits(md5('linda'.'linda:minute:'.$user->getKey())));
     }
 
     /**

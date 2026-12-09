@@ -151,8 +151,7 @@ class RateLimiterDeadlockTest extends TestCase
         }
 
         $this->getJson('/deadlock-probe')->assertTooManyRequests();
-        // The refused try is counted too: the throttle counts first, then checks.
-        $this->assertSame(self::PROBE_LIMIT + 1, $this->probeHits());
+        $this->assertSame(self::PROBE_LIMIT, $this->probeHits());
         $this->assertSame(self::PROBE_LIMIT, $this->probeRuns);
     }
 
@@ -259,9 +258,10 @@ class RateLimiterDeadlockTest extends TestCase
 
     /**
      * The framework reset a counter left without its timer before checking it.
-     * Counting first, a try never resets a counter (a reset between two tries
-     * could drop the other's hit): it counts and is refused, and nothing is
-     * deleted for a contended delete to fail on.
+     * Here a try never resets a counter (a reset between two tries could drop
+     * the other's hit): the counter isn't read as full without its timer, so
+     * the try counts and is refused, and nothing is deleted for a contended
+     * delete to fail on.
      */
     public function test_a_counter_left_without_its_timer_is_never_reset_by_a_try(): void
     {
@@ -409,6 +409,9 @@ class RateLimiterDeadlockTest extends TestCase
         config(['cache.default' => 'deadlocking']);
         $this->setUpOverrideHash();
         $token = $this->tokenFor($this->superAdmin());
+        // The throttle's counter (keyed on the user) is opened first, so its
+        // timer put is done and the planned deadlock reaches the lockout's own.
+        $this->asToken($token, 'GET', '/api/auth/me')->assertOk();
         DeadlockingDatabaseStore::failNext('put', DeadlockingDatabaseStore::DEADLOCK);
 
         $this->withoutExceptionHandling();
