@@ -2205,13 +2205,19 @@ class RepaymentService
             // And except on a loan whose penalty is frozen (penaltyIsFrozen()),
             // or one this void returns to defaulted: the charge stands as it
             // was, so reopening a period charges no missed months.
+            //
+            // And except on a period due before an imported or registered
+            // loan's as-of date, which Lendy never charges: any penalty on it
+            // came from the coop's own record (a registered existing loan's
+            // entered penalty), so the void leaves it owed again, exactly as
+            // the payment found it.
             if (! $schedule->isWaivedForGood() && ! $penaltyFrozen) {
                 $state = $this->penaltyStateAsOf($loan, $schedule, $today);
 
                 if ($state !== null) {
                     $schedule->penalty_amount = $state['amount'];
                     $schedule->penalty_months = $state['months'];
-                } elseif ($fullyUnpaid) {
+                } elseif ($fullyUnpaid && AmortizationSchedule::isPenalisable($arrearsBaseline, $schedule->due_date)) {
                     $schedule->penalty_amount = 0;
                     $schedule->penalty_months = 0;
                 }
