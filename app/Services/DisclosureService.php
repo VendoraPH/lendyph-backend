@@ -109,7 +109,7 @@ class DisclosureService
         'processing_fee_income' => self::FINANCE,
         'service_fee_income' => self::FINANCE,
         'notarial_fees_payable' => self::NON_FINANCE,
-        'insurance_premium_payable' => self::INSURANCE,
+        PostingRules::INSURANCE_PREMIUM_ROLE => self::INSURANCE,
         'share_capital' => self::SHARE_CAPITAL,
     ];
 
@@ -432,7 +432,7 @@ class DisclosureService
     private static function kindOf(string $name): string
     {
         $type = PostingRules::deductionType($name);
-        $role = PostingRules::DEDUCTION_ROLES[$type] ?? null;
+        $role = PostingRules::deductionRoleFor($name);
 
         if ($role !== null) {
             return self::KIND_BY_ROLE[$role] ?? self::FINANCE;

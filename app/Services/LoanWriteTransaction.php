@@ -7,6 +7,7 @@ use Illuminate\Database\DetectsConcurrencyErrors;
 use Illuminate\Database\UniqueConstraintViolationException;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
+use LogicException;
 use PDOException;
 
 /**
@@ -155,6 +156,46 @@ final class LoanWriteTransaction
             throw self::conflict($conflictMessage);
         } catch (PDOException $e) {
             if (! (new self)->causedByConcurrencyError($e)) {
+                throw $e;
+            }
+
+            throw self::conflict($conflictMessage);
+        }
+    }
+
+    /**
+     * Run `$callback` inside the caller's transaction, for a loan write that
+     * must commit together with what the caller writes first: POST /loans with
+     * an Idempotency-Key, whose key row IdempotentWrite saves in the same
+     * transaction (task 14zfbg0fydb).
+     *
+     * A duplicate-key error on `$racedUniqueIndex`, or on a generated number,
+     * answers run()'s 409, thrown while the transaction is still open so it
+     * rolls back whole. A deadlock or lock wait timeout is left to the
+     * caller's transaction runner (GeneratedNumberWrite::run() tries a
+     * deadlock again in a fresh transaction, and answers a lock wait timeout
+     * with 409). A savepoint of its own here would turn a deadlock into a 500:
+     * InnoDB rolls the whole transaction back, savepoints included, so the
+     * caller's rollback to the savepoint would then fail.
+     *
+     * @template TReturn
+     *
+     * @param  Closure(): TReturn  $callback
+     * @return TReturn
+     *
+     * @throws LogicException when no transaction is open
+     * @throws HttpResponseException 409 on a collision on `$racedUniqueIndex` or a generated number
+     */
+    public static function inCallersTransaction(Closure $callback, ?string $racedUniqueIndex = null, ?string $conflictMessage = null): mixed
+    {
+        if (DB::transactionLevel() === 0) {
+            throw new LogicException('inCallersTransaction() writes inside the caller\'s transaction; open one first.');
+        }
+
+        try {
+            return $callback();
+        } catch (UniqueConstraintViolationException $e) {
+            if (($racedUniqueIndex === null || $e->index !== $racedUniqueIndex) && ! GeneratedNumberWrite::isCollision($e)) {
                 throw $e;
             }
 

@@ -8,6 +8,8 @@ use App\Models\Fee;
 use App\Models\Loan;
 use App\Models\LoanProduct;
 use App\Services\Accounting\AutomaticPoster;
+use App\Services\Accounting\Money;
+use App\Services\Accounting\PostingRules;
 use App\Services\Fees\FeeExpression;
 use App\Services\Fees\FeeExpressionException;
 use App\Services\Fees\FeeFormulaInputs;
@@ -163,9 +165,12 @@ final class LoanReleaseFeeService
      * that cannot be released fails HERE, in front of the cashier, with the
      * same message and before any money is counted out.
      *
-     * Insurance is deliberately absent. It is not configuration; it is typed
-     * into the release dialog at the moment of release, so there is nothing to
-     * preview.
+     * The release dialog's insurance is deliberately absent. It is not
+     * configuration; it is typed into the release dialog at the moment of
+     * release, so there is nothing to preview. A premium the deductions
+     * already carry (a Settings fee, or one typed on the application) is named
+     * in `insurance_in_deductions` ({@see self::premiumInDeductions()}), so the
+     * dialog shows it instead of taking a second one (task 14zfbg0fydy).
      *
      * ## The two totals are 2dp STRINGS, not floats
      *
@@ -193,6 +198,7 @@ final class LoanReleaseFeeService
      *     net_proceeds: string,
      *     fee_fingerprint: string,
      *     overlap_warnings: list<array{fee_id: int, fee_name: string, message: string}>,
+     *     insurance_in_deductions: array{name: string, amount: string, fee_id: int|null}|null,
      * }
      */
     public function preview(Loan $loan): array
@@ -206,13 +212,136 @@ final class LoanReleaseFeeService
 
         $this->assertWithinPrincipal($net, $charged, $total, $loan);
 
+        $deductions = array_merge($loan->deductions ?? [], $items);
+
         return [
-            'deductions' => array_merge($loan->deductions ?? [], $items),
+            'deductions' => $deductions,
             'total_deductions' => number_format($total, 2, '.', ''),
             'net_proceeds' => number_format($net, 2, '.', ''),
             'fee_fingerprint' => $this->fingerprint($fees),
             'overlap_warnings' => $this->overlapWarnings($loan, $fees),
+            'insurance_in_deductions' => self::premiumInDeductions($deductions),
         ];
+    }
+
+    /**
+     * The insurance premiums among `$items`, a loan's deductions as a release
+     * withholds them before the release dialog's own premium, in that order:
+     * each item the books credit to Insurance Premium Payable
+     * ({@see PostingRules::isInsurancePremium()}, the rule the disclosure shows
+     * it by too), with an amount above ₱0.00. `fee_id` is the Settings fee an
+     * item came from, null for one typed on the application.
+     *
+     * @param  array<array-key, mixed>  $items
+     * @return list<array{name: string, centavos: int, fee_id: int|null}>
+     */
+    public static function premiumItems(array $items): array
+    {
+        $premiums = [];
+
+        foreach ($items as $item) {
+            if (! is_array($item) || ! is_string($item['name'] ?? null) || ! PostingRules::isInsurancePremium($item['name'])) {
+                continue;
+            }
+
+            $amount = $item['amount'] ?? null;
+            $centavos = is_int($amount) || is_float($amount) || is_string($amount) ? Money::toCentavos($amount) : null;
+
+            if ($centavos === null || $centavos <= 0) {
+                continue;
+            }
+
+            $premiums[] = [
+                'name' => trim($item['name']),
+                'centavos' => $centavos,
+                'fee_id' => isset($item[self::ITEM_FEE_KEY]) ? (int) $item[self::ITEM_FEE_KEY] : null,
+            ];
+        }
+
+        return $premiums;
+    }
+
+    /**
+     * `insurance_in_deductions`, on the release and deductions previews: the
+     * premium `$items` already withhold, so the release dialog shows it and
+     * takes no second one (task 14zfbg0fydy, D2a). Its name, its amount as a
+     * 2dp string, and the Settings fee it comes from (`fee_id`, null when it
+     * was typed on the application). Null when the deductions carry none.
+     *
+     * Two premiums in the deductions (a Settings fee and one typed on the
+     * application, say) read as one: their total, the first one's name, and
+     * the first Settings fee among them.
+     *
+     * @param  array<array-key, mixed>  $items
+     * @return array{name: string, amount: string, fee_id: int|null}|null
+     */
+    public static function premiumInDeductions(array $items): ?array
+    {
+        $premiums = self::premiumItems($items);
+
+        if ($premiums === []) {
+            return null;
+        }
+
+        $feeIds = array_values(array_filter(array_column($premiums, 'fee_id'), fn (?int $id): bool => $id !== null));
+
+        return [
+            'name' => $premiums[0]['name'],
+            'amount' => number_format(array_sum(array_column($premiums, 'centavos')) / 100, 2, '.', ''),
+            'fee_id' => $feeIds[0] ?? null,
+        ];
+    }
+
+    /**
+     * Refuse the release dialog's premium when `$loan`'s deductions already
+     * carry one (task 14zfbg0fydy, D1a and D3a): a Settings fee, or a premium
+     * typed on the application, is the loan's only premium. A 422 on
+     * `insurance_premium_percentage`, in words, from the release and its
+     * preview alike (LoanService::insuranceTerms()).
+     *
+     * Reads the deductions as the release holds them: the loan's own items and
+     * the Settings fees a release adds. By the time the release asks, it has
+     * itemised those fees already, so itemsFor() adds nothing twice.
+     *
+     * @throws ValidationException
+     */
+    public function refuseASecondPremium(Loan $loan): void
+    {
+        $premiums = self::premiumItems(array_merge($loan->deductions ?? [], $this->itemsFor($loan)));
+
+        if ($premiums === []) {
+            return;
+        }
+
+        throw ValidationException::withMessages([
+            'insurance_premium_percentage' => [self::premiumAlreadyDeducted($premiums)],
+        ]);
+    }
+
+    /**
+     * "This loan's insurance premium of ₱750.00 is already in its deductions
+     * (Insurance Premium, from Fees settings). Leave the percentage blank, or
+     * remove that fee in Settings → Fees." A premium typed on the application
+     * reads "from the application" and ends at "blank": an approved
+     * application can't be edited.
+     *
+     * @param  non-empty-list<array{name: string, centavos: int, fee_id: int|null}>  $premiums
+     */
+    private static function premiumAlreadyDeducted(array $premiums): string
+    {
+        $sources = implode('; ', array_map(
+            fn (array $premium): string => $premium['name'].', '.($premium['fee_id'] === null ? 'from the application' : 'from Fees settings'),
+            $premiums,
+        ));
+        $fees = count(array_filter($premiums, fn (array $premium): bool => $premium['fee_id'] !== null));
+
+        return "This loan's insurance premium of ".Money::format(array_sum(array_column($premiums, 'centavos')))
+            ." is already in its deductions ({$sources}). Leave the percentage blank"
+            .match (true) {
+                $fees === 0 => '.',
+                $fees === 1 => ', or remove that fee in Settings → Fees.',
+                default => ', or remove those fees in Settings → Fees.',
+            };
     }
 
     /**

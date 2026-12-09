@@ -38,7 +38,7 @@ class LoanService
      */
     private const APPLICATION_NUMBER_INDEX = 'loans_application_number_unique';
 
-    private const APPLICATION_NUMBER_TAKEN = 'Another loan application was created at the same moment. Submit again.';
+    private const APPLICATION_NUMBER_TAKEN = GeneratedNumberWrite::LOAN_APPLICATION_CONFLICT;
 
     /**
      * Create a draft loan application (POST /loans).
@@ -2200,10 +2200,15 @@ class LoanService
      * sends one must send the server's figure: any other is refused, so a
      * premium worked out in the browser can never be the one withheld.
      *
+     * One premium per loan (task 14zfbg0fydy): when the deductions already
+     * carry one (a Settings fee, or one typed on the application), a
+     * percentage is refused on `insurance_premium_percentage`, so neither the
+     * release nor its preview takes a second (LoanReleaseFeeService::refuseASecondPremium()).
+     *
      * @param  array<string, mixed>  $insurance  the release dialog's insurance fields
      * @return array{percentage: float, payment_type: string, premium: int, collected: int, partial: int|null, remaining: int}|null
      *
-     * @throws ValidationException on `insurance_premium_amount` or `insurance_partial_amount`
+     * @throws ValidationException on `insurance_premium_percentage`, `insurance_premium_amount` or `insurance_partial_amount`
      */
     public function insuranceTerms(Loan $loan, array $insurance): ?array
     {
@@ -2212,6 +2217,8 @@ class LoanService
         if ($pct === null || $pct === '' || (float) $pct === 0.0) {
             return null;
         }
+
+        app(LoanReleaseFeeService::class)->refuseASecondPremium($loan);
 
         $hundredths = (int) round((float) $pct * 100);
         $premium = intdiv($this->toCentavos((float) $loan->principal_amount) * $hundredths + 5000, 10000);
@@ -3219,6 +3226,31 @@ class LoanService
                 'status' => ["Loan must be in '{$status}' status to {$action}."],
             ]);
         }
+    }
+
+    /**
+     * createLoan()'s draft application, written inside the caller's
+     * transaction: POST /loans with an Idempotency-Key (task 14zfbg0fydb),
+     * where IdempotentWrite's transaction saves the key row and the loan
+     * together, so a resend finds both or neither. That transaction is the
+     * outermost one: after a twin's duplicate key rolls it back, it reads the
+     * twin's stored reply afresh.
+     *
+     * Another create taking this one's application number (or a co-maker
+     * code) answers createLoan()'s 409; a deadlock or lock wait timeout is the
+     * caller's (LoanWriteTransaction::inCallersTransaction()). Placed below
+     * every line CollateralIntegrityGuardsTest pins, just above the hand-off,
+     * which OriginationHandOffDriftTest keeps last.
+     *
+     * @param  array<string, mixed>  $validated  StoreLoanRequest's validated payload
+     */
+    public function createLoanInCallersTransaction(array $validated, User $user): Loan
+    {
+        return LoanWriteTransaction::inCallersTransaction(
+            fn (): Loan => $this->createLoanRecord($validated, $user),
+            racedUniqueIndex: self::APPLICATION_NUMBER_INDEX,
+            conflictMessage: self::APPLICATION_NUMBER_TAKEN,
+        );
     }
 
     /**

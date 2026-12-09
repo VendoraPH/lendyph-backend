@@ -24,14 +24,17 @@ use Tests\Traits\SetupLendyPH;
  * withheld on top, as a second "Insurance Premium" on 2040. The same happens
  * when the application already carries an "Insurance Premium" deduction.
  *
- * These tests pin the recommended plan: the premium the deductions already
- * carry is the loan's premium, the preview names it for the dialog, and a
- * second premium typed in the dialog is refused (422 on
- * `insurance_premium_percentage`) by the release and by its preview.
+ * The approved plan (D1a-D6a): the premium the deductions already carry is
+ * the loan's only premium, the previews name it for the dialog
+ * (`insurance_in_deductions`), and a second premium typed in the dialog is
+ * refused (422 on `insurance_premium_percentage`) by the release and by its
+ * preview.
  */
 class ReleaseInsuranceSingleSourceTest extends TestCase
 {
     use PostsJournals, SetupLendyPH;
+
+    private const FROM_FEES_SETTINGS = "This loan's insurance premium of ₱750.00 is already in its deductions (Insurance Premium, from Fees settings). Leave the percentage blank, or remove that fee in Settings → Fees.";
 
     protected function setUp(): void
     {
@@ -51,7 +54,7 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
         ]);
 
         $this->assertSame(422, $response->status(), $this->whatTheReleaseWithheld($loan->fresh()));
-        $response->assertJsonValidationErrors('insurance_premium_percentage');
+        $response->assertJsonPath('errors.insurance_premium_percentage.0', self::FROM_FEES_SETTINGS);
         $this->assertNothingReleased($loan);
     }
 
@@ -65,7 +68,7 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
         $this->assertSame(422, $response->status(), 'The preview quoted a second premium of ₱'
             .$response->json('data.insurance.premium_amount').' on top of the fee list, withholding ₱'
             .$response->json('data.total_deductions_after_insurance').' in all.');
-        $response->assertJsonValidationErrors('insurance_premium_percentage');
+        $response->assertJsonPath('errors.insurance_premium_percentage.0', self::FROM_FEES_SETTINGS);
     }
 
     public function test_the_release_preview_names_the_insurance_premium_the_deductions_already_carry(): void
@@ -77,10 +80,51 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
 
         $this->assertNull($data['insurance']);
         $this->assertSame(
-            [['name' => 'Insurance Premium', 'amount' => '750.00', 'fee_id' => $fee->id]],
+            ['name' => 'Insurance Premium', 'amount' => '750.00', 'fee_id' => $fee->id],
             $data['insurance_in_deductions'] ?? null,
             'The preview names no insurance premium for the Release dialog to show, though its fee list withholds one.',
         );
+    }
+
+    public function test_the_deductions_preview_names_a_premium_typed_on_the_application(): void
+    {
+        $loan = $this->approvedLoan(50000, [['name' => 'insurance premium', 'amount' => 750, 'type' => 'fixed']]);
+
+        $this->getJson("/api/loans/{$loan->id}/deductions-preview")
+            ->assertOk()
+            ->assertJsonPath('data.insurance_in_deductions', ['name' => 'insurance premium', 'amount' => '750.00', 'fee_id' => null]);
+    }
+
+    /** The guard leaves a loan with no premium in its deductions as it was: the dialog's premium is the one taken. */
+    public function test_a_loan_with_no_premium_in_its_deductions_still_takes_the_dialogs(): void
+    {
+        Fee::create(['name' => 'Credit Investigation Fee', 'type' => 'fixed', 'value' => 200]);
+        $loan = $this->approvedLoan(50000);
+
+        $this->getJson("/api/loans/{$loan->id}/deductions-preview")->assertOk()->assertJsonPath('data.insurance_in_deductions', null);
+        $this->getJson("/api/loans/{$loan->id}/release-preview?insurance_premium_percentage=1.5")
+            ->assertOk()
+            ->assertJsonPath('data.insurance_in_deductions', null)
+            ->assertJsonPath('data.insurance.premium_amount', '750.00');
+
+        $this->patchJson("/api/loans/{$loan->id}/release", [
+            'insurance_premium_percentage' => 1.5,
+            'insurance_payment_type' => 'full',
+        ])->assertOk();
+
+        $this->assertSame(750_00, $this->lineOn($this->releaseJournal($loan->fresh()), '2040', 'credit'));
+    }
+
+    /** A blank or 0 percentage is no second premium: the release goes ahead with the one in the deductions. */
+    public function test_a_zero_percentage_releases_with_the_premium_already_in_the_deductions(): void
+    {
+        Fee::create(['name' => 'Insurance Premium', 'type' => 'fixed', 'value' => 750]);
+        $loan = $this->approvedLoan(50000);
+
+        $this->patchJson("/api/loans/{$loan->id}/release", ['insurance_premium_percentage' => 0])->assertOk();
+
+        $this->assertSame(750_00, $this->lineOn($this->releaseJournal($loan->fresh()), '2040', 'credit'));
+        $this->assertNull($loan->fresh()->insurance_premium_amount);
     }
 
     public function test_a_release_refuses_the_dialogs_premium_when_the_application_already_carries_one(): void
@@ -93,11 +137,14 @@ class ReleaseInsuranceSingleSourceTest extends TestCase
         ]);
 
         $this->assertSame(422, $response->status(), $this->whatTheReleaseWithheld($loan->fresh()));
-        $response->assertJsonValidationErrors('insurance_premium_percentage');
+        $response->assertJsonPath(
+            'errors.insurance_premium_percentage.0',
+            "This loan's insurance premium of ₱750.00 is already in its deductions (Insurance Premium, from the application). Leave the percentage blank.",
+        );
         $this->assertNothingReleased($loan);
     }
 
-    /** Passes today; the fix must keep it: the catalog premium alone, booked and disclosed once. */
+    /** Passed before the fix, and must keep passing: the catalog premium alone, booked and disclosed once. */
     public function test_a_catalog_insurance_premium_alone_is_booked_to_2040_and_disclosed_once(): void
     {
         Fee::create(['name' => 'Insurance Premium', 'type' => 'fixed', 'value' => 750]);

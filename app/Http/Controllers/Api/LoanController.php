@@ -36,6 +36,7 @@ use App\Services\CollateralAttacher;
 use App\Services\CollateralWriteTransaction;
 use App\Services\ContactVisibility;
 use App\Services\CreditScoring\PolicyFlags;
+use App\Services\GeneratedNumberWrite;
 use App\Services\LikePattern;
 use App\Services\LoanAdjustmentService;
 use App\Services\LoanApprovalChainService;
@@ -44,7 +45,9 @@ use App\Services\LoanListTotals;
 use App\Services\LoanReleaseFeeService;
 use App\Services\LoanService;
 use App\Services\PersistedScheduleFigures;
+use App\Services\Savings\IdempotentWrite;
 use Carbon\Carbon;
+use Closure;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
@@ -583,8 +586,12 @@ DESC,
     #[OA\Post(
         path: '/api/loans',
         summary: 'Create loan application',
+        description: 'An optional `Idempotency-Key` header (a UUID, one per submit) makes a resend safe: the same key with the same body creates nothing and answers the first 201 again, the whole loan, with `Idempotent-Replayed: true`, before the member is locked. The same key with another body is a 422 on `idempotency_key`; a key that is not a UUID is a 422 on `idempotency_key` too. A refused create (422 or 409) keeps no key, so it can be sent again. Keys are per user. Without the header, nothing changes.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
+        parameters: [
+            new OA\Parameter(name: 'Idempotency-Key', in: 'header', required: false, schema: new OA\Schema(type: 'string', format: 'uuid')),
+        ],
         requestBody: new OA\RequestBody(
             required: true,
             content: new OA\JsonContent(
@@ -615,22 +622,56 @@ DESC,
             ),
         ),
         responses: [
-            new OA\Response(response: 201, description: 'Loan application created'),
+            new OA\Response(response: 201, description: 'Loan application created, or (with `Idempotent-Replayed: true`) the first reply to this Idempotency-Key'),
             new OA\Response(response: 409, description: 'Another loan application was created at the same moment (it took this one\'s application number, or the write deadlocked); nothing was created. Message: "Another loan application was created at the same moment. Submit again."'),
-            new OA\Response(response: 422, description: 'Validation error'),
+            new OA\Response(response: 422, description: 'Validation error; on `idempotency_key`, a key that is not a UUID or one already used for a different request'),
         ],
     )]
-    public function store(StoreLoanRequest $request, BranchWriteGuard $branches): JsonResponse
+    public function store(StoreLoanRequest $request, BranchWriteGuard $branches, IdempotentWrite $idempotent): JsonResponse
     {
-        // Written holding the member's branch lock, so a transfer can't move
-        // the member around it (MB-BE4); the branch is read under it. Booked
-        // in that branch, which must take new loans (Phase 6 MB-BE2), checked
-        // again holding the branch's lock (BranchWriteGuard).
-        $loan = MemberLock::whileHeld($request->validated('borrower_id'), fn (): Loan => $branches->whileTakingNew(
+        $validated = $request->validated();
+        $user = $request->user();
+
+        if (! $request->hasHeader(IdempotentWrite::HEADER)) {
+            return $this->createdLoan($this->holdingTheMember($request, $branches, fn (): Loan => $this->loanService->createLoan($validated, $user)));
+        }
+
+        // With an Idempotency-Key (task 14zfbg0fydb: the New Loan form sends
+        // one per submit, so a double click is one create). A resend gets the
+        // stored reply first, so it never waits on the member's lock or is
+        // refused by it. Then, holding the locks, IdempotentWrite saves the
+        // key and the loan in one transaction; a twin that waited on the lock
+        // finds the first one's reply there.
+        return $idempotent->replayed($request) ?? $this->holdingTheMember($request, $branches, fn (): JsonResponse => $idempotent->run(
+            $request,
+            fn (): JsonResponse => $this->createdLoan($this->loanService->createLoanInCallersTransaction($validated, $user)),
+            GeneratedNumberWrite::LOAN_APPLICATION_CONFLICT,
+        ));
+    }
+
+    /**
+     * Run `$create` holding the member's branch lock, so a transfer can't move
+     * the member around it (MB-BE4), with the branch read under it. Booked in
+     * that branch, which must take new loans (Phase 6 MB-BE2), checked again
+     * holding the branch's lock (BranchWriteGuard).
+     *
+     * @template TResult
+     *
+     * @param  Closure(): TResult  $create
+     * @return TResult
+     */
+    private function holdingTheMember(StoreLoanRequest $request, BranchWriteGuard $branches, Closure $create): mixed
+    {
+        return MemberLock::whileHeld($request->validated('borrower_id'), fn (): mixed => $branches->whileTakingNew(
             (int) Borrower::query()->whereKey($request->validated('borrower_id'))->value('branch_id'),
             BranchWriteGuard::LOANS,
-            fn (): Loan => $this->loanService->createLoan($request->validated(), $request->user()),
+            $create,
         ));
+    }
+
+    /** POST /loans' 201: the new loan, as LoanResource reads it. */
+    private function createdLoan(Loan $loan): JsonResponse
+    {
         $loan->load('borrower', 'loanProduct', 'branch', 'coMakers', 'createdByUser');
 
         return (new LoanResource($loan))
@@ -906,7 +947,7 @@ DESC,
             new OA\Response(response: 200, description: 'Loan released'),
             new OA\Response(response: 403, description: 'Missing loans:release, or the release step was forwarded to someone else who still holds it (admin and super_admin may release it anyway)'),
             new OA\Response(response: 409, description: 'The fee configuration changed since the preview this release quoted, or another change to this loan was saved at the same time; nothing was written. Reload and try again'),
-            new OA\Response(response: 422, description: 'Invalid status transition, fees exceeding principal, a sent premium that is not the server\'s, a partial amount above the premium, insurance above the net proceeds, share capital withheld for a borrower who is not a member, an unknown `method` or a missing `reference_number`, a restructure whose source was paid down after approval below its principal (on `principal_amount`), or (on `documents`, one sentence naming each document and the day it was printed, Manila time) a printed disclosure statement or promissory note whose terms changed since it was printed: "The loan\'s terms changed after the disclosure statement was printed on November 25, 2026. Print it again and have the member sign the new copy before releasing." Nothing is written.'),
+            new OA\Response(response: 422, description: 'Invalid status transition, fees exceeding principal, a sent premium that is not the server\'s, a partial amount above the premium, insurance above the net proceeds, share capital withheld for a borrower who is not a member, an unknown `method` or a missing `reference_number`, a restructure whose source was paid down after approval below its principal (on `principal_amount`), an insurance percentage on a loan whose deductions already carry its premium (on `insurance_premium_percentage`: "This loan\'s insurance premium of ₱750.00 is already in its deductions (Insurance Premium, from Fees settings). Leave the percentage blank, or remove that fee in Settings → Fees."; "from the application" for one typed there), or (on `documents`, one sentence naming each document and the day it was printed, Manila time) a printed disclosure statement or promissory note whose terms changed since it was printed: "The loan\'s terms changed after the disclosure statement was printed on November 25, 2026. Print it again and have the member sign the new copy before releasing." Nothing is written.'),
         ],
     )]
     public function release(ReleaseLoanRequest $request, Loan $loan, LoanApprovalChainService $chain, BranchWriteGuard $branches): JsonResponse
@@ -980,6 +1021,8 @@ DESC,
 
         Insurance: send the release dialog's `insurance_premium_percentage` (0–100, up to 2 places), `insurance_payment_type` (`full`, the default, or `partial`) and, for a partial payment, `insurance_partial_amount` (0 allowed), validated as the release validates them. `insurance` then quotes `premium_amount` (the principal × the percentage / 100, to the centavo, half up: the figure the release withholds), `collected` (the premium, or the partial amount), `partial_amount` (null on a full payment) and `remaining_balance`; it is null with no percentage or 0. `total_deductions_after_insurance` (`total_deductions` + collected), `net_proceeds_after_insurance` (`net_proceeds` − collected, negative when it overruns) and `exceeds_net_proceeds` (collected above `net_proceeds`, which the release refuses) are always present, equal to the totals without insurance. All figures are 2dp strings.
 
+        `insurance_in_deductions` names the insurance premium the deductions already carry, a Settings fee or one typed on the application (the books' "Insurance Premium" name rule): `{name, amount, fee_id}`, `amount` a 2dp string and `fee_id` the Settings fee (null when typed on the application); null when there is none. That premium is the loan's only one, collected in full at release: an `insurance_premium_percentage` above 0 is then refused here and at release, 422 on `insurance_premium_percentage`: "This loan's insurance premium of ₱750.00 is already in its deductions (Insurance Premium, from Fees settings). Leave the percentage blank, or remove that fee in Settings → Fees." ("from the application", ending at "blank.", for one typed there).
+
         Pass the returned `fee_fingerprint` back to `PATCH /api/loans/{id}/release` to be refused with a 409 if the fee configuration changed in between.
 
         A restructure also gets `restructure`, by the code its release posts with, writing nothing: `carried_principal` (the source's unpaid principal the new loan carries), `capitalised_interest` and `capitalised_penalty` (taken into the principal, interest first), `written_off_principal` (the source's unpaid principal not carried), `collected_now` (every deduction, insurance included, collected from the member: equals `total_deductions_after_insurance`) and `paid_out` (always 0.00). 2dp strings. A source no longer open answers 422 on `source_loan_id`, and one paid down below the principal since approval 422 on `principal_amount`. Ordinary loans get no `restructure` key.
@@ -995,7 +1038,7 @@ DESC,
         responses: [
             new OA\Response(response: 200, description: 'Projected deductions, totals, fee fingerprint and insurance figures'),
             new OA\Response(response: 403, description: 'Missing loans:release'),
-            new OA\Response(response: 422, description: 'Loan is not awaiting release, the fees would exceed the principal, malformed insurance parameters, or a partial amount above the premium (on `insurance_partial_amount`)'),
+            new OA\Response(response: 422, description: 'Loan is not awaiting release, the fees would exceed the principal, malformed insurance parameters, a partial amount above the premium (on `insurance_partial_amount`), or a percentage on a loan whose deductions already carry its premium (on `insurance_premium_percentage`)'),
         ],
     )]
     public function releasePreview(ReleasePreviewRequest $request, Loan $loan, LoanReleaseFeeService $fees): JsonResponse
@@ -1043,7 +1086,7 @@ DESC,
         description: <<<'TXT'
         Read-only. The same calculation as GET /api/loans/{id}/release-preview, guard included, for anyone who can see the loan: the application's stored deductions plus the catalog fees the release will charge, and the resulting `total_deductions` and `net_proceeds` as 2dp strings. `deductions` holds the same items as that endpoint.
 
-        `provisional` is true until the loan is approved. Fee settings can still change the figures until release, and insurance is chosen at release, so neither this nor the release preview without its insurance parameters includes it. There is no `fee_fingerprint`: only the release dialog quotes one.
+        `provisional` is true until the loan is approved. Fee settings can still change the figures until release, and insurance is chosen at release, so neither this nor the release preview without its insurance parameters includes it. There is no `fee_fingerprint`: only the release dialog quotes one. `insurance_in_deductions` is the release preview's: the premium the deductions already carry, `{name, amount, fee_id}` or null.
         TXT,
         tags: ['Loans'],
         security: [['sanctum' => []]],
@@ -1060,6 +1103,11 @@ DESC,
                         new OA\Property(property: 'total_deductions', type: 'string', example: '1400.00'),
                         new OA\Property(property: 'net_proceeds', type: 'string', example: '18600.00'),
                         new OA\Property(property: 'provisional', type: 'boolean'),
+                        new OA\Property(property: 'insurance_in_deductions', type: 'object', nullable: true, properties: [
+                            new OA\Property(property: 'name', type: 'string', example: 'Insurance Premium'),
+                            new OA\Property(property: 'amount', type: 'string', example: '750.00'),
+                            new OA\Property(property: 'fee_id', type: 'integer', nullable: true, example: 3),
+                        ]),
                     ]),
                 ]),
             ),
@@ -1079,7 +1127,7 @@ DESC,
         }
 
         return response()->json(['data' => [
-            ...Arr::only($fees->preview($loan), ['deductions', 'total_deductions', 'net_proceeds']),
+            ...Arr::only($fees->preview($loan), ['deductions', 'total_deductions', 'net_proceeds', 'insurance_in_deductions']),
             'provisional' => $loan->status !== 'approved',
         ]]);
     }
