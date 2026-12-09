@@ -1685,18 +1685,62 @@ class ReportService
     /**
      * The periods falling due in the range on loans in releasedLoanScope()'s
      * statuses and branch. A period with nothing due (closed by an adjustment)
-     * is not a due and is left out.
+     * is not a due and is left out, and so is one a registered existing
+     * loan's past payments paid in advance (self::LENDY_DUE_SQL).
      */
     private function periodsDueQuery(string $fromDate, string $toDate, ?array $branchIds, ?LoanScope $scope = null): QueryBuilder
     {
         return DB::table('amortization_schedules')
             ->join('loans', 'loans.id', '=', 'amortization_schedules.loan_id')
+            ->tap(self::joinHistoricalPaid(...))
             ->whereIn('loans.status', Loan::EVER_RELEASED_STATUSES)
             ->whereRaw(self::outsideRegisteredHistorySql())
             ->tap(self::inBranches($branchIds, 'loans.branch_id'))
             ->tap(($scope ?? LoanScope::none())->loans())
             ->whereBetween('amortization_schedules.due_date', [$fromDate, $toDate])
-            ->where('amortization_schedules.total_due', '>', 0);
+            ->whereRaw(self::LENDY_DUE_SQL.' > 0');
+    }
+
+    /**
+     * What a period still asked of Lendy (principal and interest): its
+     * `total_due` less what a registered existing loan's past payments paid on
+     * it before Lendy, in advance. Over a query that ran joinHistoricalPaid().
+     */
+    public const LENDY_DUE_SQL = '(amortization_schedules.total_due - COALESCE(historical_paid.principal_interest, 0))';
+
+    /**
+     * A period's principal and interest paid through Lendy: its paid columns
+     * less what the past payments paid on it. Over a query that ran
+     * joinHistoricalPaid().
+     */
+    public const LENDY_PAID_SQL = '(amortization_schedules.principal_paid + amortization_schedules.interest_paid - COALESCE(historical_paid.principal_interest, 0))';
+
+    /**
+     * Left-joins, as `historical_paid`, what a registered existing loan's past
+     * payments allocated to each period (Existing Loans plan §6.1): its
+     * `principal_interest` and `penalty`, from each payment's stored
+     * allocations. A past payment made in advance, on a period due on or
+     * after the as-of date, sits in that period's paid columns but is no
+     * collection of Lendy's, so collection figures by due date take it off
+     * both what the period asked and what it collected. Every other loan has
+     * no row, so its figures are unchanged. The query must join `loans`.
+     */
+    public static function joinHistoricalPaid(QueryBuilder $query): void
+    {
+        $allocations = DB::query()
+            ->fromRaw("historical_payments AS hp, JSON_TABLE(hp.allocations, '$[*]' COLUMNS (
+                period_number INT PATH '$.period_number',
+                principal DECIMAL(15,2) PATH '$.principal' DEFAULT '0' ON EMPTY,
+                interest DECIMAL(15,2) PATH '$.interest' DEFAULT '0' ON EMPTY,
+                penalty DECIMAL(15,2) PATH '$.penalty' DEFAULT '0' ON EMPTY
+            )) AS jt")
+            ->groupBy('hp.loan_id', 'jt.period_number')
+            ->selectRaw('hp.loan_id, jt.period_number, SUM(jt.principal + jt.interest) AS principal_interest, SUM(jt.penalty) AS penalty');
+
+        $query->leftJoinSub($allocations, 'historical_paid', fn ($join) => $join
+            ->on('historical_paid.loan_id', '=', 'amortization_schedules.loan_id')
+            ->on('historical_paid.period_number', '=', 'amortization_schedules.period_number')
+            ->where('loans.registration_source', '=', Loan::REGISTRATION_SOURCE_EXISTING_LOAN));
     }
 
     /**
@@ -1719,12 +1763,13 @@ class ReportService
     /**
      * The per-period rule as SUMs over periodsDueQuery(), in exact DECIMAL
      * arithmetic: each period contributes its principal and interest paid,
-     * capped at its `total_due`.
+     * capped at its `total_due`. A registered existing loan's past payments
+     * made in advance count in neither (self::LENDY_DUE_SQL, LENDY_PAID_SQL).
      */
     private static function periodFiguresSql(): string
     {
-        $due = 'amortization_schedules.total_due';
-        $paid = '(amortization_schedules.principal_paid + amortization_schedules.interest_paid)';
+        $due = self::LENDY_DUE_SQL;
+        $paid = self::LENDY_PAID_SQL;
 
         return "
             COALESCE(SUM({$due}), 0) as total_due,

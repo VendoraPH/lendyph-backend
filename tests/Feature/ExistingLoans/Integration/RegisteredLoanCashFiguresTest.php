@@ -80,6 +80,50 @@ class RegisteredLoanCashFiguresTest extends TestCase
         $this->assertEquals($statsBefore['sparklines']['collected'], $stats['sparklines']['collected']);
     }
 
+    public function test_a_past_payment_made_in_advance_is_no_collection_and_a_lendy_payment_counts_in_full(): void
+    {
+        // As of Dec 9: ten periods paid on time, and ₱500.00 paid on Dec 5,
+        // before Lendy, towards period 11 (due Dec 15): its ₱360.00 interest
+        // and ₱140.00 of its principal.
+        $id = $this->draft(payments: [
+            ...$this->onTimePayments(10),
+            ['payment_date' => '2026-12-05', 'amount' => '500.00', 'method' => 'cash', 'reference_number' => 'OR-2001'],
+        ]);
+        $this->reconcile($id, ['principal' => '1860.00', 'interest' => '360.00', 'penalty' => '0.00', 'insurance' => '0.00'])->assertOk();
+        $loan = Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+
+        $this->travelTo(now()->setDate(2026, 12, 15));
+
+        // Lendy asks only the ₱860.00 left, and nothing is collected yet.
+        $report = $this->getJson('/api/reports/daily-collection?date_from=2026-12-15&date_to=2026-12-15')->assertOk()->json('data');
+        $this->assertEquals(860, $report['total_due']);
+        $this->assertEquals(0, $report['total_collected']);
+        $this->assertSame(['collected' => 0, 'partial' => 0, 'pending' => 1], $report['counts']);
+
+        $dues = $this->getJson('/api/dashboard/daily-dues?date=2026-12-15')->assertOk()->json();
+        $row = collect($dues['data'])->firstWhere('loan_id', $loan->id);
+        $this->assertEquals(860, $row['amount_due']);
+        $this->assertEquals(0, $row['amount_collected']);
+        $this->assertSame('pending', $row['status']);
+
+        // A Lendy payment of the rest on its due date counts in full.
+        $this->postJson("/api/loans/{$loan->id}/repayments", ['payment_date' => '2026-12-15', 'amount_paid' => 860, 'method' => 'cash'])->assertCreated();
+
+        $report = $this->getJson('/api/reports/daily-collection?date_from=2026-12-15&date_to=2026-12-15')->assertOk()->json('data');
+        $this->assertEquals(860, $report['total_due']);
+        $this->assertEquals(860, $report['total_collected']);
+        $this->assertEquals(100, $report['collection_rate']);
+        $this->assertEquals(860, $report['total_received']);
+
+        $efficiency = $this->getJson('/api/reports/collection-efficiency?date_from=2026-12-15&date_to=2026-12-15')->assertOk()->json('data');
+        $this->assertEquals(860, $efficiency['total_due']);
+        $this->assertEquals(860, $efficiency['total_collected']);
+
+        $row = collect($this->getJson('/api/dashboard/daily-dues?date=2026-12-15')->assertOk()->json('data'))->firstWhere('loan_id', $loan->id);
+        $this->assertEquals(860, $row['amount_collected']);
+        $this->assertSame('collected', $row['status']);
+    }
+
     public function test_the_loans_payment_history_lists_the_past_payments_and_receipts_never_do(): void
     {
         $loan = $this->registeredWithHistory();
