@@ -147,6 +147,10 @@ else
   # Staging only: receipt share links (Arvin, 2026-11-24, finish run round 2, decision 6). They
   # stay off unless the proxy secret above is loaded, so each viewer has their own rate limit.
   export RECEIPT_SHARE_LINKS_ENABLED=true
+  # Staging only: the Existing Loans Registration wizard (Kevin's 14zfbg0fjzv; Arvin, 2026-12-09,
+  # "Approve, start building", plan D1-D12). Each registration records one billable event at
+  # EXISTING_LOAN_REGISTRATION_FEE (default 20.00); nothing is charged from Lendy itself.
+  export EXISTING_LOANS_ENABLED=true
   # Linda's AI key, delivered by the step above (staging only). Exported so
   # config:cache bakes it in; never echoed, never on a command line. Without it
   # Linda answers with its matcher only (LINDA_DRIVER stays none).
