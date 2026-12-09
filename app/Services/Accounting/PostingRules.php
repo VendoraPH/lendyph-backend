@@ -132,9 +132,16 @@ final class PostingRules
         'processing fee' => 'processing_fee_income',
         'service fee' => 'service_fee_income',
         'notarial fee' => 'notarial_fees_payable',
-        'insurance premium' => 'insurance_premium_payable',
+        'insurance premium' => self::INSURANCE_PREMIUM_ROLE,
         'share capital' => 'share_capital',
     ];
+
+    /**
+     * Where an insurance premium withheld at release is credited: 2040
+     * Insurance Premium Payable by default, a liability held for the insurer.
+     * {@see self::isInsurancePremium()} reads a deduction as the premium by it.
+     */
+    public const INSURANCE_PREMIUM_ROLE = 'insurance_premium_payable';
 
     /**
      * Where a fee from the Settings fee catalog (LoanReleaseFeeService, an item
@@ -477,7 +484,7 @@ final class PostingRules
             $type = self::deductionType($name);
             $catalog = ($item['catalog_fee'] ?? false) === true;
             $tax = self::bookableTaxRole($type, $map);
-            $role = self::DEDUCTION_ROLES[$type] ?? $tax ?? ($catalog ? self::CATALOG_FEE_ROLE : null);
+            $role = self::deductionRoleFor($name) ?? $tax ?? ($catalog ? self::CATALOG_FEE_ROLE : null);
             $amount = $item['amount'] ?? null;
             $problem = self::unusableAmount($amount);
 
@@ -575,6 +582,20 @@ final class PostingRules
     public static function deductionRoleFor(string $name): ?string
     {
         return self::DEDUCTION_ROLES[self::deductionType($name)] ?? null;
+    }
+
+    /**
+     * Whether a deduction named `$name` is the insurance premium: its type is
+     * credited to {@see self::INSURANCE_PREMIUM_ROLE}. The one name rule for
+     * the release journal ({@see self::classifyDeductions()}), the disclosure
+     * (DisclosureService::kindOf()) and the release dialog's single-premium
+     * guard (LoanReleaseFeeService::premiumItems(); task 14zfbg0fydy, D5a), so
+     * the three never disagree on what a premium is. "Insurance Premium" in
+     * any case or spacing counts; another name with "insurance" in it does not.
+     */
+    public static function isInsurancePremium(string $name): bool
+    {
+        return self::deductionRoleFor($name) === self::INSURANCE_PREMIUM_ROLE;
     }
 
     /**
