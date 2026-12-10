@@ -14,7 +14,8 @@ use Symfony\Component\HttpFoundation\Response;
  * 401. A usage token isn't a Sanctum token, so it opens no other route.
  *
  * The limiter may already have looked the token up (VendorUsageServiceProvider);
- * its answer is reused. The token's `last_used_at` moves on each accepted call.
+ * its answer is reused. The token's `last_used_at` moves only once the
+ * allow-list has let the call through (EnsureVendorUsageAddressAllowed).
  */
 class EnsureVendorUsageToken
 {
@@ -31,7 +32,6 @@ class EnsureVendorUsageToken
             return response()->json(['message' => self::REFUSAL], 401);
         }
 
-        VendorUsageToken::query()->whereKey($token->getKey())->update(['last_used_at' => now()]);
         $request->attributes->set(self::ATTRIBUTE, $token);
 
         return $next($request);

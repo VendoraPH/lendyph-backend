@@ -393,6 +393,26 @@ class VendorUsageFeedTest extends TestCase
         $this->feed('/api/vendor-usage/v1/daily-totals?from=2026-01-01&to=2026-03-31', $token)->assertOk()->assertJsonCount(0, 'data');
     }
 
+    public function test_a_refused_address_spends_its_own_bucket_and_never_moves_last_used_at(): void
+    {
+        $token = $this->feedOn(['allowed_ips' => ['198.51.100.10']]);
+        $this->freezeSecond();
+
+        // A leaked token tried from elsewhere: refused, counted by that address.
+        for ($i = 0; $i < VendorUsageServiceProvider::READS_PER_MINUTE; $i++) {
+            $this->feed('/api/vendor-usage/v1/key', $token, '203.0.113.66')->assertForbidden();
+        }
+        $this->feed('/api/vendor-usage/v1/key', $token, '203.0.113.66')->assertStatus(429);
+        $this->assertNull(VendorUsageToken::query()->active()->sole()->last_used_at);
+
+        // The CRM's own address still has its whole 30.
+        for ($i = 0; $i < VendorUsageServiceProvider::READS_PER_MINUTE; $i++) {
+            $this->feed('/api/vendor-usage/v1/key', $token, '198.51.100.10')->assertOk();
+        }
+        $this->feed('/api/vendor-usage/v1/key', $token, '198.51.100.10')->assertStatus(429);
+        $this->assertNotNull(VendorUsageToken::query()->active()->sole()->last_used_at);
+    }
+
     /** The keys sorted: a JSON column keeps its own key order. */
     private static function sorted(array $values): array
     {

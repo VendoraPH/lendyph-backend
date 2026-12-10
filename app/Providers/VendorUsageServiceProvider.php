@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Http\Middleware\VendorUsage\EnsureVendorUsageAddressAllowed;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageToken;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
@@ -11,8 +12,10 @@ use Illuminate\Support\ServiceProvider;
 /**
  * The usage feed's own limiter, `vendor-usage` (CRM sales wave S4, S4-L6):
  * 30 reads a minute per usage token, keyed by the token's hash. A call
- * without an active token is keyed by its address instead, so made-up tokens
- * share one bucket and can't each get a fresh one.
+ * without an active token, or from an address the allow-list refuses, is
+ * keyed by its address instead: made-up tokens share one bucket and can't
+ * each get a fresh one, and a leaked token tried from a refused address
+ * never spends the CRM's own 30 (security review of #456).
  *
  * The feed's routes are left out of the shared `api` limiter
  * (AppServiceProvider, by their `vendor-usage.*` name and their path), so
@@ -28,7 +31,9 @@ class VendorUsageServiceProvider extends ServiceProvider
     {
         RateLimiter::for('vendor-usage', function (Request $request) {
             $token = EnsureVendorUsageToken::resolve($request);
-            $key = $token === null ? 'ip:'.$request->ip() : 'token:'.$token->token_hash;
+            $key = $token !== null && EnsureVendorUsageAddressAllowed::allows($request)
+                ? 'token:'.$token->token_hash
+                : 'ip:'.$request->ip();
 
             return Limit::perMinute(self::READS_PER_MINUTE)
                 ->by('vendor-usage:'.$key)
