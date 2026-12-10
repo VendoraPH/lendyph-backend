@@ -106,8 +106,10 @@ final class VendorUsageSettings
                 return $setting;
             }
 
-            if ($setting->enabled && $this->makeKeys($setting)) {
-                $words[] = 'the site\'s reference and signing keys made';
+            $madeKeys = $setting->enabled ? VendorUsageKeys::madeInWords(VendorUsageKeys::ensure($setting)) : null;
+
+            if ($madeKeys !== null) {
+                $words[] = $madeKeys;
             }
 
             $setting->updated_by = (int) $by->getKey();
@@ -135,9 +137,9 @@ final class VendorUsageSettings
     {
         return DB::transaction(function () use ($by): string {
             $setting = $this->lock();
-            $madeKeys = $this->makeKeys($setting);
+            $madeKeys = VendorUsageKeys::madeInWords(VendorUsageKeys::ensure($setting));
 
-            if ($madeKeys) {
+            if ($madeKeys !== null) {
                 $setting->updated_by = (int) $by->getKey();
                 $setting->save();
             }
@@ -158,8 +160,8 @@ final class VendorUsageSettings
                 $words .= sprintf('; %s revoked', implode(', ', $revoked));
             }
 
-            if ($madeKeys) {
-                $words .= '; the site\'s reference and signing keys made';
+            if ($madeKeys !== null) {
+                $words .= '; '.$madeKeys;
             }
 
             VendorUsageAudit::change(
@@ -203,18 +205,6 @@ final class VendorUsageSettings
         VendorUsageSetting::current();
 
         return VendorUsageSetting::query()->whereKey(VendorUsageSetting::ROW_ID)->lockForUpdate()->firstOrFail();
-    }
-
-    /** Make the keys when the row has none yet; whether it made them. */
-    private function makeKeys(VendorUsageSetting $setting): bool
-    {
-        if ($setting->hasKeys()) {
-            return false;
-        }
-
-        VendorUsageKeys::ensure($setting);
-
-        return true;
     }
 
     /**

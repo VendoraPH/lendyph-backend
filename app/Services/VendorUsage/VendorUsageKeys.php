@@ -21,16 +21,25 @@ use LogicException;
  */
 final class VendorUsageKeys
 {
+    public const REFERENCE_SECRET = 'reference secret';
+
+    public const SIGNING_PAIR = 'signing key pair';
+
     /**
      * Fill in the keys the row lacks, each on its own: a stored HMAC secret is
      * never overwritten (a new one would change every `ref`), and a stored
      * signing pair is never replaced. The caller holds the row's lock, so two
      * first switch-ons make them once.
+     *
+     * @return list<string> what it made, of self::REFERENCE_SECRET and self::SIGNING_PAIR
      */
-    public static function ensure(VendorUsageSetting $setting): void
+    public static function ensure(VendorUsageSetting $setting): array
     {
+        $made = [];
+
         if (! is_string($setting->hmac_secret) || $setting->hmac_secret === '') {
             $setting->forceFill(['hmac_secret' => bin2hex(random_bytes(32))]);
+            $made[] = self::REFERENCE_SECRET;
         }
 
         if (! self::hasSigningPair($setting)) {
@@ -42,7 +51,21 @@ final class VendorUsageKeys
             ]);
 
             sodium_memzero($pair);
+            $made[] = self::SIGNING_PAIR;
         }
+
+        return $made;
+    }
+
+    /**
+     * What ensure() made, in words for an audit row ("the site's reference
+     * secret and signing key pair made"), or null when it made nothing.
+     *
+     * @param  list<string>  $made
+     */
+    public static function madeInWords(array $made): ?string
+    {
+        return $made === [] ? null : "the site's ".implode(' and ', $made).' made';
     }
 
     /** Whether both halves of the signing pair are stored. */
