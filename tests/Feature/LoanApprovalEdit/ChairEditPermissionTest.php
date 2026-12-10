@@ -66,7 +66,8 @@ it('seeds it for the Chair alone on a fresh database, where the migration finds 
     $this->seed(RoleAndPermissionSeeder::class);
 
     expect(chairEditHolders())->toBe(['bod1'])
-        ->and(Role::where('name', 'admin')->firstOrFail()->permissions()->count())->toBe(Permission::count() - 1)
+        // admin also goes without super_admin's own (the Vendora Billing Link).
+        ->and(Role::where('name', 'admin')->firstOrFail()->permissions()->count())->toBe(Permission::count() - 1 - count(RoleAndPermissionSeeder::SUPER_ADMIN_ONLY_PERMISSIONS))
         ->and(Role::where('name', 'super_admin')->firstOrFail()->permissions()->count())->toBe(Permission::count() - 1);
 });
 
