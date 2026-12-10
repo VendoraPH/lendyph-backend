@@ -32,6 +32,13 @@ class RepaymentService
         'advance' => 'Advance Payment',
     ];
 
+    /** The owed and due figures getLoanSummary() sends as null on a loan that owes nothing. */
+    private const OWED_SUMMARY_FIGURES = [
+        'outstanding_principal', 'outstanding_interest', 'outstanding_penalty', 'penalty_amount', 'insurance_owed',
+        'restructurable_balance', 'total_outstanding', 'outstanding_balance', 'overdue_amount', 'next_due_date',
+        'next_due_amount',
+    ];
+
     /**
      * Record a repayment and allocate it across schedules.
      *
@@ -171,6 +178,13 @@ class RepaymentService
      * A payment dated on or before an imported loan's as-of date is refused
      * here (422 on `payment_date`, ImportedPaymentsCutoff), whichever path
      * records it.
+     *
+     * `$historical` is the Existing Loans Registration replay (plan §3.2, D3,
+     * D5), always rolled back: a payment from the cooperative's old books,
+     * dated on or before the as-of date, allocated in this method's own order.
+     * It skips only the cutoff, the late-penalty steps (no penalty is computed
+     * before the as-of date; the record's own penalties are laid on first) and
+     * the books (history posts nothing); every allocation rule is unchanged.
      */
     public function recordRepaymentOnLockedLoan(
         Loan $loan,
@@ -182,13 +196,16 @@ class RepaymentService
         ?string $referenceNumber = null,
         bool $postToBooks = true,
         bool $preview = false,
+        bool $historical = false,
     ): Repayment {
         $paymentDate = Carbon::parse($paymentDate);
 
         // An imported loan's file already counts payments up to its as-of
         // date: one dated on or before it would count twice. Read from the
         // locked row, so every payment and preview is held to it.
-        ImportedPaymentsCutoff::assertAllowed($loan, $paymentDate);
+        if (! $historical) {
+            ImportedPaymentsCutoff::assertAllowed($loan, $paymentDate);
+        }
 
         // The loan's status as locked, kept on the payment so a void puts back
         // exactly that (voidRepayment()).
@@ -200,7 +217,9 @@ class RepaymentService
         $penaltyCeilings = self::penaltyIsFrozen($loan) ? $this->penaltyCeilings($loan) : null;
 
         // Step 1: Compute penalties on overdue schedules
-        $this->applyPenalties($loan, $paymentDate, ceilings: $penaltyCeilings);
+        if (! $historical) {
+            $this->applyPenalties($loan, $paymentDate, ceilings: $penaltyCeilings);
+        }
 
         // Capture outstanding principal balance before payment
         $balanceBefore = (float) $loan->amortizationSchedules()
@@ -424,7 +443,7 @@ class RepaymentService
         // would, each status left as the allocation set it.
         $today = Carbon::today();
 
-        if ($paymentDate->lt($today)) {
+        if ($paymentDate->lt($today) && ! $historical) {
             $this->applyPenalties($loan, $today, markOverdue: false, ceilings: $penaltyCeilings);
         }
 
@@ -455,7 +474,7 @@ class RepaymentService
         // to clean up on a later void, is never written.
         $scbCredit = $overpayment / 100;
 
-        if ($overpayment > 0 && self::creditsBuildUp($loan)) {
+        if ($overpayment > 0 && ! $historical && self::creditsBuildUp($loan)) {
             ShareCapitalLedger::create([
                 'borrower_id' => $loan->borrower_id,
                 'repayment_id' => $repayment->id,
@@ -507,6 +526,10 @@ class RepaymentService
         // no journal, because JournalPoster::allocateJournalNo() takes a
         // row lock on the ledger's numbering hot row and a preview is a
         // read-only affordance called far more often than a payment.
+        if ($historical) {
+            return $repayment;
+        }
+
         $postToBooks
             ? $poster->loanCollection($repayment, $user->id)
             : $poster->assertCollectionIsPostable($repayment);
@@ -1254,13 +1277,13 @@ class RepaymentService
         $nextSchedule = AmortizationSchedule::nextDue($schedules);
 
         // Every posted receipt, plus, on a loan the CSV importer brought in,
-        // what its file says was paid before the import (PaidBeforeImport),
+        // what its file says was paid before the import (PaidBeforeLendy),
         // which no receipt here records. So Total Paid agrees with Principal
         // Paid and Interest Paid, which read the periods.
-        $paidBeforeImport = PaidBeforeImport::forLoan($loan, $schedules)['total'];
+        $paidBeforeImport = PaidBeforeLendy::forLoan($loan, $schedules)['total'];
         $totalRepaid = LoanService::toCentavos((float) $loan->repayments()->where('status', 'posted')->sum('amount_paid')) + $paidBeforeImport;
 
-        return [
+        $summary = [
             'loan_id' => $loan->id,
             'loan_account_number' => $loan->loan_account_number,
             'status' => $loan->status,
@@ -1319,6 +1342,19 @@ class RepaymentService
                 2,
             ) : null,
         ];
+
+        // A voided loan owes nothing (Loan::owesNothing()): its periods stay as
+        // history, so every owed or due figure reads null, as LoanResource and
+        // its registration (RegistrationPresenter) send them. What was paid and
+        // the contract's figures stay.
+        if ($loan->owesNothing()) {
+            return array_replace($summary, array_fill_keys(self::OWED_SUMMARY_FIGURES, null), [
+                'penalty_months' => 0,
+                'overdue_schedules_count' => 0,
+            ]);
+        }
+
+        return $summary;
     }
 
     /**
@@ -2189,13 +2225,19 @@ class RepaymentService
             // And except on a loan whose penalty is frozen (penaltyIsFrozen()),
             // or one this void returns to defaulted: the charge stands as it
             // was, so reopening a period charges no missed months.
+            //
+            // And except on a period due before an imported or registered
+            // loan's as-of date, which Lendy never charges: any penalty on it
+            // came from the coop's own record (a registered existing loan's
+            // entered penalty), so the void leaves it owed again, exactly as
+            // the payment found it.
             if (! $schedule->isWaivedForGood() && ! $penaltyFrozen) {
                 $state = $this->penaltyStateAsOf($loan, $schedule, $today);
 
                 if ($state !== null) {
                     $schedule->penalty_amount = $state['amount'];
                     $schedule->penalty_months = $state['months'];
-                } elseif ($fullyUnpaid) {
+                } elseif ($fullyUnpaid && AmortizationSchedule::isPenalisable($arrearsBaseline, $schedule->due_date)) {
                     $schedule->penalty_amount = 0;
                     $schedule->penalty_months = 0;
                 }

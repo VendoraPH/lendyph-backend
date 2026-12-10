@@ -5,6 +5,7 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Http\Requests\Staff\ListStaffRequest;
 use App\Http\Resources\StaffResource;
+use App\Models\Borrower;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Amla\Foundation\AmlaAccess;
@@ -38,14 +39,17 @@ class StaffController extends Controller
             .'`savings:create` (the savings opening form\'s account officer), with `for=origination` '
             .'`loan_origination:update`, listing only the active holders of `loan_origination:update` '
             .'(the online applications\' assign picker), or with `for=amla_cases` `amla:cases` and '
-            .'`branches:view_all`, listing only the active staff holding both (the AMLA case assignee picker); this is not user '
+            .'`branches:view_all`, listing only the active staff holding both (the AMLA case assignee picker), or with `for=existing_loans` '
+            .'and `borrower_id` `existing_loans:create`, listing only the active holders of `loans:create` who work in that member\'s '
+            .'branch or see every branch (the Existing Loans wizard\'s account officer); this is not user '
             .'management and does not require `users:view`. `search` matches first name, last '
             .'name or "first last", never username or email. Ordered by first name, last name, then id. '
             .'`per_page` is clamped to 1..100.',
         tags: ['Staff'],
         security: [['sanctum' => []]],
         parameters: [
-            new OA\Parameter(name: 'for', in: 'query', required: false, description: '`savings`: the savings opening form; also allowed with `savings:create`. `origination`: the online applications\' assign picker; needs `loan_origination:update` and lists only its holders. `amla_cases`: the AMLA case assignee picker; only with `amla:cases` and `branches:view_all`.', schema: new OA\Schema(type: 'string', enum: ['savings', 'origination', 'amla_cases'])),
+            new OA\Parameter(name: 'for', in: 'query', required: false, description: '`savings`: the savings opening form; also allowed with `savings:create`. `origination`: the online applications\' assign picker; needs `loan_origination:update` and lists only its holders. `amla_cases`: the AMLA case assignee picker; only with `amla:cases` and `branches:view_all`. `existing_loans`: the Existing Loans wizard\'s account officer; needs `existing_loans:create` and `borrower_id`.', schema: new OA\Schema(type: 'string', enum: ['savings', 'origination', 'amla_cases', 'existing_loans'])),
+            new OA\Parameter(name: 'borrower_id', in: 'query', required: false, description: 'With `for=existing_loans`, required: the member, one in the caller\'s branches (422 otherwise); the rows are the staff who can see that member\'s branch.', schema: new OA\Schema(type: 'integer')),
             new OA\Parameter(name: 'search', in: 'query', required: false, description: 'Matches first name, last name, or "first last". Max 100 characters.', schema: new OA\Schema(type: 'string', maxLength: 100)),
             new OA\Parameter(name: 'per_page', in: 'query', required: false, schema: new OA\Schema(type: 'integer', default: 15, minimum: 1, maximum: 100)),
             new OA\Parameter(name: 'page', in: 'query', required: false, schema: new OA\Schema(type: 'integer', default: 1, minimum: 1)),
@@ -85,8 +89,10 @@ class StaffController extends Controller
         $staff = User::query()
             ->active()
             // Staff sharing one of the caller's branches (all of them with
-            // `branches:view_all`).
-            ->visibleTo($request->user())
+            // `branches:view_all`). The Existing Loans picker is scoped by its
+            // member instead (the member is in one of the caller's branches),
+            // so it lists exactly whom the wizard's step 2 accepts.
+            ->when($request->existingLoansBorrowerId() === null, fn (Builder $query) => $query->visibleTo($request->user()))
             // The online applications' assign picker lists only who could be
             // assigned: holders of `loan_origination:update` through an
             // active role (admin and super_admin always count) or directly.
@@ -113,6 +119,9 @@ class StaffController extends Controller
             // The AMLA case assignee picker lists only the staff a case can
             // be assigned to (CaseRecords::assign()'s rule).
             ->when($request->forAmlaCases(), fn (Builder $query) => $query->whereIn('id', $this->amlaCaseHolderIds()))
+            // The Existing Loans wizard's account officer: who could create
+            // the loan in the member's branch.
+            ->when($request->existingLoansBorrowerId() !== null, fn (Builder $query) => $query->whereIn('id', $this->loanCreatorIdsFor((int) $request->existingLoansBorrowerId())))
             ->orderBy('first_name')
             ->orderBy('last_name')
             // Tiebreak on the key: two staff can share a name, and a page must
@@ -121,6 +130,34 @@ class StaffController extends Controller
             ->paginate($request->perPage());
 
         return StaffResource::collection($staff);
+    }
+
+    /**
+     * Active staff holding `loans:create` (through an active role, or
+     * super_admin) who can see the member's branch: assigned to it, or
+     * holding `branches:view_all`. The same rule as the wizard's step 2
+     * (RegistrationSecurity::isOfficer()), so the picker lists exactly whom a
+     * save accepts. As amlaCaseHolderIds(), Spatie's scopes narrow the
+     * candidates and `can()` decides.
+     *
+     * @return list<int>
+     */
+    private function loanCreatorIdsFor(int $borrowerId): array
+    {
+        $branchId = Borrower::query()->whereKey($borrowerId)->value('branch_id');
+        $access = app(BranchAccess::class);
+
+        return User::query()
+            ->active()
+            ->where(fn (Builder $q) => $q
+                ->whereIn('id', User::permission('loans:create')->select('users.id'))
+                ->orWhereIn('id', User::role('super_admin')->select('users.id')))
+            ->with('roles.permissions', 'permissions', 'branches')
+            ->get()
+            ->filter(fn (User $user) => $user->can('loans:create') && $access->canSee($user, $branchId === null ? null : (int) $branchId))
+            ->map(fn (User $user) => (int) $user->id)
+            ->values()
+            ->all();
     }
 
     /**

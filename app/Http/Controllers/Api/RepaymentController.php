@@ -6,12 +6,13 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Concerns\DateInputMessages;
 use App\Http\Requests\Repayment\StoreRepaymentRequest;
 use App\Http\Requests\Repayment\VoidRepaymentRequest;
+use App\Http\Resources\HistoricalPaymentResource;
 use App\Http\Resources\RepaymentResource;
+use App\Models\HistoricalPayment;
 use App\Models\Loan;
 use App\Models\Repayment;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchWriteGuard;
-use App\Services\ImportedPaymentsCutoff;
 use App\Services\LikePattern;
 use App\Services\RepaymentService;
 use Illuminate\Http\JsonResponse;
@@ -219,9 +220,28 @@ class RepaymentController extends Controller
         responses: [
             new OA\Response(
                 response: 200,
-                description: "Paginated list of the loan's repayments, OLDEST payment date first. Every row is the full `Repayment`, allocation breakdown included — the same object GET /api/repayments/{repayment} returns — so rows never need fetching one by one. `per_page` defaults to 15 and is clamped at 100; follow `meta.last_page` to read them all.",
+                description: "Paginated list of the loan's repayments, OLDEST payment date first. Every row is the full `Repayment`, allocation breakdown included — the same object GET /api/repayments/{repayment} returns — so rows never need fetching one by one, with `historical` false. `per_page` defaults to 15 and is clamped at 100; follow `meta.last_page` to read them all. `historical_payments` lists, unpaginated and oldest first, a registered existing loan's payments from before Lendy (`historical` true, label \"Recorded at registration\"): its own dates, amounts, method, reference and the parts the release engine allocated. They are never receipts: GET /api/repayments and receipts never list them. Empty on any other loan.",
                 content: new OA\JsonContent(properties: [
                     new OA\Property(property: 'data', type: 'array', items: new OA\Items(ref: '#/components/schemas/Repayment')),
+                    new OA\Property(property: 'historical_payments', type: 'array', items: new OA\Items(properties: [
+                        new OA\Property(property: 'id', type: 'integer'),
+                        new OA\Property(property: 'historical', type: 'boolean', example: true),
+                        new OA\Property(property: 'label', type: 'string', example: 'Recorded at registration'),
+                        new OA\Property(property: 'sequence', type: 'integer'),
+                        new OA\Property(property: 'payment_date', type: 'string', format: 'date'),
+                        new OA\Property(property: 'amount', type: 'string', example: '1600.00'),
+                        new OA\Property(property: 'method', type: 'string'),
+                        new OA\Property(property: 'method_label', type: 'string'),
+                        new OA\Property(property: 'reference_number', type: 'string', nullable: true),
+                        new OA\Property(property: 'remarks', type: 'string', nullable: true),
+                        new OA\Property(property: 'principal_applied', type: 'string'),
+                        new OA\Property(property: 'interest_applied', type: 'string'),
+                        new OA\Property(property: 'penalty_applied', type: 'string'),
+                        new OA\Property(property: 'insurance_applied', type: 'string'),
+                        new OA\Property(property: 'build_up', type: 'string', description: 'On a Share Capital Build-Up loan, what the payment left over: its recorded build-up, credited to nothing and posting nothing. ₱0.00 on any other loan.'),
+                        new OA\Property(property: 'overpayment', type: 'string', description: 'What the payment left over on a loan with no build-up.'),
+                        new OA\Property(property: 'allocations', type: 'array', items: new OA\Items(type: 'object')),
+                    ])),
                     new OA\Property(property: 'links', type: 'object', properties: [
                         new OA\Property(property: 'first', type: 'string', nullable: true),
                         new OA\Property(property: 'last', type: 'string', nullable: true),
@@ -270,7 +290,16 @@ class RepaymentController extends Controller
             ->orderBy('id')
             ->paginate(min($perPage, 100));
 
-        return RepaymentResource::collection($repayments);
+        // A registered existing loan's past payments (plan §6.1), oldest
+        // first, beside its receipts: never receipts themselves, so never
+        // paginated with them. Empty on any other loan.
+        return RepaymentResource::collection($repayments)->additional([
+            'historical_payments' => HistoricalPaymentResource::collection(
+                $loan->isRegisteredExisting()
+                    ? HistoricalPayment::query()->where('loan_id', $loan->id)->orderBy('sequence')->get()->each->setRelation('loan', $loan)
+                    : collect(),
+            )->resolve(),
+        ]);
     }
 
     #[OA\Post(
@@ -403,10 +432,10 @@ class RepaymentController extends Controller
         responses: [
             new OA\Response(response: 200, description: 'Loan summary', content: new OA\JsonContent(properties: [
                 new OA\Property(property: 'data', type: 'object', description: 'Partial list: only the outstanding figures and the Record Payment presets are described here. The response also carries the other summary fields named in the description above (paid totals, overdue figures, next due date, `restructurable_balance`, and so on).', properties: [
-                    new OA\Property(property: 'total_outstanding', type: 'number', description: 'Everything still owed: principal, interest, penalty and `insurance_owed`, in whole centavos'),
-                    new OA\Property(property: 'outstanding_principal', type: 'number', description: 'Unpaid principal only'),
-                    new OA\Property(property: 'insurance_owed', type: 'number'),
-                    new OA\Property(property: 'outstanding_balance', type: 'number', deprecated: true, description: 'Deprecated alias of `total_outstanding`, kept one release'),
+                    new OA\Property(property: 'total_outstanding', type: 'number', nullable: true, description: 'Everything still owed: principal, interest, penalty and `insurance_owed`, in whole centavos; null on a voided loan, which owes nothing'),
+                    new OA\Property(property: 'outstanding_principal', type: 'number', nullable: true, description: 'Unpaid principal only; null on a voided loan'),
+                    new OA\Property(property: 'insurance_owed', type: 'number', nullable: true, description: 'Null on a voided loan'),
+                    new OA\Property(property: 'outstanding_balance', type: 'number', nullable: true, deprecated: true, description: 'Deprecated alias of `total_outstanding`, kept one release; null on a voided loan'),
                     new OA\Property(property: 'total_repaid', type: 'number', description: 'Total Paid: every posted receipt, plus `paid_before_import`, in whole centavos'),
                     new OA\Property(property: 'paid_before_import', type: 'number', description: 'On a loan the CSV importer brought in, what its file says was paid before the import (Loan Amount less Loan Balance, and Interest Amount less Interest Balance), which no receipt here records; the loan Ledger\'s "Paid before the loan was imported" row. 0 on any other loan'),
                     new OA\Property(property: 'advance_presets', type: 'array', description: 'One entry per open period, in allocation order. `amount` is what a payment today must be to leave the first `periods` open periods paid: the premium owed, then each period\'s penalty as the payment charges it, its remaining interest and principal, in whole centavos. Empty, too, when the loan is not released, ongoing or defaulted (payments are refused there). On a loan with a Share Capital Build-Up only the 1-period entry is sent (the allocation turns money past the current period into share capital), and it adds that period\'s build-up when the period is the one the allocation treats as current and the borrower is a member, as `amount_due_now` does: paying it leaves the period paid and credits exactly the build-up. Empty when no period is open.', items: new OA\Items(properties: [
@@ -459,7 +488,7 @@ class RepaymentController extends Controller
                 ]),
             ])),
             new OA\Response(response: 409, description: 'The loan was closed (completed, restructured or voided) since it was read. Reload and try again'),
-            new OA\Response(response: 422, description: 'Validation error, including an `amount_paid` with more than two decimals, a `payment_date` before the loan\'s release date (read in the app timezone), or, on an imported loan, on or before `payments_counted_until`'),
+            new OA\Response(response: 422, description: 'Validation error, including an `amount_paid` with more than two decimals, a `payment_date` after today or before the loan\'s release date (read in the app timezone), or, on an imported loan, on or before `payments_counted_until`'),
             new OA\Response(response: 404, description: 'Loan not found'),
         ],
     )]
@@ -469,7 +498,7 @@ class RepaymentController extends Controller
 
         $validated = request()->validate([
             'amount_paid' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
-            'payment_date' => ['required', 'date', 'date_format:Y-m-d', StoreRepaymentRequest::notBeforeRelease($loan), ImportedPaymentsCutoff::rule($loan)],
+            'payment_date' => StoreRepaymentRequest::paymentDateRules($loan),
         ], DateInputMessages::calendar(['payment_date' => 'payment date']));
 
         $preview = $this->repaymentService->previewAllocation(

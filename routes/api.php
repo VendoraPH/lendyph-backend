@@ -32,6 +32,7 @@ use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\DisclosureController;
 use App\Http\Controllers\Api\DocumentController;
 use App\Http\Controllers\Api\ExistingLoanController;
+use App\Http\Controllers\Api\ExistingLoanRegistrationController;
 use App\Http\Controllers\Api\FeeController;
 use App\Http\Controllers\Api\FileController;
 use App\Http\Controllers\Api\GCashNonMemberController;
@@ -58,10 +59,12 @@ use App\Http\Controllers\Api\RoleController;
 use App\Http\Controllers\Api\ShareCapitalLedgerController;
 use App\Http\Controllers\Api\ShareCapitalPledgeController;
 use App\Http\Controllers\Api\StaffController;
+use App\Http\Controllers\Api\UsageController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Middleware\AllowAuthOrSubmissionToken;
 use App\Http\Middleware\CheckTokenExpiry;
 use App\Http\Middleware\EnsureCicEnabled;
+use App\Http\Middleware\EnsureExistingLoansEnabled;
 use App\Http\Middleware\EnsureUserIsActive;
 use App\Http\Middleware\OptionalSanctumAuth;
 use App\Http\Middleware\ReceiptShare\EnsureReceiptShareLinksEnabled;
@@ -307,6 +310,19 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     // written by the Data Import's engine (`imports:process` and `loans:create`).
     Route::post('/existing-loans/preview', [ExistingLoanController::class, 'preview']);
     Route::post('/existing-loans', [ExistingLoanController::class, 'store']);
+    // The Existing Loans Registration wizard (notes/existing-loans/plan.md §5):
+    // 404 while EXISTING_LOANS_ENABLED is off; authorization in the controller.
+    Route::middleware(EnsureExistingLoansEnabled::class)->prefix('existing-loans/registrations')->group(function () {
+        Route::get('/', [ExistingLoanRegistrationController::class, 'index']);
+        Route::post('/', [ExistingLoanRegistrationController::class, 'store']);
+        Route::get('/{registration}', [ExistingLoanRegistrationController::class, 'show'])->whereNumber('registration');
+        Route::delete('/{registration}', [ExistingLoanRegistrationController::class, 'destroy'])->whereNumber('registration');
+        Route::put('/{registration}/steps/{step}', [ExistingLoanRegistrationController::class, 'saveStep'])->whereNumber('registration');
+        Route::post('/{registration}/preview', [ExistingLoanRegistrationController::class, 'preview'])->whereNumber('registration');
+        Route::post('/{registration}/adjustments', [ExistingLoanRegistrationController::class, 'storeAdjustment'])->whereNumber('registration');
+        Route::delete('/{registration}/adjustments/{adjustment}', [ExistingLoanRegistrationController::class, 'destroyAdjustment'])->whereNumber(['registration', 'adjustment']);
+        Route::post('/{registration}/confirm', [ExistingLoanRegistrationController::class, 'confirm'])->whereNumber('registration');
+    });
     Route::patch('/loans/{loan}/submit', [LoanController::class, 'submit']);
     Route::patch('/loans/{loan}/approve', [LoanController::class, 'approve']);
     Route::patch('/loans/{loan}/reject', [LoanController::class, 'reject']);
@@ -905,6 +921,12 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
             require $cicPartial;
         }
     });
+
+    // Settings → Usage (notes/existing-loans/plan.md §4): the billable events
+    // by month and their export for Vendora's CRM (`usage:view` and
+    // `branches:view_all`; authorization in the controller).
+    Route::get('/usage/events', [UsageController::class, 'events']);
+    Route::get('/usage/export', [UsageController::class, 'export']);
 
     // Branding (organization logo + identity printed on reports and documents)
     Route::get('/settings/branding', [BrandingController::class, 'show']);

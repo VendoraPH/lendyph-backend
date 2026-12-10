@@ -15,7 +15,9 @@ namespace App\Services\MenuVisibility;
  * route parameter), a leading method (`PATCH loans/x/auto-pay`) limits the
  * entry to that method, and a trailing `?field=value` to requests whose input
  * (query or body) holds exactly that value, for a route several modules share
- * by a parameter (Settings → Approval Workflow's `type=cda`).
+ * by a parameter (Settings → Approval Workflow's `type=cda`). A trailing `$`
+ * on the path (`POST existing-loans$`) matches that path exactly, never what
+ * lies under it, for a module whose route is the parent of another module's.
  *
  * What counts as a module's own API:
  * - the routes its menu pages and its Settings pages call;
@@ -98,6 +100,15 @@ final class MenuModules
             'pages' => ['/loans/origination'],
             'parent' => 'loans',
             'blocks' => ['loan-origination', 'public-apply'],
+        ],
+        'loans.existing_loans' => [
+            // The Existing Loans Registration wizard (notes/existing-loans/
+            // plan.md §2.8): its list and drafts. The Add Existing Loan quick
+            // entry (/loans/existing/new) stays with Data Import.
+            'label' => 'Existing Loans',
+            'pages' => ['/loans/existing'],
+            'parent' => 'loans',
+            'blocks' => ['existing-loans/registrations'],
         ],
         'payments' => [
             // A loan's page records, previews and voids its payments.
@@ -220,13 +231,15 @@ final class MenuModules
         ],
         'data_import' => [
             // Settings → Data Import and its workbook in Documents (ClickUp
-            // 14zfbg0fb7b), and Loans → Add Existing Loan, which writes with the
-            // import's engine. Hidden, their API answers 404; runs already
-            // staged are kept, and `imports:process` keeps running.
+            // 14zfbg0fb7b), and the Add Existing Loan quick entry, which writes
+            // with the import's engine. Hidden, their API answers 404; runs
+            // already staged are kept, and `imports:process` keeps running.
+            // The quick entry's two routes only: the wizard under
+            // `existing-loans/registrations` has its own switch.
             'label' => 'Data Import',
-            'pages' => ['/settings/data-import', '/printables/data-template', '/loans/existing'],
+            'pages' => ['/settings/data-import', '/printables/data-template', '/loans/existing/new'],
             'parent' => null,
-            'blocks' => ['imports', 'existing-loans'],
+            'blocks' => ['imports', 'existing-loans/preview', 'POST existing-loans$'],
         ],
     ];
 
@@ -361,10 +374,10 @@ final class MenuModules
     }
 
     /**
-     * Whether an entry (`[METHOD ]segment/segment[?field=value]`) covers a
+     * Whether an entry (`[METHOD ]segment/segment[$][?field=value]`) covers a
      * route: its method (HEAD counts as GET) and each of its segments equal to
      * the route's at the same place, `*` standing for any one. A prefix unless
-     * `$exact`. A `?field=value` must hold in `$input`; with no input given
+     * `$exact` or the path ends in `$`. A `?field=value` must hold in `$input`; with no input given
      * (null), the path alone decides, as the registry's own checks want.
      *
      * @param  list<string>  $segments  the route's own segments, after `api/` (self::segmentsOf())
@@ -374,6 +387,11 @@ final class MenuModules
     {
         [$entryMethod, $path] = str_contains($entry, ' ') ? explode(' ', $entry, 2) : [null, $entry];
         [$path, $condition] = str_contains($path, '?') ? explode('?', $path, 2) : [$path, null];
+
+        if (str_ends_with($path, '$')) {
+            [$path, $exact] = [substr($path, 0, -1), true];
+        }
+
         $requestMethod = strtoupper($method) === 'HEAD' ? 'GET' : strtoupper($method);
 
         if ($entryMethod !== null && $entryMethod !== $requestMethod) {
@@ -433,7 +451,7 @@ final class MenuModules
         foreach (self::MODULES as $module) {
             foreach ($module['blocks'] as $entry) {
                 $path = str_contains($entry, ' ') ? explode(' ', $entry, 2)[1] : $entry;
-                $first[explode('/', explode('?', $path, 2)[0])[0]] = true;
+                $first[rtrim(explode('/', explode('?', $path, 2)[0])[0], '$')] = true;
             }
         }
 

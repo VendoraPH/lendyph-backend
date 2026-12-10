@@ -88,6 +88,11 @@ class Loan extends Model
     public const COLLECTIBLE_STATUSES = ['released', 'ongoing', 'defaulted'];
 
     /**
+     * Loans that owe nothing whatever their periods hold (see owesNothing()).
+     */
+    public const OWES_NOTHING_STATUSES = ['void'];
+
+    /**
      * Loans that are out the door and not yet finished with — the portfolio the
      * loans screen's "Active Loans" card counts, and what `?status=active`
      * expands to.
@@ -194,10 +199,27 @@ class Loan extends Model
 
     public const SCHEDULE_ROUNDING_EXACT = 'exact';
 
+    /**
+     * How a loan entered Lendy (`registration_source`, plan D1): the loan form,
+     * the Data Import loans file (and the Add Existing Loan quick entry, which
+     * writes the same record), or the Existing Loans Registration wizard.
+     */
+    public const REGISTRATION_SOURCE_APPLICATION = 'application';
+
+    public const REGISTRATION_SOURCE_CSV_IMPORT = 'csv_import';
+
+    public const REGISTRATION_SOURCE_EXISTING_LOAN = 'existing_loan';
+
     protected $fillable = [
         'loan_account_number',
         'external_loan_no',
         'imported_arrears_baseline',
+        // How the loan entered Lendy (self::REGISTRATION_SOURCES), and for a
+        // registered existing loan when, by whom and from which registration.
+        'registration_source',
+        'registered_at',
+        'registered_by',
+        'registration_id',
         'borrower_id',
         'loan_product_id',
         'source_loan_id',
@@ -284,6 +306,9 @@ class Loan extends Model
             'start_date' => 'date',
             'maturity_date' => 'date',
             'imported_arrears_baseline' => 'date',
+            'registered_at' => 'datetime',
+            'registered_by' => 'integer',
+            'registration_id' => 'integer',
             'approved_at' => 'datetime',
             'released_at' => 'datetime',
             'rejected_at' => 'datetime',
@@ -823,6 +848,14 @@ class Loan extends Model
     }
 
     /**
+     * A voided loan owes nothing: its periods stay as history, and every owed or due figure on it reads null.
+     */
+    public function owesNothing(): bool
+    {
+        return in_array($this->status, self::OWES_NOTHING_STATUSES, true);
+    }
+
+    /**
      * Whether this loan was migrated in from a cooperative's existing book by
      * the CSV importer rather than originated here. Exposed as `is_imported`
      * on LoanResource, where the UI uses it to label a schedule as
@@ -845,6 +878,17 @@ class Loan extends Model
     {
         return $this->external_loan_no !== null
             || $this->imported_arrears_baseline !== null;
+    }
+
+    /**
+     * Registered through the Existing Loans Registration wizard. Such a loan
+     * is also isImported() (it carries `external_loan_no` and
+     * `imported_arrears_baseline`), so every imported-loan rule applies to it;
+     * this is asked only where the words or the behaviour differ (plan D1).
+     */
+    public function isRegisteredExisting(): bool
+    {
+        return $this->registration_source === self::REGISTRATION_SOURCE_EXISTING_LOAN;
     }
 
     /**

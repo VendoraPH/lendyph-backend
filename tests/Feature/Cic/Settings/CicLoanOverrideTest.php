@@ -149,6 +149,8 @@ it('changes and removes an override, each audited with its reason', function () 
 });
 
 it('lists overrides to viewers, paged, without member details', function () {
+    // A surname no random data can hold, so the check below can't match by chance.
+    $this->loan->borrower->update(['last_name' => 'Zzqoverrideprobe']);
     cicOverride($this, ['loan_id' => $this->loan->id, 'contract_type' => '20', 'reason' => 'ok'])->assertCreated();
 
     $response = $this->actingAs(CicTestKeys::staff([CicAccess::VIEW]))->getJson('/api/cic/loan-overrides?loan_id='.$this->loan->id)
@@ -156,7 +158,7 @@ it('lists overrides to viewers, paged, without member details', function () {
         ->assertJsonPath('meta.total', 1)
         ->assertJsonPath('data.0.loan.display_number', 'LN-CIC-0001');
 
-    expect(json_encode($response->json('data.0')))->not->toContain((string) $this->loan->borrower->last_name);
+    expect(json_encode($response->json('data.0')))->not->toContain('Zzqoverrideprobe');
 });
 
 it('needs cic:prepare to write and cic:view to read', function () {

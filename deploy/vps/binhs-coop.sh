@@ -23,6 +23,10 @@ if [ "${TARGET:?}" = "production" ]; then
   # Receipt share links also need the frontend proxy secret, loaded below
   # (ReceiptShareLinks::enabled()); without it they stay off and log a warning once.
   export RECEIPT_SHARE_LINKS_ENABLED=true
+  # Production (Arvin, 2026-12-10, "do what is recommended"): the Existing Loans Registration wizard
+  # (Kevin's 14zfbg0fjzv; approved for all five sites). Each registration records one billable event at
+  # EXISTING_LOAN_REGISTRATION_FEE (default 20.00); nothing is charged from Lendy itself.
+  export EXISTING_LOANS_ENABLED=true
   # The proxy secret, delivered by the step above (production). Exported so deploy.sh's
   # children inherit it: never echoed, never on a command line (sed gets only the path).
   # Line 1 is the secret, line 2 the source addresses the API accepts it from (empty: any).
@@ -147,6 +151,10 @@ else
   # Staging only: receipt share links (Arvin, 2026-11-24, finish run round 2, decision 6). They
   # stay off unless the proxy secret above is loaded, so each viewer has their own rate limit.
   export RECEIPT_SHARE_LINKS_ENABLED=true
+  # Staging only: the Existing Loans Registration wizard (Kevin's 14zfbg0fjzv; Arvin, 2026-12-09,
+  # "Approve, start building", plan D1-D12). Each registration records one billable event at
+  # EXISTING_LOAN_REGISTRATION_FEE (default 20.00); nothing is charged from Lendy itself.
+  export EXISTING_LOANS_ENABLED=true
   # Linda's AI key, delivered by the step above (staging only). Exported so
   # config:cache bakes it in; never echoed, never on a command line. Without it
   # Linda answers with its matcher only (LINDA_DRIVER stays none).

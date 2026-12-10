@@ -130,6 +130,13 @@ class AccountingJournal extends Model
      * (interest runs and the interest credited at close), `time_deposit`
      * (placements) and `time_deposit_settlement` (maturity, rollover and early
      * termination), appended after `closing` by migration 2026_11_10_500100.
+     *
+     * ### Existing Loans Registration
+     *
+     * `existing_loan`: a registered existing loan's opening position, Dr loans
+     * receivable / Cr 3050 Opening Balance Equity for its principal owed
+     * (AutomaticPoster::existingLoanOpening(), plan D4), appended by migration
+     * 2026_12_09_100450.
      */
     public const SOURCES = [
         'loan_release',
@@ -155,6 +162,7 @@ class AccountingJournal extends Model
         'savings_interest',
         'time_deposit',
         'time_deposit_settlement',
+        'existing_loan',
     ];
 
     /**

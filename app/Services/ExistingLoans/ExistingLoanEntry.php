@@ -10,7 +10,8 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use App\Services\Accounting\Money;
 use App\Services\AuditLogService;
-use App\Services\BranchAccess;
+use App\Services\Billing\BillableEvents;
+use App\Services\Billing\ExistingLoanBilling;
 use App\Services\Branches\BranchWriteGuard;
 use App\Services\Branches\MemberLock;
 use App\Services\CsvImport\CsvRatePeriod;
@@ -41,8 +42,9 @@ use Throwable;
  *   carrying these terms, and its column totals
  *   (LoanService::withShareCapitalBuildUp()).
  *
- * The save writes the loan, its schedule and one audit row. Never repayments,
- * journals, approval steps or notifications.
+ * The save writes the loan, its schedule, one audit row and one billable
+ * event (ExistingLoanBilling). Never repayments, journals, approval steps or
+ * notifications.
  */
 final class ExistingLoanEntry
 {
@@ -123,6 +125,7 @@ final class ExistingLoanEntry
     public function __construct(
         private readonly LoanService $loans,
         private readonly BranchWriteGuard $branches,
+        private readonly ExistingLoanBilling $billing,
         private readonly ImportedLoanWriter $writer = new ImportedLoanWriter,
         private readonly LoanScheduleReconstructor $schedules = new LoanScheduleReconstructor,
     ) {}
@@ -240,7 +243,7 @@ final class ExistingLoanEntry
         }
 
         $plan = $entry['plan'];
-        $this->refuseDuplicate($plan->figures->loanNo, $user);
+        LoanNumberDuplicates::refuse($plan->figures->loanNo, $user);
 
         $loan = AuditLogService::withoutModelAuditing(fn (): Loan => $this->writer->write(
             $plan,
@@ -277,6 +280,9 @@ final class ExistingLoanEntry
             ),
             userId: $user->id,
         );
+
+        // The quick entry is an Existing Loans registration too (plan §4).
+        $this->billing->registered($loan, BillableEvents::CHANNEL_QUICK_ENTRY);
 
         return $loan;
     }
@@ -349,7 +355,7 @@ final class ExistingLoanEntry
             throw ValidationException::withMessages(['principal_balance' => [self::FULLY_PAID]]);
         }
 
-        $this->refuseDuplicate($loanNo, $user);
+        LoanNumberDuplicates::refuse($loanNo, $user);
 
         $plan = $this->writer->plan(new ImportedLoanFigures(
             loanNo: $loanNo,
@@ -479,47 +485,6 @@ final class ExistingLoanEntry
     private function months(int $count): string
     {
         return $count === 1 ? '1 month' : "{$count} months";
-    }
-
-    /**
-     * A Loan No. already on file: another loan's own number, compared trimmed
-     * and ignoring case, or a Lendy loan or application number.
-     *
-     * @throws ValidationException
-     */
-    private function refuseDuplicate(string $loanNo, User $user): void
-    {
-        $folded = mb_strtolower($loanNo);
-
-        $existing = Loan::query()
-            ->whereRaw('LOWER(TRIM(external_loan_no)) = ?', [$folded])
-            ->orderBy('id')
-            ->first(['id', 'borrower_id', 'branch_id', 'loan_account_number', 'external_loan_no', 'application_number']);
-
-        if ($existing !== null) {
-            $member = app(BranchAccess::class)->canSee($user, $existing->branch_id === null ? null : (int) $existing->branch_id)
-                ? Borrower::query()->whereKey($existing->borrower_id)->first(['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code'])
-                : null;
-
-            throw ValidationException::withMessages(['external_loan_no' => [sprintf(
-                'Loan No. %s is already on file as %s%s.',
-                $loanNo,
-                $existing->displayNumber(),
-                $member === null ? '' : ", for {$member->full_name} ({$member->borrower_code})",
-            )]]);
-        }
-
-        $native = Loan::query()
-            ->where(fn ($query) => $query
-                ->whereRaw('LOWER(TRIM(loan_account_number)) = ?', [$folded])
-                ->orWhereRaw('LOWER(TRIM(application_number)) = ?', [$folded]))
-            ->exists();
-
-        if ($native) {
-            throw ValidationException::withMessages(['external_loan_no' => [
-                "Loan No. {$loanNo} is a number Lendy already gave one of its own loans. Use the number from your records.",
-            ]]);
-        }
     }
 
     /**

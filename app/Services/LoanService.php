@@ -14,6 +14,7 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use App\Services\Accounting\AutomaticPoster;
 use App\Services\Accounting\Money;
+use App\Services\Billing\BillableEvents;
 use App\Services\Penalties\PenaltyTerms;
 use Brick\Math\BigDecimal;
 use Carbon\Carbon;
@@ -1634,6 +1635,10 @@ class LoanService
             // statement in the transaction, as its comment requires.
             app(LoanApprovalChainService::class)->markReleased($loan, $releaser);
 
+            // The CRM's pay-per-loan usage (plan D7): one `loan_release`
+            // event per loan, in this transaction, so a failed release bills nothing.
+            app(BillableEvents::class)->recordRelease($loan);
+
             // `approved` → `released` is a transition INTO Loan::PLEDGING_STATUSES,
             // and it writes no `loan_collaterals` row, so the guard on
             // CollateralController::attach() never sees it. Without this, a loan
@@ -3007,7 +3012,8 @@ class LoanService
      * The loan's schedule, computed and not saved.
      *
      * `$anchorDay` is the day of the month calendar-month instalments fall on,
-     * the loan's start day by default. A schedule rebuilt from a later date
+     * by default the loan's ScheduleAnchor day: a registered existing loan's
+     * stored anchor, else its start day. A schedule rebuilt from a later date
      * passes the loan's original day, see LoanTermSchedule::instalments().
      */
     public function buildAmortizationPreview(Loan $loan, ?int $anchorDay = null): array
@@ -3184,6 +3190,11 @@ class LoanService
     }
 
     /**
+     * Without an `$anchorDay`, the loan's ScheduleAnchor day, so a registered
+     * existing loan previews on its registered due day. Every other loan has
+     * no stored anchor and keeps its start day; a loan with no start date yet
+     * is left to LoanTermSchedule's own default, as before.
+     *
      * @return list<array{due_date: Carbon, days: int}>
      */
     private function instalmentsFor(Loan $loan, ?int $anchorDay): array
@@ -3193,7 +3204,7 @@ class LoanService
             (int) $loan->term,
             $loan->term_unit->value,
             $loan->frequency,
-            $anchorDay,
+            $anchorDay ?? ($loan->start_date === null ? null : ScheduleAnchor::dayFor($loan)),
         );
     }
 

@@ -14,6 +14,7 @@ use App\Services\Accounting\AutomaticPoster;
 use App\Services\Accounting\ExpenseJournalGuard;
 use App\Services\Accounting\ExpenseRecorder;
 use App\Services\Branches\InterbranchTransferJournalGuard;
+use App\Services\ExistingLoans\ExistingLoanJournalGuard;
 use App\Services\GCashJournalGuard;
 use App\Services\Savings\SavingsJournalGuard;
 use Illuminate\Http\Request;
@@ -124,7 +125,8 @@ class JournalEntryResource extends JsonResource
         $notReversibleReason = SavingsJournalGuard::reasonNotReversible($this->resource)
             ?? InterbranchTransferJournalGuard::reasonNotReversible($this->resource)
             ?? GCashJournalGuard::reasonNotReversible($this->resource)
-            ?? ExpenseJournalGuard::reasonNotReversible($this->resource);
+            ?? ExpenseJournalGuard::reasonNotReversible($this->resource)
+            ?? ExistingLoanJournalGuard::reasonNotReversible($this->resource);
 
         return [
             'id' => $this->id,
@@ -151,7 +153,9 @@ class JournalEntryResource extends JsonResource
             // (InterbranchTransferJournalGuard), a GCash Cash In or Cash
             // Out, which nothing reverses (GCashJournalGuard), or an expense's
             // or a payment's entry, which is reversed from Expenses & Payables,
-            // and the reversal of one (ExpenseJournalGuard); the screen hides
+            // and the reversal of one (ExpenseJournalGuard), or a registered
+            // existing loan's opening position and its reversal, reversed only
+            // by voiding the loan (ExistingLoanJournalGuard); the screen hides
             // Reverse and shows the reason. Status checks (draft, already
             // reversed) stay as they were.
             'reversible' => $notReversibleReason === null,

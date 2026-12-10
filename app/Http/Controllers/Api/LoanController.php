@@ -36,6 +36,7 @@ use App\Services\CollateralAttacher;
 use App\Services\CollateralWriteTransaction;
 use App\Services\ContactVisibility;
 use App\Services\CreditScoring\PolicyFlags;
+use App\Services\ExistingLoans\RegisteredLoanVoid;
 use App\Services\GeneratedNumberWrite;
 use App\Services\LikePattern;
 use App\Services\LoanAdjustmentService;
@@ -237,7 +238,8 @@ bypass: those roles see only steps that name `admin` or `super_admin`. For the
 `awaiting_me=0` or absent changes nothing.
 
 `meta.totals` adds up every loan the filters match (every filter, not just the
-page): `total_outstanding` is everything those loans still owe (the periods'
+page), except voided loans, which owe nothing (a filter matching only those
+totals 0): `total_outstanding` is everything those loans still owe (the periods'
 principal, interest and penalty plus the insurance premium owed, the parts of
 `GET /api/loans/{id}/summary` `outstanding_balance`), `overdue_amount` is the
 principal, interest and penalty unpaid on periods past their due date and the
@@ -1229,6 +1231,7 @@ DESC,
     #[OA\Patch(
         path: '/api/loans/{id}/void',
         summary: 'Void loan',
+        description: 'Needs `loans:void`. A loan never released is voided as before. A registered existing loan (`registration_source` = `existing_loan`) that is still being repaid can be voided too, while it has no activity in Lendy: its opening-position journal is reversed, its registration charge gets a linked reversal, its registration reads Voided, and one audit row is written (RegisteredLoanVoid). With a payment, an adjustment, a penalty Lendy charged or a restructure on it, the void is refused (422, `errors.loan`, naming what was found) and staff use a balance adjustment instead.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         parameters: [
@@ -1236,6 +1239,7 @@ DESC,
         ],
         responses: [
             new OA\Response(response: 200, description: 'Loan voided'),
+            new OA\Response(response: 409, description: 'Another change to this loan was saved at the same time; nothing was voided'),
             new OA\Response(response: 422, description: 'Cannot void'),
         ],
     )]
@@ -1244,7 +1248,9 @@ DESC,
         $this->authorize('loans:void');
 
         // A closed branch's loans stay as they are (Phase 6 MB-BE2).
-        $branches->whileOpen((int) $loan->branch_id, BranchWriteGuard::LOAN_VOIDS, fn () => $this->loanService->voidLoan($loan));
+        $loan = $branches->whileOpen((int) $loan->branch_id, BranchWriteGuard::LOAN_VOIDS, fn (): Loan => $loan->isRegisteredExisting()
+            ? app(RegisteredLoanVoid::class)->void($loan, request()->user())
+            : $this->loanService->voidLoan($loan));
 
         return response()->json(['message' => 'Loan voided.', 'data' => new LoanResource($loan)]);
     }

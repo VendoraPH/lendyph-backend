@@ -122,7 +122,10 @@ final class LoanLookupAnswer extends LookupAnswer
                 $last !== null => ' The last payment was '.W::money((string) $last->amount_paid).' on '.W::date($last->payment_date->toDateString()).'.',
                 // A loan brought in from the cooperative's earlier books was
                 // paid there, which no payment here records (the summary's
-                // `paid_before_import`).
+                // `paid_before_import`): before its import, or, on a
+                // registered existing loan, before Lendy.
+                (float) $summary['paid_before_import'] > 0 && $loan->isRegisteredExisting() => ' No payment has been recorded in Lendy yet; '
+                    .W::money((string) $summary['paid_before_import']).' was paid before Lendy.',
                 (float) $summary['paid_before_import'] > 0 => ' No payment has been recorded since the import; '
                     .W::money((string) $summary['paid_before_import']).' was paid before it.',
                 default => ' No payment has been made yet.',

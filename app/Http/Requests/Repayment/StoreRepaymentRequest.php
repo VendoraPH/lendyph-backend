@@ -25,12 +25,26 @@ class StoreRepaymentRequest extends FormRequest
         $loan = $loan instanceof Loan ? $loan : null;
 
         return [
-            'payment_date' => ['required', 'date', 'date_format:Y-m-d', 'before_or_equal:today', self::notBeforeRelease($loan), ImportedPaymentsCutoff::rule($loan)],
+            'payment_date' => self::paymentDateRules($loan),
             'amount_paid' => ['required', 'numeric', 'decimal:0,2', 'min:0.01'],
             'method' => ['sometimes', 'in:cash,gcash,maya,bank_transfer,online'],
             'reference_number' => ['nullable', 'string', 'max:100', 'required_unless:method,cash'],
             'remarks' => ['nullable', 'string', 'max:1000'],
         ];
+    }
+
+    /**
+     * The `payment_date` rules, for recording a repayment and for its preview
+     * (RepaymentController::preview()), so the two refuse the same dates with
+     * the same words: a year-month-day calendar day, no later than today in
+     * the app timezone, not before the loan's release day, and, on an
+     * imported loan, after the day its file counts payments up to.
+     *
+     * @return list<mixed>
+     */
+    public static function paymentDateRules(?Loan $loan): array
+    {
+        return ['required', 'date', 'date_format:Y-m-d', 'before_or_equal:today', self::notBeforeRelease($loan), ImportedPaymentsCutoff::rule($loan)];
     }
 
     /**

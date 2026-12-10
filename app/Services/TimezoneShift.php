@@ -444,6 +444,17 @@ class TimezoneShift
         'cic_settings' => ['created_at', 'updated_at'],
         'cic_subjects' => ['created_at', 'first_captured_at', 'updated_at'],
         'cic_submissions' => ['acknowledged_at', 'created_at', 'encrypted_at', 'generated_at', 'submitted_at', 'updated_at'],
+        // Existing Loans Registration (2026-12-09), well after the cutover:
+        // the wizard's tables, the usage ledger, and when a registered loan
+        // was entered (`loans.registered_at`, a column added to a table the
+        // shift covers, as `loan_adjustments.cancelled_at` is). Every `DATE`
+        // column (`as_of_date`, `payment_date`, `charged_on`) is left out.
+        'billable_events' => ['created_at', 'occurred_at'],
+        'existing_loan_adjustments' => ['created_at', 'updated_at'],
+        'existing_loan_registrations' => ['created_at', 'discarded_at', 'registered_at', 'updated_at'],
+        'historical_payments' => ['created_at'],
+        'historical_penalty_charges' => ['created_at'],
+        'loans' => ['registered_at'],
         // The shift's own bookkeeping, written after the cutover by definition.
         'timezone_shifts' => ['completed_at', 'cutover_at', 'started_at'],
     ];

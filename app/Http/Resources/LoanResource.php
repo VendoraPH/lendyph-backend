@@ -34,6 +34,10 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'external_loan_no', type: 'string', nullable: true, description: "The cooperative's own reference for a loan migrated in by the CSV importer. Kept separate from `loan_account_number`, which is a generated LN- sequence."),
         new OA\Property(property: 'payments_counted_until', type: 'string', format: 'date', nullable: true, description: "An imported loan's as-of date: its file already counts payments up to this day, so a payment dated on or before it is refused (422 on `payment_date`). Null on a loan that wasn't imported with one."),
         new OA\Property(property: 'is_imported', type: 'boolean', description: 'True when this loan was migrated in from an existing book rather than originated here, so its amortization schedule is reconstructed and its pre-import arrears are not penalised.'),
+        new OA\Property(property: 'registration_source', type: 'string', enum: ['application', 'csv_import', 'existing_loan'], description: 'How the loan entered Lendy: the loan form, the Data Import loans file or the Add Existing Loan quick entry, or the Existing Loans Registration wizard.'),
+        new OA\Property(property: 'registration_source_label', type: 'string', example: 'Registered existing loan', description: '"Loan application", "Imported" or "Registered existing loan".'),
+        new OA\Property(property: 'registered_at', type: 'string', format: 'date-time', nullable: true, description: 'When a registered existing loan was entered into Lendy (not its release date); null on any other loan.'),
+        new OA\Property(property: 'registration_id', type: 'integer', nullable: true, description: 'The registration a registered existing loan came from (GET /api/existing-loans/registrations/{id}); null on any other loan.'),
         new OA\Property(property: 'interest_rate', type: 'number'),
         new OA\Property(property: 'interest_rate_frequency', type: 'string', enum: ['daily', 'weekly', 'bi_weekly', 'semi_monthly', 'monthly', 'annual']),
         new OA\Property(property: 'interest_method', type: 'string'),
@@ -61,14 +65,14 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'display_status', type: 'string', description: 'The status a screen shows: `past_due` for a released or ongoing loan holding an unpaid period past its due date and grace (the rule behind `status=past_due`), otherwise `status`. `status` itself never holds `past_due`.'),
         new OA\Property(property: 'current_approver', type: 'string', nullable: true, example: 'Manager', description: 'GET /loans and GET /loans/{id} only (requires `approvalSteps` eager-loaded). Name of the approval step a `for_review` loan is waiting on: the first `pending` step of `current_steps` in GET /loans/{id}/approval-steps. Null when the loan is not `for_review`, no step is pending, or the step name is blank. Never an empty string.'),
         new OA\Property(property: 'current_status_label', type: 'string', nullable: true, example: 'Credit Review', description: 'GET /loans and GET /loans/{id} only (requires `approvalSteps` eager-loaded). The configured status label, snapshotted when the loan was submitted: on a `for_review` loan, of the step `current_approver` names; on an `approved` loan, of its release step. Null for every other status, and when that step has no label or a blank one. Never an empty string.'),
-        new OA\Property(property: 'outstanding_balance', type: 'number', deprecated: true, description: 'Deprecated: read `total_outstanding` (everything owed) or `outstanding_principal` (principal only) instead; removed once the frontend has moved. Unpaid principal plus `insurance_owed` (Loan::$outstanding_balance, the reports\' figure), never interest or penalty.'),
-        new OA\Property(property: 'total_outstanding', type: 'number', nullable: true, description: 'Everything still owed: the periods\' unpaid principal, interest and penalty plus `insurance_owed`, in whole centavos. Equals GET /loans/{id}/summary `total_outstanding`. 0 before release. Null where the periods were not loaded.'),
-        new OA\Property(property: 'outstanding_principal', type: 'number', nullable: true, description: 'Unpaid principal only, in whole centavos; the premium owed is `insurance_owed`. Equals GET /loans/{id}/summary `outstanding_principal`. Null where the periods were not loaded.'),
+        new OA\Property(property: 'outstanding_balance', type: 'number', nullable: true, deprecated: true, description: 'Deprecated: read `total_outstanding` (everything owed) or `outstanding_principal` (principal only) instead; removed once the frontend has moved. Unpaid principal plus `insurance_owed` (Loan::$outstanding_balance, the reports\' figure), never interest or penalty. Null on a voided loan, which owes nothing (Loan::owesNothing()).'),
+        new OA\Property(property: 'total_outstanding', type: 'number', nullable: true, description: 'Everything still owed: the periods\' unpaid principal, interest and penalty plus `insurance_owed`, in whole centavos. Equals GET /loans/{id}/summary `total_outstanding`. 0 before release. Null where the periods were not loaded, and on a voided loan, which owes nothing (Loan::owesNothing()).'),
+        new OA\Property(property: 'outstanding_principal', type: 'number', nullable: true, description: 'Unpaid principal only, in whole centavos; the premium owed is `insurance_owed`. Equals GET /loans/{id}/summary `outstanding_principal`. Null where the periods were not loaded, and on a voided loan.'),
         new OA\Property(property: 'next_due_date', type: 'string', format: 'date', nullable: true),
-        new OA\Property(property: 'current_due', type: 'number'),
-        new OA\Property(property: 'overdue_amount', type: 'number'),
-        new OA\Property(property: 'penalty_amount', type: 'number'),
-        new OA\Property(property: 'total_payable', type: 'number', nullable: true, description: 'Principal, interest and penalty still owed on the periods, plus `insurance_owed`. Never includes the Share Capital Build-Up. Null before release, when nothing is owed yet (see `contract_total`).'),
+        new OA\Property(property: 'current_due', type: 'number', nullable: true, description: 'Null on a voided loan.'),
+        new OA\Property(property: 'overdue_amount', type: 'number', nullable: true, description: 'Null on a voided loan.'),
+        new OA\Property(property: 'penalty_amount', type: 'number', nullable: true, description: 'Null on a voided loan.'),
+        new OA\Property(property: 'total_payable', type: 'number', nullable: true, description: 'Principal, interest and penalty still owed on the periods, plus `insurance_owed`. Never includes the Share Capital Build-Up. Null before release, when nothing is owed yet (see `contract_total`), and on a voided loan.'),
         new OA\Property(property: 'contract_total', type: 'number', nullable: true, description: 'Principal plus interest over the whole schedule, in whole centavos, never the Share Capital Build-Up or penalty. After release: the stored schedule\'s (equals `amortization_schedule_totals.principal` + `.interest`), except on a restructured source loan, whose restructure deleted its unpaid periods: there it is the original contract, every period it was released with (the Ledger\'s release line), on GET /loans/{id} only and null on lists. Before release: the schedule GET /loans/{id}/amortization-preview builds, on GET /loans/{id} only; null on lists and wherever the periods (after release) or the collaterals (before release, the single-loan view) were not loaded.'),
         new OA\Property(property: 'contract_interest', type: 'number', nullable: true, description: 'The interest of the contract `contract_total` adds up, by the same rule and in the same places: `contract_total` less the contract\'s principal, which is `principal_amount` (after release, the stored schedule\'s principal, `amortization_schedule_totals.principal`). Pesos, added in whole centavos, never the Share Capital Build-Up or penalty. On a restructured source loan it is the original contract\'s interest (the Ledger\'s release line), on GET /loans/{id} only; elsewhere the interest of the schedule `contract_total` reads. Null wherever `contract_total` is.'),
         new OA\Property(property: 'unitemised_deductions', type: 'number', description: '`total_deductions` less the itemised `deductions`, in whole centavos, signed: positive when the total is more than the items, negative when the items add up to more, 0 when they agree. The release voucher prints it as its own line.'),
@@ -105,7 +109,7 @@ use OpenApi\Attributes as OA;
         new OA\Property(property: 'insurance_premium_amount', type: 'number', nullable: true),
         new OA\Property(property: 'insurance_payment_type', type: 'string', nullable: true, enum: ['full', 'partial']),
         new OA\Property(property: 'insurance_partial_amount', type: 'number', nullable: true),
-        new OA\Property(property: 'insurance_remaining_balance', type: 'number'),
+        new OA\Property(property: 'insurance_remaining_balance', type: 'number', nullable: true, description: 'The premium still owed, the same figure as `insurance_owed`; null on a voided loan'),
         new OA\Property(property: 'amount_due_now', type: 'object', nullable: true, description: 'What a payment must be today to clear the insurance premium owed and every open period due on or before today in full (the first open period when none is due yet), in the order the allocation takes money, plus the share capital build-up the payment credits. Null unless the loan is released, ongoing or defaulted. `period_number` and `schedule_id` are the first of those periods and `last_period_number` the last; all null when no period is open.', properties: [
             new OA\Property(property: 'amount', type: 'number'),
             new OA\Property(property: 'insurance', type: 'number'),
@@ -117,8 +121,8 @@ use OpenApi\Attributes as OA;
             new OA\Property(property: 'last_period_number', type: 'integer', nullable: true),
             new OA\Property(property: 'schedule_id', type: 'integer', nullable: true),
         ]),
-        new OA\Property(property: 'restructurable_balance', type: 'number', nullable: true, description: 'The most a restructure may take as the new loan\'s principal: the open periods\' unpaid principal, interest and penalty, never the insurance premium owed (that moves to the new loan as premium owed). Null where the periods were not loaded.'),
-        new OA\Property(property: 'insurance_owed', type: 'number', description: 'Insurance premium the release left unpaid and still owed: interest-free, never principal, collected first from each payment (same figure as `insurance_remaining_balance`)'),
+        new OA\Property(property: 'restructurable_balance', type: 'number', nullable: true, description: 'The most a restructure may take as the new loan\'s principal: the open periods\' unpaid principal, interest and penalty, never the insurance premium owed (that moves to the new loan as premium owed). Null where the periods were not loaded, and on a voided loan.'),
+        new OA\Property(property: 'insurance_owed', type: 'number', nullable: true, description: 'Insurance premium the release left unpaid and still owed: interest-free, never principal, collected first from each payment (same figure as `insurance_remaining_balance`). Null on a voided loan.'),
         new OA\Property(property: 'source_loan_id', type: 'integer', nullable: true, description: 'The loan this one was restructured out of'),
         new OA\Property(property: 'is_restructure', type: 'boolean', description: 'True when source_loan_id is set'),
         new OA\Property(property: 'can_send_back_approved', type: 'boolean', description: 'True only for an approved restructure (not released yet) and a caller holding loans:release: the loan page may offer PATCH /api/loans/{id}/send-back-approved.'),
@@ -172,6 +176,13 @@ use OpenApi\Attributes as OA;
 )]
 class LoanResource extends JsonResource
 {
+    /** `registration_source` in words, as the loan page and the Releases List show it. */
+    public const REGISTRATION_SOURCE_WORDS = [
+        Loan::REGISTRATION_SOURCE_APPLICATION => 'Loan application',
+        Loan::REGISTRATION_SOURCE_CSV_IMPORT => 'Imported',
+        Loan::REGISTRATION_SOURCE_EXISTING_LOAN => 'Registered existing loan',
+    ];
+
     /**
      * What this loan's periods still owe, set by self::summaryCollection():
      * present only on a GET /loans?view=summary row.
@@ -295,6 +306,11 @@ class LoanResource extends JsonResource
 
         $contract = $this->contractParts($isReleased, $scheduleTotals);
 
+        // A voided loan owes nothing (Loan::owesNothing()): its periods stay as
+        // history, so every owed or due figure below reads null, as its
+        // registration does (RegistrationPresenter). Its contract figures stay.
+        $owesNothing = $this->resource->owesNothing();
+
         return [
             'id' => $this->id,
             'application_number' => $this->application_number,
@@ -306,6 +322,15 @@ class LoanResource extends JsonResource
             // read the baseline through
             // AmortizationSchedule::isPenalisable(), never this flag.
             'is_imported' => $this->isImported(),
+            // How the loan entered Lendy (Existing Loans plan §2.1, D1):
+            // `application`, `csv_import` (the Data Import loans file and the
+            // Add Existing Loan quick entry) or `existing_loan` (the Existing
+            // Loans Registration wizard), with its words. A registered loan
+            // also says when it was entered and from which registration.
+            'registration_source' => $this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION,
+            'registration_source_label' => self::REGISTRATION_SOURCE_WORDS[$this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION] ?? null,
+            'registered_at' => $this->isRegisteredExisting() ? $this->registered_at : null,
+            'registration_id' => $this->isRegisteredExisting() ? $this->registration_id : null,
             'interest_rate' => $this->interest_rate,
             'interest_rate_frequency' => $this->interest_rate_frequency,
             'interest_method' => $this->interest_method,
@@ -366,17 +391,17 @@ class LoanResource extends JsonResource
             //
             // Deprecated alias, kept one release: `total_outstanding` and
             // `outstanding_principal` below say which figure they are.
-            'outstanding_balance' => $this->outstanding_balance,
+            'outstanding_balance' => $owesNothing ? null : $this->outstanding_balance,
             // Loan::owedCentavos(), the rule GET /loans/{id}/summary states
             // them by, so the list and the loan page agree to the centavo.
-            'total_outstanding' => $owed === null ? null : $owed['total'] / 100,
-            'outstanding_principal' => $owed === null ? null : $owed['principal'] / 100,
-            'next_due_date' => $nextDueDate,
-            'current_due' => $currentDue,
-            'overdue_amount' => $overdueAmount,
-            'penalty_amount' => $totalPenalty,
+            'total_outstanding' => $owed === null || $owesNothing ? null : $owed['total'] / 100,
+            'outstanding_principal' => $owed === null || $owesNothing ? null : $owed['principal'] / 100,
+            'next_due_date' => $owesNothing ? null : $nextDueDate,
+            'current_due' => $owesNothing ? null : $currentDue,
+            'overdue_amount' => $owesNothing ? null : $overdueAmount,
+            'penalty_amount' => $owesNothing ? null : $totalPenalty,
             // Nothing is owed before release, so no figure rather than 0.
-            'total_payable' => $isReleased ? $totalPayable : null,
+            'total_payable' => $isReleased && ! $owesNothing ? $totalPayable : null,
             'contract_total' => $contract === null ? null : ($contract['principal'] + $contract['interest']) / 100,
             // The interest half of `contract_total`, by the same rule, so
             // Principal + Interest Amount = Contract Total on the loan page.
@@ -388,7 +413,7 @@ class LoanResource extends JsonResource
             // periods were loaded.
             // The restructure cap (LoanService::restructurableCentavos()),
             // where the periods were loaded.
-            'restructurable_balance' => $this->relationLoaded('amortizationSchedules')
+            'restructurable_balance' => $this->relationLoaded('amortizationSchedules') && ! $owesNothing
                 ? LoanService::restructurableCentavos($this->amortizationSchedules) / 100
                 : null,
             'amount_due_now' => $this->relationLoaded('amortizationSchedules') && in_array($this->status, Loan::COLLECTIBLE_STATUSES, true)
@@ -432,8 +457,8 @@ class LoanResource extends JsonResource
             'insurance_partial_amount' => $this->insurance_partial_amount !== null
                 ? (float) $this->insurance_partial_amount
                 : null,
-            'insurance_remaining_balance' => (float) $this->insurance_remaining_balance,
-            'insurance_owed' => (float) $this->insurance_remaining_balance,
+            'insurance_remaining_balance' => $owesNothing ? null : (float) $this->insurance_remaining_balance,
+            'insurance_owed' => $owesNothing ? null : (float) $this->insurance_remaining_balance,
             'is_editable' => $this->is_editable,
             'is_releasable' => $this->is_releasable,
             'borrower' => $this->memberOnRow($request),
@@ -585,6 +610,8 @@ class LoanResource extends JsonResource
         $figures = $this->openPeriodFigures($open, $today);
         $owed = $this->resource->owedWithInsurance($this->summaryPeriods);
         $borrower = $this->borrower;
+        // No owed or due figure on a voided loan, as on the full row.
+        $owesNothing = $this->resource->owesNothing();
 
         return [
             'id' => $this->id,
@@ -627,19 +654,23 @@ class LoanResource extends JsonResource
             // up to this day, so a payment on it or before is refused
             // (ImportedPaymentsCutoff). Null on every other loan.
             'payments_counted_until' => ImportedPaymentsCutoff::until($this->resource),
+            // How the loan entered Lendy, as the full row says it, so the
+            // payment form words the as-of hint for a registered loan.
+            'registration_source' => $this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION,
+            'registration_source_label' => self::REGISTRATION_SOURCE_WORDS[$this->registration_source ?? Loan::REGISTRATION_SOURCE_APPLICATION] ?? null,
             'created_at' => $this->created_at,
-            'next_due_date' => $figures['next_due_date'],
-            'next_due_amount' => $figures['current_due'],
-            'current_due' => $figures['current_due'],
+            'next_due_date' => $owesNothing ? null : $figures['next_due_date'],
+            'next_due_amount' => $owesNothing ? null : $figures['current_due'],
+            'current_due' => $owesNothing ? null : $figures['current_due'],
             'amount_due_now' => in_array($this->status, Loan::COLLECTIBLE_STATUSES, true)
                 ? app(RepaymentService::class)->amountDueNow($this->resource, $open, now())
                 : null,
-            'total_outstanding' => $owed['total'] / 100,
-            'outstanding_principal' => $owed['principal'] / 100,
-            'overdue_amount' => $figures['overdue_amount'],
-            'penalty_amount' => $owed['penalty'] / 100,
-            'total_payable' => $this->released_at !== null ? $owed['total'] / 100 : null,
-            'insurance_owed' => (float) $this->insurance_remaining_balance,
+            'total_outstanding' => $owesNothing ? null : $owed['total'] / 100,
+            'outstanding_principal' => $owesNothing ? null : $owed['principal'] / 100,
+            'overdue_amount' => $owesNothing ? null : $figures['overdue_amount'],
+            'penalty_amount' => $owesNothing ? null : $owed['penalty'] / 100,
+            'total_payable' => $this->released_at !== null && ! $owesNothing ? $owed['total'] / 100 : null,
+            'insurance_owed' => $owesNothing ? null : (float) $this->insurance_remaining_balance,
             // The Loans list's Auto-Pay column, as the full row carries it.
             'auto_pay_enabled' => (bool) $this->auto_pay,
         ];
