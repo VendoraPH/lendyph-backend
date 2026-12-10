@@ -2,11 +2,13 @@
 
 namespace Tests\Feature\VendorUsage;
 
+use App\Http\Controllers\Api\VendorUsageSettingsController;
 use App\Models\AuditLog;
 use App\Models\Role;
 use App\Models\VendorUsageSetting;
 use App\Models\VendorUsageToken;
 use App\Services\VendorUsage\VendorUsageCsv;
+use App\Services\VendorUsage\VendorUsageKeys;
 use App\Services\VendorUsage\VendorUsageSettings;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
@@ -70,7 +72,7 @@ class VendorUsageSettingsTest extends TestCase
         foreach ([['GET', ''], ['PATCH', ''], ['POST', '/token'], ['GET', '/pulls'], ['GET', '/billed-events?month=2026-12'], ['GET', '/export?month=2026-12']] as [$method, $path]) {
             $this->asToken($adminToken, $method, self::BASE.$path, ['enabled' => true])
                 ->assertForbidden()
-                ->assertJsonPath('message', "You don't have access to the Vendora Billing Link.");
+                ->assertJsonPath('message', VendorUsageSettingsController::NO_ACCESS);
         }
 
         $this->assertFalse((bool) VendorUsageSetting::peek()?->enabled);
@@ -298,13 +300,24 @@ class VendorUsageSettingsTest extends TestCase
         [$tag, $algorithm, $host, $month, $fingerprint, $signature] = explode(',', $lines[4]);
         $this->assertSame(['#signature', 'ed25519', 'mcc.lendyph.com', '2026-12', $key['fingerprint']], [$tag, $algorithm, $host, $month, $fingerprint]);
 
-        $signed = substr($csv, 0, strrpos(rtrim($csv, "\n"), "\n") + 1);
+        // The CRM's check: the label binding host, month and fingerprint, then
+        // every byte before the signature line.
+        $body = substr($csv, 0, strrpos(rtrim($csv, "\n"), "\n") + 1);
         $publicKey = base64_decode($key['public_key'], true);
-        $this->assertTrue(sodium_crypto_sign_verify_detached(base64_decode($signature, true), $signed, $publicKey));
+        $verifies = fn (string $host, string $month, string $fingerprint, string $body): bool => sodium_crypto_sign_verify_detached(
+            base64_decode($signature, true),
+            "vendora-usage-csv:v1\n{$host}\n{$month}\n{$fingerprint}\n".$body,
+            $publicKey,
+        );
+        $this->assertTrue($verifies($host, $month, $fingerprint, $body));
+        $this->assertFalse(sodium_crypto_sign_verify_detached(base64_decode($signature, true), $body, $publicKey), 'the body alone is not what is signed');
 
-        $tampered = $signed;
+        $tampered = $body;
         $tampered[10] = $tampered[10] === 'a' ? 'b' : 'a';
-        $this->assertFalse(sodium_crypto_sign_verify_detached(base64_decode($signature, true), $tampered, $publicKey));
+        $this->assertFalse($verifies($host, $month, $fingerprint, $tampered));
+        $this->assertFalse($verifies($host, '2026-11', $fingerprint, $body), 'relabelled as another month');
+        $this->assertFalse($verifies('tnhs.lendyph.com', $month, $fingerprint, $body), 'relabelled as another site');
+        $this->assertFalse($verifies($host, $month, str_repeat('0', 16), $body), 'relabelled with another key');
 
         $this->assertSame(
             sprintf('Vendora usage for December 2026 downloaded: 3 events, signed with key %s.', $key['fingerprint']),
@@ -326,5 +339,72 @@ class VendorUsageSettingsTest extends TestCase
     private function freshToken(): string
     {
         return app(VendorUsageSettings::class)->issueToken($this->superAdminUser());
+    }
+
+    public function test_an_empty_months_file_cannot_pass_for_another_month(): void
+    {
+        $this->feedOn();
+
+        $november = (string) $this->asStaff('GET', self::BASE.'/export?month=2026-11')->assertOk()->getContent();
+        $january = (string) $this->asStaff('GET', self::BASE.'/export?month=2027-01')->assertOk()->getContent();
+        [$novemberBody, $novemberLine] = explode("\n", rtrim($november, "\n"), 2);
+        [$januaryBody] = explode("\n", rtrim($january, "\n"), 2);
+        $this->assertSame($novemberBody, $januaryBody, 'both months hold only the header');
+
+        $parts = explode(',', $novemberLine);
+        $publicKey = base64_decode((string) VendorUsageSetting::current()->signing_public_key, true);
+        $signature = base64_decode($parts[5], true);
+
+        $this->assertTrue(sodium_crypto_sign_verify_detached($signature, VendorUsageCsv::signedBytes($parts[2], '2026-11', $parts[4], $novemberBody."\n"), $publicKey));
+        $this->assertFalse(sodium_crypto_sign_verify_detached($signature, VendorUsageCsv::signedBytes($parts[2], '2027-01', $parts[4], $novemberBody."\n"), $publicKey));
+    }
+
+    public function test_the_routes_also_need_access_to_every_branch(): void
+    {
+        $user = $this->staffWithRole('loan_officer');
+        $user->givePermissionTo('vendor_usage:manage');
+        $this->assertFalse($user->fresh()->can('branches:view_all'));
+        $token = $this->tokenFor($user->fresh());
+
+        foreach ([['GET', ''], ['GET', '/pulls'], ['GET', '/billed-events?month=2026-12'], ['GET', '/export?month=2026-12'], ['POST', '/token']] as [$method, $path]) {
+            $this->asToken($token, $method, self::BASE.$path)
+                ->assertForbidden()
+                ->assertJsonPath('message', "You don't have access to the Vendora Billing Link: it needs the permission to manage it and access to every branch.");
+        }
+
+        $this->assertSame(0, VendorUsageToken::query()->count());
+    }
+
+    public function test_the_token_reveal_is_never_cached(): void
+    {
+        $this->openOverrideForStaff();
+
+        $response = $this->asStaff('POST', self::BASE.'/token')->assertOk();
+
+        $this->assertStringContainsString('no-store', (string) $response->headers->get('Cache-Control'));
+    }
+
+    public function test_making_a_missing_signing_pair_keeps_the_stored_reference_secret(): void
+    {
+        $this->feedOn();
+        $setting = VendorUsageSetting::current();
+        $secret = $setting->hmac_secret;
+        $setting->forceFill(['signing_secret_key' => null, 'signing_public_key' => null])->save();
+
+        $setting = VendorUsageSetting::current();
+        $this->assertFalse($setting->hasKeys());
+        VendorUsageKeys::ensure($setting);
+        $setting->save();
+
+        $setting = VendorUsageSetting::current();
+        $this->assertSame($secret, $setting->hmac_secret);
+        $this->assertTrue($setting->hasKeys());
+
+        // And the other way round: a missing secret is made without touching the pair.
+        $public = $setting->signing_public_key;
+        $setting->forceFill(['hmac_secret' => null])->save();
+        VendorUsageKeys::ensure($setting);
+        $this->assertSame($public, $setting->signing_public_key);
+        $this->assertMatchesRegularExpression('/^[0-9a-f]{64}$/', (string) $setting->hmac_secret);
     }
 }

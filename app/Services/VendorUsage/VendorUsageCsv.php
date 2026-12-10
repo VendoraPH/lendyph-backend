@@ -16,13 +16,20 @@ use Illuminate\Http\Exceptions\HttpResponseException;
  *     #signature,ed25519,<host>,<YYYY-MM>,<fingerprint>,<base64 signature>
  *
  * `principal` is filled only while amount sharing is on. The detached
- * Ed25519 signature covers every byte before the signature line, the last
- * row's newline included; the signature line ends with its own newline.
- * Each download writes one audit row.
+ * Ed25519 signature covers signedBytes(): the label
+ * "vendora-usage-csv:v1\n<host>\n<YYYY-MM>\n<fingerprint>\n" followed by
+ * every byte before the signature line, the last row's newline included. So
+ * the host, month and fingerprint the last line names are signed too, and a
+ * file can't be relabelled as another month or site (security review of
+ * #456). The signature line ends with its own newline. Each download writes
+ * one audit row.
  */
 final class VendorUsageCsv
 {
     public const HEADER = 'ref,kind,entry,occurred_at,principal';
+
+    /** The first line of the signed label: the format and its version. */
+    public const SIGNED_LABEL = 'vendora-usage-csv:v1';
 
     public const NO_KEYS = 'The usage file is signed with this site\'s key, which is made when the feed is first turned on or the first token is issued. Do one of those first.';
 
@@ -50,7 +57,7 @@ final class VendorUsageCsv
         $body = implode("\n", $lines)."\n";
         $host = VendorUsageSite::host();
         $fingerprint = (string) VendorUsageKeys::fingerprint($setting);
-        $signature = VendorUsageKeys::sign($setting, $body);
+        $signature = VendorUsageKeys::sign($setting, self::signedBytes($host, $month, $fingerprint, $body));
 
         VendorUsageAudit::change(
             VendorUsageAudit::EXPORTED,
@@ -72,5 +79,14 @@ final class VendorUsageCsv
             'filename' => sprintf('vendora-usage-%s-%s.csv', $host, $month),
             'count' => $count,
         ];
+    }
+
+    /**
+     * What the signature covers: the label binding the site, the month and
+     * the key, then the file's body (every byte before the signature line).
+     */
+    public static function signedBytes(string $host, string $month, string $fingerprint, string $body): string
+    {
+        return self::SIGNED_LABEL."\n".$host."\n".$month."\n".$fingerprint."\n".$body;
     }
 }
