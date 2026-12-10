@@ -76,7 +76,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Patch(
         path: '/api/settings/vendor-usage',
         summary: 'Change the feed and amount-sharing switches or the allow-list',
-        description: 'Needs vendor_usage:manage and an open administrator override (403 `override_required`). Only the fields sent change. `allowed_ips`: up to 20 IPv4 or IPv6 addresses or CIDR ranges; empty lets any address read. The first switch-on makes the site\'s reference and signing keys. One audit row per save that changes something.',
+        description: 'Needs vendor_usage:manage, branches:view_all and an open administrator override (403 `override_required`). Only the fields sent change. `allowed_ips`: up to 20 IPv4 or IPv6 addresses or CIDR ranges; empty lets any address read. The first switch-on makes the site\'s reference and signing keys. One audit row per save that changes something.',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         requestBody: new OA\RequestBody(required: true, content: new OA\JsonContent(properties: [
@@ -122,7 +122,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Post(
         path: '/api/settings/vendor-usage/token',
         summary: 'Issue the usage token',
-        description: 'Needs vendor_usage:manage and an open administrator override. Issues a new `vu_` token and revokes any active one in the same step. The token is in this answer only (sent no-store); the server keeps its SHA-256. The first token makes the site\'s keys if the feed never did. Audited.',
+        description: 'Needs vendor_usage:manage, branches:view_all and an open administrator override. Issues a new `vu_` token and revokes any active one in the same step. The token is in this answer only (sent no-store); the server keeps its SHA-256. The first token makes the site\'s keys if the feed never did. Audited.',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         responses: [
@@ -144,7 +144,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Delete(
         path: '/api/settings/vendor-usage/token',
         summary: 'Revoke the usage token',
-        description: 'Needs vendor_usage:manage and an open administrator override. The feed refuses the token at once. 409 when no token is active. Audited.',
+        description: 'Needs vendor_usage:manage, branches:view_all and an open administrator override. The feed refuses the token at once. 409 when no token is active. Audited.',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         responses: [
@@ -165,7 +165,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Get(
         path: '/api/settings/vendor-usage/pulls',
         summary: 'The pull log',
-        description: 'Needs vendor_usage:manage. Every feed read, newest first, from the audit trail: {id, at, endpoint (events, daily-totals, key), count, window_from, window_to, description}. `per_page` up to 100 (25).',
+        description: 'Needs vendor_usage:manage and branches:view_all. Every feed read, newest first, from the audit trail: {id, at, endpoint (events, daily-totals, key), count, window_from, window_to, description}. `per_page` up to 100 (25).',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         responses: [new OA\Response(response: 200, description: 'The paginator envelope `{data, links, meta}`')],
@@ -198,7 +198,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Get(
         path: '/api/settings/vendor-usage/billed-events',
         summary: 'A month\'s billed events, with this site\'s loan numbers',
-        description: 'Needs vendor_usage:manage. The events the feed sends for one billing month (Manila), oldest first, each with its loan and the loan\'s number on this site, so a CRM statement line can be checked by its `ref`: {id, occurred_at, kind, entry, loan_id, loan_display_number, ref, principal}. `ref` is null until the site\'s keys exist. `meta.counts` lists every kind with its charges and reversals. `per_page` up to 100 (50).',
+        description: 'Needs vendor_usage:manage and branches:view_all. The events the feed sends for one billing month (Manila), oldest first, each with its loan and the loan\'s number on this site, so a CRM statement line can be checked by its `ref`: {id, occurred_at, kind, entry, loan_id, loan_display_number, ref, principal}. `ref` is null until the site\'s keys exist. `meta.counts` lists every kind with its charges and reversals. `per_page` up to 100 (50).',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         parameters: [new OA\Parameter(name: 'month', in: 'query', required: true, schema: new OA\Schema(type: 'string', example: '2026-12'))],
@@ -236,14 +236,14 @@ class VendorUsageSettingsController extends Controller
     #[OA\Get(
         path: '/api/settings/vendor-usage/export',
         summary: 'Download a month\'s signed usage CSV',
-        description: 'Needs vendor_usage:manage. `vendora-usage-<host>-<YYYY-MM>.csv`: `ref,kind,entry,occurred_at,principal` (principal only while amounts are shared), one row per event of the month, then `#signature,ed25519,<host>,<YYYY-MM>,<fingerprint>,<base64 signature>`, the Ed25519 signature of every byte before that line. 409 until the site\'s keys exist. Audited.',
+        description: 'Needs vendor_usage:manage and branches:view_all. Only a month that has ended in Manila (422 on `month` otherwise, in words). `vendora-usage-<host>-<YYYY-MM>.csv`: `ref,kind,entry,occurred_at,principal` (principal only while amounts are shared), one row per event of the month, then `#signature,ed25519,<host>,<YYYY-MM>,<fingerprint>,<base64 signature>`. The Ed25519 signature covers `vendora-usage-csv:v1\\n<host>\\n<YYYY-MM>\\n<fingerprint>\\n` followed by every byte before the signature line (its final newline included). 409 until the site\'s keys exist. Audited.',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         parameters: [new OA\Parameter(name: 'month', in: 'query', required: true, schema: new OA\Schema(type: 'string', example: '2026-12'))],
         responses: [
             new OA\Response(response: 200, description: 'text/csv'),
             new OA\Response(response: 409, description: 'No signing key yet, in words'),
-            new OA\Response(response: 422, description: '`errors.month`: not YYYY-MM'),
+            new OA\Response(response: 422, description: '`errors.month`: not YYYY-MM, or a month that hasn\'t ended'),
         ],
     )]
     public function export(Request $request, VendorUsageCsv $csv): Response

@@ -953,9 +953,9 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     Route::get('/usage/export', [UsageController::class, 'export']);
 
     // Settings → Vendora Billing Link (CRM sales wave S4, contract B):
-    // `vendor_usage:manage` (super_admin only) on every route, and the Menu
-    // Visibility administrator override for changes (in the controller).
-    // 404 while VENDOR_USAGE_ENABLED is off.
+    // `vendor_usage:manage` (super_admin only) and `branches:view_all` on
+    // every route, and the Menu Visibility administrator override for
+    // changes (in the controller). 404 while VENDOR_USAGE_ENABLED is off.
     Route::middleware(EnsureVendorUsageEnabled::class)->prefix('settings/vendor-usage')->group(function (): void {
         Route::get('', [VendorUsageSettingsController::class, 'show']);
         Route::patch('', [VendorUsageSettingsController::class, 'update']);

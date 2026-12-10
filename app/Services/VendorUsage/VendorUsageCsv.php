@@ -6,6 +6,8 @@ use App\Models\User;
 use App\Models\VendorUsageSetting;
 use App\Services\Billing\UsageReport;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Carbon;
+use Illuminate\Validation\ValidationException;
 
 /**
  * The signed monthly CSV (CRM sales wave S4, S4-L11, contract B), the same
@@ -23,6 +25,10 @@ use Illuminate\Http\Exceptions\HttpResponseException;
  * file can't be relabelled as another month or site (security review of
  * #456). The signature line ends with its own newline. Each download writes
  * one audit row.
+ *
+ * Only a month that has ended in Manila is signed: a file for the current or
+ * a future month would be empty or partial, yet pass later as that month's
+ * whole file (security re-review of #456).
  */
 final class VendorUsageCsv
 {
@@ -40,6 +46,12 @@ final class VendorUsageCsv
      */
     public function build(string $month, User $by): array
     {
+        $refusal = self::notEndedYet($month);
+
+        if ($refusal !== null) {
+            throw ValidationException::withMessages(['month' => $refusal]);
+        }
+
         $setting = VendorUsageSetting::current();
 
         if (! $setting->hasKeys()) {
@@ -88,5 +100,25 @@ final class VendorUsageCsv
     public static function signedBytes(string $host, string $month, string $fingerprint, string $body): string
     {
         return self::SIGNED_LABEL."\n".$host."\n".$month."\n".$fingerprint."\n".$body;
+    }
+
+    /**
+     * The refusal for a month that hasn't ended in Manila yet, or null once it
+     * has: "Usage for December 2026 can be downloaded once the month has
+     * ended, from January 1, 2027."
+     */
+    public static function notEndedYet(string $month): ?string
+    {
+        $next = Carbon::createFromFormat('!Y-m', $month, (string) config('app.timezone'))->addMonthNoOverflow();
+
+        if (now()->setTimezone((string) config('app.timezone'))->greaterThanOrEqualTo($next)) {
+            return null;
+        }
+
+        return sprintf(
+            'Usage for %s can be downloaded once the month has ended, from %s.',
+            UsageReport::monthWords($month),
+            $next->format('F j, Y'),
+        );
     }
 }
