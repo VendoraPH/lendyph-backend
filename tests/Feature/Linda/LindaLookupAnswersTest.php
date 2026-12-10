@@ -385,6 +385,45 @@ class LindaLookupAnswersTest extends LindaAnswersTestCase
         $this->assertSame([$loan->id], $reply->loanIds);
     }
 
+    /**
+     * A voided loan owes nothing (Loan::owesNothing()), whether it was voided
+     * before release or as a registered existing loan, which keeps its periods
+     * (RegisteredLoanVoid changes only its status). Linda says so and shows no
+     * owed or due figure.
+     */
+    public function test_a_voided_loan_says_it_was_voided_and_owes_nothing(): void
+    {
+        $ana = $this->member($this->branch, 'Ana', 'Cruz');
+        $registered = $this->releaseTo($ana, 30000);
+        $registered->update(['status' => 'void']);
+
+        $product = LoanProduct::factory()->create(['interest_rate' => 3.0, 'interest_method' => 'straight', 'term' => 6, 'frequency' => 'monthly']);
+        $draft = app(LoanService::class)->createLoan([
+            'borrower_id' => $ana->id,
+            'loan_product_id' => $product->id,
+            'principal_amount' => 25000,
+            'start_date' => now()->toDateString(),
+        ], $this->admin);
+        $draft->update(['branch_id' => $this->branch->id]);
+        app(LoanService::class)->voidLoan($draft->fresh());
+
+        foreach ([[$registered, $registered->loan_account_number, 30000], [$draft, $draft->application_number, 25000]] as [$loan, $number, $principal]) {
+            $reply = $this->findLoan($this->branchUser(['loans:view']), $number);
+
+            $this->assertSame('answered', $reply->outcome, $number);
+            $stats = $this->stats($reply);
+            $this->assertSame('Voided', $stats['Status'], $number);
+            $this->assertEquals($principal, $stats['Principal'], $number);
+            foreach (['Outstanding', 'Principal Balance', 'Past Due', 'Next Due Date', 'Next Due Amount', 'Unpaid Since', 'Amount Unpaid'] as $owed) {
+                $this->assertArrayNotHasKey($owed, $stats, "{$number}: {$owed}");
+            }
+            $this->assertStringEndsWith(', now Voided. It was voided, so it owes nothing.', $reply->answer, $number);
+            $this->assertStringNotContainsString('released', $reply->answer, $number);
+            $this->assertSame([['label' => 'Open Loan', 'url' => '/loans/'.$loan->id]], $reply->links);
+            $this->assertSame([$loan->id], $reply->loanIds);
+        }
+    }
+
     public function test_another_branchs_loan_is_never_found_and_a_loan_needs_loans_view(): void
     {
         $loan = $this->releaseTo($this->member($this->far, 'Ben', 'Reyes'));

@@ -215,6 +215,61 @@ class AmortizationBalanceTest extends TestCase
             ->assertJsonPath('message', 'No amortization schedule found. Loan may not have been released yet.');
     }
 
+    /**
+     * A voided loan owes nothing (Loan::owesNothing()): its periods stay as
+     * history, so what each period was due, charged and paid keeps its value,
+     * while every still-owed figure reads null and no period is late, as
+     * GET /api/loans/{id}/summary sends them. The loan is voided the way
+     * RegisteredLoanVoid leaves a registered existing loan: its status only.
+     */
+    public function test_a_voided_loan_sends_no_owed_figure_and_keeps_its_history(): void
+    {
+        LatePenaltySetting::query()->create(['monthly_from' => today()->toDateString()]);
+        $loan = $this->createReleasedLoan(['start_date' => now()->subMonths(3)->toDateString()]);
+        $this->artisan('loans:apply-penalties')->assertSuccessful();
+        $this->pay($loan, 300);
+        $before = $this->balances($loan);
+        $this->assertGreaterThan(0, $before['totals']['overdue'], 'setup: the loan has late periods');
+
+        $loan->update(['status' => 'void']);
+
+        $data = $this->balances($loan);
+
+        $this->assertCount(6, $data['periods']);
+        foreach ($data['periods'] as $index => $period) {
+            $was = $before['periods'][$index];
+            $this->assertSame($was['status'], $period['status']);
+            $this->assertFalse($period['is_late']);
+            $this->assertNull($period['balance']);
+            foreach (['principal' => 'due', 'interest' => 'due', 'penalty' => 'charged'] as $part => $owed) {
+                $this->assertSame($was[$part][$owed], $period[$part][$owed], "{$part}.{$owed} stays history");
+                $this->assertSame($was[$part]['paid'], $period[$part]['paid'], "{$part}.paid stays history");
+                $this->assertNull($period[$part]['balance'], "period {$period['period_number']} {$part}.balance");
+            }
+        }
+
+        $totals = $data['totals'];
+        foreach (['principal' => 'due', 'interest' => 'due', 'penalty' => 'charged'] as $part => $owed) {
+            $this->assertSame($before['totals'][$part][$owed], $totals[$part][$owed]);
+            $this->assertSame($before['totals'][$part]['paid'], $totals[$part]['paid']);
+            $this->assertNull($totals[$part]['balance'], "totals.{$part}.balance");
+        }
+        $this->assertSame($before['totals']['paid'], $totals['paid']);
+        $this->assertArrayHasKey('insurance_owed', $totals);
+        $this->assertNull($totals['insurance_owed']);
+        $this->assertArrayHasKey('balance', $totals);
+        $this->assertNull($totals['balance']);
+        $this->assertArrayHasKey('overdue', $totals);
+        $this->assertNull($totals['overdue']);
+
+        $summary = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+        $this->assertArrayHasKey('total_outstanding', $summary);
+        $this->assertNull($summary['total_outstanding']);
+        $this->assertNull($summary['outstanding_balance']);
+        $this->assertNull($summary['overdue_amount']);
+        $this->assertMoney($summary['total_paid'], $totals['paid']);
+    }
+
     public function test_it_requires_the_loans_view_permission(): void
     {
         $loan = $this->createReleasedLoan();

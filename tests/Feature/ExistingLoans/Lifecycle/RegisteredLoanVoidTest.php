@@ -6,7 +6,9 @@ use App\Models\AccountingJournal;
 use App\Models\AccountingPeriod;
 use App\Models\AuditLog;
 use App\Models\BillableEvent;
+use App\Models\Borrower;
 use App\Models\Collateral;
+use App\Models\Document;
 use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
 use App\Models\LoanAdjustment;
@@ -15,6 +17,7 @@ use App\Services\Accounting\OpeningBalancePoster;
 use App\Services\RepaymentService;
 use Illuminate\Support\Carbon;
 use LogicException;
+use PHPUnit\Framework\Attributes\DataProvider;
 use Tests\TestCase;
 use Tests\Traits\BuildsRegistrations;
 use Tests\Traits\PostsJournals;
@@ -310,6 +313,53 @@ class RegisteredLoanVoidTest extends TestCase
         $this->assertSame($before['total_paid'], $after['total_paid'], 'What was paid stays history.');
     }
 
+    /**
+     * A registered loan owing a premium, on both paths that record one: an insurance premium fee
+     * left unpaid (D8, the usual path from a ledger card) and a reconciliation adjustment. Periods
+     * are left unpaid, so the loan has late periods and an overdue figure before the void.
+     */
+    #[DataProvider('premiumOwedPaths')]
+    public function test_a_voided_loan_registered_owing_a_premium_shows_no_owed_figure_on_its_balances_tab(string $path): void
+    {
+        $loan = $this->registeredOwingAPremium($path);
+
+        $before = $this->getJson("/api/loans/{$loan->id}/amortization-balances")->assertOk()->json('data');
+        $this->assertSame(150.0, (float) $before['totals']['insurance_owed'], 'setup: the registration records a premium owed');
+        $this->assertGreaterThan(0, (float) $before['totals']['overdue'], 'setup: the loan has late periods');
+        $this->assertContains(true, array_column($before['periods'], 'is_late'), 'setup: a period is late');
+
+        $this->patchJson("/api/loans/{$loan->id}/void")->assertOk();
+
+        $after = $this->getJson("/api/loans/{$loan->id}/amortization-balances")->assertOk()->json('data');
+
+        foreach (['insurance_owed', 'balance', 'overdue'] as $field) {
+            $this->assertArrayHasKey($field, $after['totals']);
+            $this->assertNull($after['totals'][$field], "totals.{$field}");
+        }
+        $this->assertNotEmpty($after['periods']);
+        $this->assertCount(count($before['periods']), $after['periods']);
+        foreach ($after['periods'] as $index => $period) {
+            $this->assertNull($period['balance'], "period {$period['period_number']} balance");
+            $this->assertFalse($period['is_late'], "period {$period['period_number']} is_late");
+            $this->assertSame($before['periods'][$index]['principal']['due'], $period['principal']['due'], 'what was due stays history');
+            $this->assertSame($before['periods'][$index]['principal']['paid'], $period['principal']['paid'], 'what was paid stays history');
+        }
+
+        $summary = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+        $this->assertNull($summary['insurance_owed']);
+        $this->assertNull($summary['total_outstanding']);
+        $this->assertSame('150.00', $loan->fresh()->insurance_remaining_balance, 'The stored premium owed is unchanged (D2).');
+    }
+
+    /** @return array<string, array{string}> */
+    public static function premiumOwedPaths(): array
+    {
+        return [
+            'an insurance premium fee left unpaid (D8)' => ['unpaid_fee'],
+            'a reconciliation adjustment' => ['adjustment'],
+        ];
+    }
+
     public function test_the_list_totals_leave_a_voided_loan_out(): void
     {
         $voided = $this->registered();
@@ -361,6 +411,48 @@ class RegisteredLoanVoidTest extends TestCase
         }
 
         $this->fail('The registration guard let the write through.');
+    }
+
+    private function registeredOwingAPremium(string $path): Loan
+    {
+        /*
+         * An unpaid premium fee is collected first by any past payment the replay applies, so
+         * that path registers no past payments; the adjustment is applied after the replay, so
+         * that path keeps eight paid periods.
+         */
+        $id = $path === 'unpaid_fee'
+            ? $this->draft([], [], [], [['name' => 'Insurance Premium', 'type' => 'insurance_premium', 'amount' => '150.00', 'status' => 'unpaid']])
+            : $this->draft([], $this->onTimePayments(8));
+
+        if ($path === 'adjustment') {
+            $document = Document::query()->create([
+                'documentable_type' => Borrower::class,
+                'documentable_id' => $this->member->id,
+                'type' => 'other',
+                'label' => 'Ledger card',
+                'file_path' => 'documents/ledger-card.pdf',
+                'original_filename' => 'ledger-card.pdf',
+                'mime_type' => 'application/pdf',
+                'file_size' => 1024,
+                'uploaded_by' => $this->admin->id,
+            ]);
+            $this->postJson("/api/existing-loans/registrations/{$id}/adjustments", [
+                'component' => 'insurance',
+                'recorded' => '150.00',
+                'reason' => 'Ledger card shows ₱150.00 of the insurance premium still unpaid.',
+                'document_id' => $document->id,
+            ])->assertCreated();
+        }
+
+        $figures = $this->preview($id)->assertOk()->json('data.figures');
+        $this->reconcile($id, [
+            'principal' => $figures['outstanding_principal'],
+            'interest' => $figures['outstanding_interest'],
+            'penalty' => $figures['outstanding_penalty'],
+            'insurance' => $figures['insurance_owed'],
+        ])->assertOk();
+
+        return Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
     }
 
     private function registeredOutsideOpeningBalances(): Loan
