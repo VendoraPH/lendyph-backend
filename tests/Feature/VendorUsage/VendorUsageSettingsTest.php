@@ -10,6 +10,7 @@ use App\Models\VendorUsageToken;
 use App\Services\VendorUsage\VendorUsageCsv;
 use App\Services\VendorUsage\VendorUsageKeys;
 use App\Services\VendorUsage\VendorUsageSettings;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Testing\TestResponse;
 use Tests\Feature\MenuVisibility\MenuVisibilityTestHelpers;
@@ -122,7 +123,7 @@ class VendorUsageSettingsTest extends TestCase
         $this->assertStringNotContainsString((string) $secret, json_encode($setting->toArray(), JSON_THROW_ON_ERROR));
 
         $row = AuditLog::query()->where('action', 'vendor_usage_settings_changed')->sole();
-        $this->assertSame("Vendora Billing Link changed: the usage feed turned on; the site's reference and signing keys made.", $row->description);
+        $this->assertSame("Vendora Billing Link changed: the usage feed turned on; the site's reference secret and signing key pair made.", $row->description);
         $this->assertSame($this->superAdmin()->id, $row->user_id);
 
         $this->asStaff('PATCH', self::BASE, ['enabled' => false])->assertOk();
@@ -132,7 +133,7 @@ class VendorUsageSettingsTest extends TestCase
         $this->assertSame($secret, VendorUsageSetting::current()->hmac_secret);
         $this->assertSame($public, VendorUsageSetting::current()->signing_public_key);
         $this->assertSame([
-            "Vendora Billing Link changed: the usage feed turned on; the site's reference and signing keys made.",
+            "Vendora Billing Link changed: the usage feed turned on; the site's reference secret and signing key pair made.",
             'Vendora Billing Link changed: the usage feed turned off.',
             'Vendora Billing Link changed: the usage feed turned on; loan amounts shared with Vendora.',
         ], AuditLog::query()->where('action', 'vendor_usage_settings_changed')->orderBy('id')->pluck('description')->all());
@@ -190,7 +191,7 @@ class VendorUsageSettingsTest extends TestCase
 
         $this->assertStringNotContainsString($token, (string) $this->asStaff('GET', self::BASE)->getContent());
         $this->assertSame(
-            sprintf("Vendora Billing Link token %s issued; the site's reference and signing keys made.", $row->prefix),
+            sprintf("Vendora Billing Link token %s issued; the site's reference secret and signing key pair made.", $row->prefix),
             AuditLog::query()->where('action', 'vendor_usage_token_issued')->sole()->description,
         );
     }
@@ -282,6 +283,7 @@ class VendorUsageSettingsTest extends TestCase
         $charge = $this->registration('2026-12-03 09:00', '12000.00');
         $this->reversal($charge, '2026-12-04 09:00');
         $token = $this->feedOn();
+        $this->afterDecember();
 
         $download = $this->asStaff('GET', self::BASE.'/export?month=2026-12')->assertOk();
         $this->assertStringStartsWith('text/csv', (string) $download->headers->get('Content-Type'));
@@ -331,9 +333,16 @@ class VendorUsageSettingsTest extends TestCase
 
     public function test_the_csv_waits_for_the_sites_keys(): void
     {
-        $this->asStaff('GET', self::BASE.'/export?month=2026-12')->assertConflict()
+        $this->asStaff('GET', self::BASE.'/export?month=2026-11')->assertConflict()
             ->assertJsonPath('message', VendorUsageCsv::NO_KEYS);
         $this->asStaff('GET', self::BASE.'/export?month=12-2026')->assertUnprocessable()->assertJsonValidationErrors(['month']);
+    }
+
+    /** January 1, 2027, the moment December 2026 has ended in Manila, with a sign-in made then. */
+    private function afterDecember(): void
+    {
+        $this->travelTo(Carbon::parse('2027-01-01 00:00:00', 'Asia/Manila'));
+        $this->staffToken = $this->tokenFor($this->superAdmin());
     }
 
     private function freshToken(): string
@@ -346,33 +355,55 @@ class VendorUsageSettingsTest extends TestCase
         $this->feedOn();
 
         $november = (string) $this->asStaff('GET', self::BASE.'/export?month=2026-11')->assertOk()->getContent();
-        $january = (string) $this->asStaff('GET', self::BASE.'/export?month=2027-01')->assertOk()->getContent();
+        $october = (string) $this->asStaff('GET', self::BASE.'/export?month=2026-10')->assertOk()->getContent();
         [$novemberBody, $novemberLine] = explode("\n", rtrim($november, "\n"), 2);
-        [$januaryBody] = explode("\n", rtrim($january, "\n"), 2);
-        $this->assertSame($novemberBody, $januaryBody, 'both months hold only the header');
+        [$octoberBody] = explode("\n", rtrim($october, "\n"), 2);
+        $this->assertSame($novemberBody, $octoberBody, 'both months hold only the header');
 
         $parts = explode(',', $novemberLine);
         $publicKey = base64_decode((string) VendorUsageSetting::current()->signing_public_key, true);
         $signature = base64_decode($parts[5], true);
 
         $this->assertTrue(sodium_crypto_sign_verify_detached($signature, VendorUsageCsv::signedBytes($parts[2], '2026-11', $parts[4], $novemberBody."\n"), $publicKey));
-        $this->assertFalse(sodium_crypto_sign_verify_detached($signature, VendorUsageCsv::signedBytes($parts[2], '2027-01', $parts[4], $novemberBody."\n"), $publicKey));
+        $this->assertFalse(sodium_crypto_sign_verify_detached($signature, VendorUsageCsv::signedBytes($parts[2], '2026-10', $parts[4], $novemberBody."\n"), $publicKey));
     }
 
     public function test_the_routes_also_need_access_to_every_branch(): void
     {
         $user = $this->staffWithRole('loan_officer');
         $user->givePermissionTo('vendor_usage:manage');
+        $this->assertTrue($user->fresh()->can('vendor_usage:manage'), 'the refusal comes from branches:view_all');
         $this->assertFalse($user->fresh()->can('branches:view_all'));
         $token = $this->tokenFor($user->fresh());
 
-        foreach ([['GET', ''], ['GET', '/pulls'], ['GET', '/billed-events?month=2026-12'], ['GET', '/export?month=2026-12'], ['POST', '/token']] as [$method, $path]) {
-            $this->asToken($token, $method, self::BASE.$path)
+        foreach ([['GET', ''], ['PATCH', ''], ['GET', '/pulls'], ['GET', '/billed-events?month=2026-12'], ['GET', '/export?month=2026-11'], ['POST', '/token'], ['DELETE', '/token']] as [$method, $path]) {
+            $this->asToken($token, $method, self::BASE.$path, $method === 'PATCH' ? ['enabled' => true] : [])
                 ->assertForbidden()
                 ->assertJsonPath('message', "You don't have access to the Vendora Billing Link: it needs the permission to manage it and access to every branch.");
         }
 
         $this->assertSame(0, VendorUsageToken::query()->count());
+        $this->assertFalse((bool) VendorUsageSetting::peek()?->enabled);
+    }
+
+    public function test_the_csv_is_only_signed_for_a_month_that_has_ended_in_manila(): void
+    {
+        $this->feedOn();
+        $this->travelTo(Carbon::parse('2026-12-31 23:59:59', 'Asia/Manila'));
+        $this->staffToken = $this->tokenFor($this->superAdmin());
+
+        $this->asStaff('GET', self::BASE.'/export?month=2026-12')
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.month.0', 'Usage for December 2026 can be downloaded once the month has ended, from January 1, 2027.');
+        $this->asStaff('GET', self::BASE.'/export?month=2027-03')
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.month.0', 'Usage for March 2027 can be downloaded once the month has ended, from April 1, 2027.');
+        $this->asStaff('GET', self::BASE.'/export?month=2026-11')->assertOk();
+        $this->assertSame(1, AuditLog::query()->where('action', 'vendor_usage_exported')->count(), 'a refused month writes no row');
+
+        $this->afterDecember();
+        $this->asStaff('GET', self::BASE.'/export?month=2026-12')->assertOk();
+        $this->asStaff('GET', self::BASE.'/export?month=2027-01')->assertUnprocessable()->assertJsonValidationErrors(['month']);
     }
 
     public function test_the_token_reveal_is_never_cached(): void
@@ -399,6 +430,15 @@ class VendorUsageSettingsTest extends TestCase
         $setting = VendorUsageSetting::current();
         $this->assertSame($secret, $setting->hmac_secret);
         $this->assertTrue($setting->hasKeys());
+
+        // Through a token issue, the audit row names only the key it made.
+        $setting->forceFill(['signing_secret_key' => null, 'signing_public_key' => null])->save();
+        $this->freshToken();
+        $description = (string) AuditLog::query()->where('action', 'vendor_usage_token_issued')->latest('id')->value('description');
+        $this->assertStringEndsWith("; the site's signing key pair made.", $description);
+        $this->assertStringNotContainsString('reference secret', $description);
+        $setting = VendorUsageSetting::current();
+        $this->assertSame($secret, $setting->hmac_secret);
 
         // And the other way round: a missing secret is made without touching the pair.
         $public = $setting->signing_public_key;
