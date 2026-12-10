@@ -20,6 +20,7 @@ use App\Models\Loan;
 use App\Models\Role;
 use App\Models\ShareCapitalLedger;
 use App\Models\User;
+use App\Models\VendorUsageSetting;
 use App\Services\AuditLogModules;
 use App\Traits\Auditable;
 use Illuminate\Support\Str;
@@ -66,6 +67,7 @@ function explicitAuditWriters(): array
         Role::class,                     // RolePermissionAudit
         ShareCapitalLedger::class,       // BranchAttributionBackfill
         User::class,                     // AuthController, UserController
+        VendorUsageSetting::class,       // VendorUsageSettings, VendorUsageAudit
     ];
 }
 

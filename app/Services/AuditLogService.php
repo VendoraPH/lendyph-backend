@@ -58,6 +58,14 @@ class AuditLogService
     public const ACTOR_APPLICANT = 'applicant';
 
     /**
+     * `audit_logs.actor_type` for a row Vendora's CRM wrote by reading this
+     * site's usage feed with its usage token (CRM sales wave S4, S4-L9). The
+     * CRM has no account here, so the row names nobody: no `user_id` and no
+     * `portal_user_id`.
+     */
+    public const ACTOR_VENDOR = 'vendor';
+
+    /**
      * Run a callback with the Auditable trait's automatic rows turned off,
      * leaving every other model event — and every DIRECT call to self::log() —
      * running exactly as normal.
@@ -174,6 +182,7 @@ class AuditLogService
         ?PortalUser $member = null,
         bool $asSystem = false,
         bool $asApplicant = false,
+        bool $asVendor = false,
     ): AuditLog {
         if ($auditable !== null && app()->runningUnitTests() && ! AuditLogModules::isMapped($auditable->getMorphClass())) {
             throw new LogicException(sprintf(
@@ -182,7 +191,7 @@ class AuditLogService
             ));
         }
 
-        [$staffId, $member] = $asSystem || $asApplicant ? [null, null] : self::actor($userId, $member);
+        [$staffId, $member] = $asSystem || $asApplicant || $asVendor ? [null, null] : self::actor($userId, $member);
 
         $row = [
             'user_id' => $staffId,
@@ -202,6 +211,7 @@ class AuditLogService
         if (self::hasLaterColumn('actor_type')) {
             $row['actor_type'] = match (true) {
                 $asApplicant => self::ACTOR_APPLICANT,
+                $asVendor => self::ACTOR_VENDOR,
                 $member !== null => self::ACTOR_MEMBER,
                 default => null,
             };
