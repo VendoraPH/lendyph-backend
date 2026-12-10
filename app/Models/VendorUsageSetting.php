@@ -80,10 +80,11 @@ class VendorUsageSetting extends Model
         return static::query()->find(self::ROW_ID);
     }
 
-    /** Whether the HMAC secret and the signing key pair exist. */
+    /** Whether the HMAC secret and both halves of the signing key pair exist. */
     public function hasKeys(): bool
     {
         return is_string($this->hmac_secret) && $this->hmac_secret !== ''
+            && is_string($this->signing_secret_key) && $this->signing_secret_key !== ''
             && is_string($this->signing_public_key) && $this->signing_public_key !== '';
     }
 

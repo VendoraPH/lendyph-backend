@@ -18,6 +18,10 @@
 | `VENDOR_USAGE_FEED_URL` is the feed's address the settings page shows, for a
 | site whose API isn't `https://api.<site host>`. Left empty, it is
 | `https://api.<site host>/api/vendor-usage/v1`.
+|
+| The site's HMAC secret and signing key are stored encrypted under APP_KEY.
+| Rotating APP_KEY needs the old key in APP_PREVIOUS_KEYS, or they can't be
+| read again: the feed's refs and the CSV's signatures would then change.
 */
 
 return [

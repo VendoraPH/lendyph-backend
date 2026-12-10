@@ -22,24 +22,34 @@ use LogicException;
 final class VendorUsageKeys
 {
     /**
-     * Fill in the keys the row lacks. The caller holds the row's lock, so two
+     * Fill in the keys the row lacks, each on its own: a stored HMAC secret is
+     * never overwritten (a new one would change every `ref`), and a stored
+     * signing pair is never replaced. The caller holds the row's lock, so two
      * first switch-ons make them once.
      */
     public static function ensure(VendorUsageSetting $setting): void
     {
-        if ($setting->hasKeys()) {
-            return;
+        if (! is_string($setting->hmac_secret) || $setting->hmac_secret === '') {
+            $setting->forceFill(['hmac_secret' => bin2hex(random_bytes(32))]);
         }
 
-        $pair = sodium_crypto_sign_keypair();
+        if (! self::hasSigningPair($setting)) {
+            $pair = sodium_crypto_sign_keypair();
 
-        $setting->forceFill([
-            'hmac_secret' => bin2hex(random_bytes(32)),
-            'signing_secret_key' => base64_encode(sodium_crypto_sign_secretkey($pair)),
-            'signing_public_key' => base64_encode(sodium_crypto_sign_publickey($pair)),
-        ]);
+            $setting->forceFill([
+                'signing_secret_key' => base64_encode(sodium_crypto_sign_secretkey($pair)),
+                'signing_public_key' => base64_encode(sodium_crypto_sign_publickey($pair)),
+            ]);
 
-        sodium_memzero($pair);
+            sodium_memzero($pair);
+        }
+    }
+
+    /** Whether both halves of the signing pair are stored. */
+    private static function hasSigningPair(VendorUsageSetting $setting): bool
+    {
+        return is_string($setting->signing_secret_key) && $setting->signing_secret_key !== ''
+            && is_string($setting->signing_public_key) && $setting->signing_public_key !== '';
     }
 
     /** The event's anonymous reference. */
