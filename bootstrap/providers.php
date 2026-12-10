@@ -9,6 +9,7 @@ use App\Providers\PortalServiceProvider;
 use App\Providers\ReceiptShareServiceProvider;
 use App\Providers\SavingsNoticesServiceProvider;
 use App\Providers\SmsServiceProvider;
+use App\Providers\VendorUsageServiceProvider;
 
 return [
     AppServiceProvider::class,
@@ -20,4 +21,5 @@ return [
     CicServiceProvider::class,
     CicRecordsServiceProvider::class,
     SmsServiceProvider::class,
+    VendorUsageServiceProvider::class,
 ];

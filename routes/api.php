@@ -61,6 +61,8 @@ use App\Http\Controllers\Api\ShareCapitalPledgeController;
 use App\Http\Controllers\Api\StaffController;
 use App\Http\Controllers\Api\UsageController;
 use App\Http\Controllers\Api\UserController;
+use App\Http\Controllers\Api\VendorUsageFeedController;
+use App\Http\Controllers\Api\VendorUsageSettingsController;
 use App\Http\Middleware\AllowAuthOrSubmissionToken;
 use App\Http\Middleware\CheckTokenExpiry;
 use App\Http\Middleware\EnsureCicEnabled;
@@ -70,6 +72,10 @@ use App\Http\Middleware\OptionalSanctumAuth;
 use App\Http\Middleware\ReceiptShare\EnsureReceiptShareLinksEnabled;
 use App\Http\Middleware\ReceiptShare\PublicReceiptHeaders;
 use App\Http\Middleware\RequirePasswordChange;
+use App\Http\Middleware\VendorUsage\EnsureVendorUsageAddressAllowed;
+use App\Http\Middleware\VendorUsage\EnsureVendorUsageEnabled;
+use App\Http\Middleware\VendorUsage\EnsureVendorUsageFeedEnabled;
+use App\Http\Middleware\VendorUsage\EnsureVendorUsageToken;
 use Illuminate\Support\Facades\Route;
 
 Route::get('/health', HealthController::class);
@@ -174,6 +180,24 @@ Route::prefix('public-apply')->name('public-apply.')->group(function (): void {
 Route::get('/public/receipts/{token}', PublicReceiptController::class)
     ->middleware([PublicReceiptHeaders::class, EnsureReceiptShareLinksEnabled::class, 'throttle:receipt-share-view'])
     ->name('public-receipts.show');
+
+/*
+ * The usage feed v1 (CRM sales wave S4, contract A), OUTSIDE the staff group:
+ * Vendora's CRM reads it with this site's `vu_` usage token, which is no
+ * Sanctum token, so it opens no other route, and staff and member tokens open
+ * none of these. In order: both switches (404, ahead of the limiter,
+ * bootstrap/app.php), the `vendor-usage` limiter (VendorUsageServiceProvider;
+ * the shared `api` limiter skips `vendor-usage.*`), the token (401) and the
+ * allow-list (403).
+ */
+Route::prefix('vendor-usage/v1')
+    ->name('vendor-usage.')
+    ->middleware([EnsureVendorUsageFeedEnabled::class, 'throttle:vendor-usage', EnsureVendorUsageToken::class, EnsureVendorUsageAddressAllowed::class])
+    ->group(function (): void {
+        Route::get('/events', [VendorUsageFeedController::class, 'events'])->name('events');
+        Route::get('/daily-totals', [VendorUsageFeedController::class, 'dailyTotals'])->name('daily-totals');
+        Route::get('/key', [VendorUsageFeedController::class, 'key'])->name('key');
+    });
 
 // Protected routes
 //
@@ -927,6 +951,20 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     // `branches:view_all`; authorization in the controller).
     Route::get('/usage/events', [UsageController::class, 'events']);
     Route::get('/usage/export', [UsageController::class, 'export']);
+
+    // Settings → Vendora Billing Link (CRM sales wave S4, contract B):
+    // `vendor_usage:manage` (super_admin only) on every route, and the Menu
+    // Visibility administrator override for changes (in the controller).
+    // 404 while VENDOR_USAGE_ENABLED is off.
+    Route::middleware(EnsureVendorUsageEnabled::class)->prefix('settings/vendor-usage')->group(function (): void {
+        Route::get('', [VendorUsageSettingsController::class, 'show']);
+        Route::patch('', [VendorUsageSettingsController::class, 'update']);
+        Route::post('/token', [VendorUsageSettingsController::class, 'issueToken']);
+        Route::delete('/token', [VendorUsageSettingsController::class, 'revokeToken']);
+        Route::get('/pulls', [VendorUsageSettingsController::class, 'pulls']);
+        Route::get('/billed-events', [VendorUsageSettingsController::class, 'billedEvents']);
+        Route::get('/export', [VendorUsageSettingsController::class, 'export']);
+    });
 
     // Branding (organization logo + identity printed on reports and documents)
     Route::get('/settings/branding', [BrandingController::class, 'show']);
