@@ -155,6 +155,11 @@ else
   # "Approve, start building", plan D1-D12). Each registration records one billable event at
   # EXISTING_LOAN_REGISTRATION_FEE (default 20.00); nothing is charged from Lendy itself.
   export EXISTING_LOANS_ENABLED=true
+  # Staging only: the Vendora usage feed (CRM sales wave S4; Arvin, 2026-12-10, "Proceed"). The code
+  # is on; the site's own switch stays off until its Super Admin turns it on in Settings.
+  export VENDOR_USAGE_ENABLED=true
+  export VENDOR_USAGE_SITE_HOST=binhs-coop-staging.lendyph.com
+  export VENDOR_USAGE_FEED_URL=https://api.binhs-coop-staging.lendyph.com/api/vendor-usage/v1
   # Linda's AI key, delivered by the step above (staging only). Exported so
   # config:cache bakes it in; never echoed, never on a command line. Without it
   # Linda answers with its matcher only (LINDA_DRIVER stays none).
