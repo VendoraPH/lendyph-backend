@@ -263,6 +263,8 @@ class AmortizationBalanceTest extends TestCase
         $this->assertNull($totals['overdue']);
 
         $summary = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+        $this->assertArrayHasKey('total_outstanding', $summary);
+        $this->assertNull($summary['total_outstanding']);
         $this->assertNull($summary['outstanding_balance']);
         $this->assertNull($summary['overdue_amount']);
         $this->assertMoney($summary['total_paid'], $totals['paid']);

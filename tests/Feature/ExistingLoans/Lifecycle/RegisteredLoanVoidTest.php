@@ -6,7 +6,9 @@ use App\Models\AccountingJournal;
 use App\Models\AccountingPeriod;
 use App\Models\AuditLog;
 use App\Models\BillableEvent;
+use App\Models\Borrower;
 use App\Models\Collateral;
+use App\Models\Document;
 use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
 use App\Models\LoanAdjustment;
@@ -308,6 +310,54 @@ class RegisteredLoanVoidTest extends TestCase
 
         $this->assertSame([], $after['advance_presets']);
         $this->assertSame($before['total_paid'], $after['total_paid'], 'What was paid stays history.');
+    }
+
+    public function test_a_voided_loan_registered_owing_a_premium_shows_no_owed_figure_on_its_balances_tab(): void
+    {
+        $id = $this->draft();
+        $document = Document::query()->create([
+            'documentable_type' => Borrower::class,
+            'documentable_id' => $this->member->id,
+            'type' => 'other',
+            'label' => 'Ledger card',
+            'file_path' => 'documents/ledger-card.pdf',
+            'original_filename' => 'ledger-card.pdf',
+            'mime_type' => 'application/pdf',
+            'file_size' => 1024,
+            'uploaded_by' => $this->admin->id,
+        ]);
+        $this->postJson("/api/existing-loans/registrations/{$id}/adjustments", [
+            'component' => 'insurance',
+            'recorded' => '150.00',
+            'reason' => 'Ledger card shows ₱150.00 of the insurance premium still unpaid.',
+            'document_id' => $document->id,
+        ])->assertCreated();
+        $this->reconcile($id, [...$this->matchingRecord(), 'insurance' => '150.00'])->assertOk();
+        $loan = Loan::query()->findOrFail($this->confirm($id)->assertCreated()->json('data.id'));
+
+        $before = $this->getJson("/api/loans/{$loan->id}/amortization-balances")->assertOk()->json('data');
+        $this->assertSame(150.0, (float) $before['totals']['insurance_owed'], 'setup: the registration records a premium owed');
+        $this->assertSame(2870.0, (float) $before['totals']['balance'], 'setup: the periods plus the premium owed');
+
+        $this->patchJson("/api/loans/{$loan->id}/void")->assertOk();
+
+        $after = $this->getJson("/api/loans/{$loan->id}/amortization-balances")->assertOk()->json('data');
+
+        foreach (['insurance_owed', 'balance', 'overdue'] as $field) {
+            $this->assertArrayHasKey($field, $after['totals']);
+            $this->assertNull($after['totals'][$field], "totals.{$field}");
+        }
+        foreach ($after['periods'] as $index => $period) {
+            $this->assertNull($period['balance'], "period {$period['period_number']} balance");
+            $this->assertFalse($period['is_late']);
+            $this->assertSame($before['periods'][$index]['principal']['due'], $period['principal']['due'], 'what was due stays history');
+            $this->assertSame($before['periods'][$index]['principal']['paid'], $period['principal']['paid'], 'what was paid stays history');
+        }
+
+        $summary = $this->getJson("/api/loans/{$loan->id}/summary")->assertOk()->json('data');
+        $this->assertNull($summary['insurance_owed']);
+        $this->assertNull($summary['total_outstanding']);
+        $this->assertSame('150.00', $loan->fresh()->insurance_remaining_balance, 'The stored premium owed is unchanged (D2).');
     }
 
     public function test_the_list_totals_leave_a_voided_loan_out(): void
