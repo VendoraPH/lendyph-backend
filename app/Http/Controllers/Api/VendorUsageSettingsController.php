@@ -30,7 +30,8 @@ use OpenApi\Attributes as OA;
  * log, the billed events with the site's own loan numbers, and the signed
  * monthly CSV.
  *
- * Every route needs `vendor_usage:manage` (super_admin only). Changes also
+ * Every route needs `vendor_usage:manage` (super_admin only) and
+ * `branches:view_all`. Changes also
  * need the Menu Visibility administrator override open on this sign-in.
  * While VENDOR_USAGE_ENABLED is off every route answers 404
  * (EnsureVendorUsageEnabled).
@@ -39,7 +40,10 @@ class VendorUsageSettingsController extends Controller
 {
     public const PERMISSION = 'vendor_usage:manage';
 
-    public const NO_ACCESS = "You don't have access to the Vendora Billing Link.";
+    /** The billed events cover the whole cooperative, every branch's loans included. */
+    public const ALL_BRANCHES = 'branches:view_all';
+
+    public const NO_ACCESS = "You don't have access to the Vendora Billing Link: it needs the permission to manage it and access to every branch.";
 
     public const OVERRIDE_REQUIRED = 'Enter the administrator password to change the Vendora Billing Link.';
 
@@ -54,7 +58,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Get(
         path: '/api/settings/vendor-usage',
         summary: 'The Vendora Billing Link settings',
-        description: 'Needs vendor_usage:manage. {data: {enabled, amounts_shared, allowed_ips, token: {active, prefix, issued_at, issued_by, last_used_at}|null, public_key_fingerprint, feed_url, override_open, override_expires_at, first_event_at}}. The token itself is never returned here.',
+        description: 'Needs vendor_usage:manage and branches:view_all. {data: {enabled, amounts_shared, allowed_ips, token: {active, prefix, issued_at, issued_by, last_used_at}|null, public_key_fingerprint, feed_url, override_open, override_expires_at, first_event_at}}. The token itself is never returned here.',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         responses: [
@@ -118,7 +122,7 @@ class VendorUsageSettingsController extends Controller
     #[OA\Post(
         path: '/api/settings/vendor-usage/token',
         summary: 'Issue the usage token',
-        description: 'Needs vendor_usage:manage and an open administrator override. Issues a new `vu_` token and revokes any active one in the same step. The token is in this answer only; the server keeps its SHA-256. The first token makes the site\'s keys if the feed never did. Audited.',
+        description: 'Needs vendor_usage:manage and an open administrator override. Issues a new `vu_` token and revokes any active one in the same step. The token is in this answer only (sent no-store); the server keeps its SHA-256. The first token makes the site\'s keys if the feed never did. Audited.',
         tags: ['Vendora Billing Link'],
         security: [['sanctum' => []]],
         responses: [
@@ -132,7 +136,9 @@ class VendorUsageSettingsController extends Controller
 
         $token = $this->settings->issueToken($request->user());
 
-        return self::wrapped(['token' => $token, 'settings' => $this->present($request)]);
+        // The token is in this answer only: no cache may keep it.
+        return self::wrapped(['token' => $token, 'settings' => $this->present($request)])
+            ->header('Cache-Control', 'no-store, private');
     }
 
     #[OA\Delete(
@@ -266,10 +272,17 @@ class VendorUsageSettingsController extends Controller
         return response()->json(['data' => $data]);
     }
 
-    /** @throws AuthorizationException */
+    /**
+     * `vendor_usage:manage` and `branches:view_all`: the billed events show
+     * every branch's loan numbers and principals (security review of #456).
+     *
+     * @throws AuthorizationException
+     */
     private function authorizeManage(Request $request): void
     {
-        if (! $request->user()?->can(self::PERMISSION)) {
+        $user = $request->user();
+
+        if (! $user?->can(self::PERMISSION) || ! $user->can(self::ALL_BRANCHES)) {
             throw new AuthorizationException(self::NO_ACCESS);
         }
     }
