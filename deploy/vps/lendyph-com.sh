@@ -26,6 +26,11 @@ export RECEIPT_SHARE_LINKS_ENABLED=true
 # (Kevin's 14zfbg0fjzv; approved for all five sites). Each registration records one billable event at
 # EXISTING_LOAN_REGISTRATION_FEE (default 20.00); nothing is charged from Lendy itself.
 export EXISTING_LOANS_ENABLED=true
+# Production (Arvin, 2026-12-11, "switch what is needed"): the Vendora usage feed's code (CRM sales
+# wave S4). The site's own feed stays off until its Super Admin turns it on in Settings.
+export VENDOR_USAGE_ENABLED=true
+export VENDOR_USAGE_SITE_HOST=app.lendyph.com
+export VENDOR_USAGE_FEED_URL=https://api.lendyph.com/api/vendor-usage/v1
 # The proxy secret, delivered by the step above (production). Exported so deploy.sh's
 # children inherit it: never echoed, never on a command line (sed gets only the path).
 # Line 1 is the secret, line 2 the source addresses the API accepts it from (empty: any).
