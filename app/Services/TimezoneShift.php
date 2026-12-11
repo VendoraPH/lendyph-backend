@@ -455,6 +455,10 @@ class TimezoneShift
         'historical_payments' => ['created_at'],
         'historical_penalty_charges' => ['created_at'],
         'loans' => ['registered_at'],
+        // Vendora Billing Link (CRM sales wave S4, 2026-12-10), well after the
+        // cutover: the site's settings and the usage feed's tokens.
+        'vendor_usage_settings' => ['created_at', 'first_enabled_at', 'updated_at'],
+        'vendor_usage_tokens' => ['issued_at', 'last_used_at', 'revoked_at'],
         // The shift's own bookkeeping, written after the cutover by definition.
         'timezone_shifts' => ['completed_at', 'cutover_at', 'started_at'],
     ];

@@ -429,6 +429,14 @@ class AppServiceProvider extends ServiceProvider
                 return Limit::none();
             }
 
+            // The usage feed (`vendor-usage.*`, api/vendor-usage/) takes no
+            // staff token, and VendorUsageServiceProvider meters it with its
+            // own limiter, per usage token. The name and the path must both
+            // say so, as above.
+            if ($request->routeIs('vendor-usage.*') && $request->is('api/vendor-usage/*')) {
+                return Limit::none();
+            }
+
             // A portal user's id is not a staff id: portal user 7 and staff user
             // 7 must not share one bucket (§0, finding 4).
             $key = $caller instanceof PortalUser ? 'portal:'.$caller->getKey() : ($caller?->getKey() ?: $request->ip());

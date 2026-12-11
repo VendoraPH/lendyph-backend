@@ -488,11 +488,14 @@ class AuditLogResource extends JsonResource
             // Who wrote the row: `staff` (`user`), `member` (a member's own
             // portal action; `user` is null and `actor_label` names them),
             // `applicant` (an online loan applicant's own action, which
-            // names nobody) or `system` (none of them).
+            // names nobody), `vendor` (Vendora's CRM reading the usage feed,
+            // which names nobody either) or `system` (none of them).
             'actor_type' => $this->actorType(),
-            'actor_label' => $this->resource->actor_type === AuditLogService::ACTOR_APPLICANT
-                ? 'Applicant'
-                : self::memberActorLabel($this->resource),
+            'actor_label' => match ($this->resource->actor_type) {
+                AuditLogService::ACTOR_APPLICANT => 'Applicant',
+                AuditLogService::ACTOR_VENDOR => 'Vendora',
+                default => self::memberActorLabel($this->resource),
+            },
             'action' => $this->action,
             // Frontend-canonical module slug; the list's `module` filter uses
             // the same rules (AuditLogModules).
@@ -528,6 +531,10 @@ class AuditLogResource extends JsonResource
 
         if ($this->resource->actor_type === AuditLogService::ACTOR_APPLICANT) {
             return 'applicant';
+        }
+
+        if ($this->resource->actor_type === AuditLogService::ACTOR_VENDOR) {
+            return 'vendor';
         }
 
         return $this->resource->user_id !== null || $this->resource->inferredActor() !== null ? 'staff' : 'system';

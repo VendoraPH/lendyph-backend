@@ -106,6 +106,7 @@ use App\Models\ShareCapitalLedger;
 use App\Models\ShareCapitalPledge;
 use App\Models\TimeDeposit;
 use App\Models\User;
+use App\Models\VendorUsageSetting;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -284,6 +285,11 @@ class AuditLogModules
         CicProductMapping::class => self::UNMAPPED,
         CicLoanOverride::class => self::UNMAPPED,
         CicCodeMapping::class => self::UNMAPPED,
+        // Settings → Vendora Billing Link (CRM sales wave S4): its switches,
+        // token, allow-list, CSV downloads and every feed read. System, like
+        // Linda's model, so the module filter needs no new entry; each row's
+        // description says what happened in words.
+        VendorUsageSetting::class => self::UNMAPPED,
         // Deliberately system: an import run is housekeeping, not a record
         // any module's screen shows.
         CsvImportRun::class => self::UNMAPPED,

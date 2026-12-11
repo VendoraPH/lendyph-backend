@@ -16,12 +16,15 @@ final class PermissionWords
     /**
      * Permissions only a super admin hands out, since no admin holds them, with
      * what they let a role do: the Chairman/Chairwoman's edit during approval,
-     * held by the Chair's role alone (RoleAndPermissionSeeder::CHAIR_ONLY_PERMISSIONS).
+     * held by the Chair's role alone (RoleAndPermissionSeeder::CHAIR_ONLY_PERMISSIONS),
+     * and the Vendora Billing Link, super_admin's alone
+     * (RoleAndPermissionSeeder::SUPER_ADMIN_ONLY_PERMISSIONS).
      *
      * @var array<string, string>
      */
     public const SUPER_ADMIN_ONLY = [
         LoanApprovalEditService::PERMISSION => 'edit loans during approval',
+        'vendor_usage:manage' => 'manage the Vendora Billing Link',
     ];
 
     /** Module keys whose name on screen isn't the key in words. */
@@ -31,6 +34,7 @@ final class PermissionWords
         'cda' => 'CDA Compliance',
         'amla' => 'AMLA Compliance',
         'cic' => 'CIC Reporting',
+        'vendor_usage' => 'Vendora Billing Link',
     ];
 
     /** Actions whose words aren't the key's. */

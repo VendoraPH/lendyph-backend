@@ -20,6 +20,7 @@ use App\Http\Middleware\RejectInvalidUtf8;
 use App\Http\Middleware\RequirePasswordChange;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\TrustFrontendProxy;
+use App\Http\Middleware\VendorUsage\EnsureVendorUsageFeedEnabled;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
 use Illuminate\Foundation\Configuration\Exceptions;
@@ -123,6 +124,13 @@ return Application::configure(basePath: dirname(__DIR__))
         // a 429 included, is no-store.
         $middleware->prependToPriorityList(ThrottleRequests::class, PublicReceiptHeaders::class);
         $middleware->prependToPriorityList(ThrottleRequests::class, EnsureReceiptShareLinksEnabled::class);
+
+        // The usage feed's switches too (CRM sales wave S4): while
+        // VENDOR_USAGE_ENABLED or the site's own switch is off, every feed
+        // route answers 404 (never 429), so nothing shows the feed is there.
+        // Its token and allow-list checks stay behind the `vendor-usage`
+        // limiter, which keys on the token they accept.
+        $middleware->prependToPriorityList(ThrottleRequests::class, EnsureVendorUsageFeedEnabled::class);
 
         // Keep the three post-auth gates AHEAD of SubstituteBindings.
         //
