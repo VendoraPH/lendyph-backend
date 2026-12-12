@@ -72,7 +72,7 @@ class RegisteredLoanVoidTest extends TestCase
 
         $audit = AuditLog::query()->where('action', 'existing_loan_voided')->sole();
         $this->assertSame(
-            "Registered existing loan OLD-0003 voided: its opening position was reversed by journal {$reversal->journal_no}; its registration charge of ₱20.00 was reversed.",
+            "Registered existing loan EXST-00001 voided: its opening position was reversed by journal {$reversal->journal_no}; its registration charge of ₱20.00 was reversed.",
             $audit->description,
         );
         $this->assertSame(['status' => 'ongoing'], $audit->old_values);
@@ -86,7 +86,7 @@ class RegisteredLoanVoidTest extends TestCase
 
         $this->assertSame(0, AccountingJournal::query()->count());
         $this->assertSame(
-            'Registered existing loan OLD-0001 voided: no opening position had posted to the books; its registration charge of ₱20.00 was reversed.',
+            'Registered existing loan EXST-00001 voided: no opening position had posted to the books; its registration charge of ₱20.00 was reversed.',
             AuditLog::query()->where('action', 'existing_loan_voided')->sole()->description,
         );
         $this->assertSame(2, BillableEvent::query()->where('loan_id', $loan->id)->count());
@@ -136,7 +136,7 @@ class RegisteredLoanVoidTest extends TestCase
         $this->travelTo(Carbon::parse('2026-12-15 09:00', 'Asia/Manila'));
         app(RepaymentService::class)->processRepayment($loan, 1360.0, '2026-12-15', $this->admin);
 
-        $this->assertRefused($loan, 'Existing loan OLD-0001 already has a payment recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
+        $this->assertRefused($loan, 'Existing loan EXST-00001 already has a payment recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
     }
 
     public function test_a_voided_payment_still_counts_as_activity(): void
@@ -147,7 +147,7 @@ class RegisteredLoanVoidTest extends TestCase
         $service->processRepayment($loan, 1360.0, '2026-12-15', $this->admin);
         $service->voidRepayment(Repayment::query()->where('loan_id', $loan->id)->sole(), 'Wrong loan', $this->admin);
 
-        $this->assertRefused($loan->fresh(), 'Existing loan OLD-0001 already has a payment recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
+        $this->assertRefused($loan->fresh(), 'Existing loan EXST-00001 already has a payment recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
     }
 
     public function test_an_adjustment_and_a_lendy_penalty_refuse_the_void_by_name(): void
@@ -159,7 +159,7 @@ class RegisteredLoanVoidTest extends TestCase
         app(RepaymentService::class)->applyPenalties($loan->fresh(), now());
         LoanAdjustment::factory()->create(['loan_id' => $loan->id, 'adjusted_by' => $this->admin->id]);
 
-        $this->assertRefused($loan->fresh(), 'Existing loan OLD-0001 already has an adjustment and a penalty recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
+        $this->assertRefused($loan->fresh(), 'Existing loan EXST-00001 already has an adjustment and a penalty recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
     }
 
     public function test_a_restructure_naming_it_refuses_the_void(): void
@@ -173,7 +173,7 @@ class RegisteredLoanVoidTest extends TestCase
             'source_loan_id' => $loan->id,
         ]);
 
-        $this->assertRefused($loan, 'Existing loan OLD-0001 already has a restructure recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
+        $this->assertRefused($loan, 'Existing loan EXST-00001 already has a restructure recorded in Lendy, so it can\'t be voided. Correct it with a balance adjustment instead.');
     }
 
     public function test_it_needs_loans_void(): void

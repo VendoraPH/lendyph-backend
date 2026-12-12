@@ -68,7 +68,7 @@ class RegistrationReviewFixesTest extends TestCase
     {
         $id = $this->draft();
         $this->saveEntry(['external_loan_no' => 'OLD-0001'])->assertCreated();
-        $message = 'Loan No. OLD-0001 is already on file as OLD-0001, for '.$this->member->full_name.' ('.$this->member->borrower_code.').';
+        $message = 'Previous loan no. OLD-0001 is already on file as EXST-00001, for '.$this->member->full_name.' ('.$this->member->borrower_code.').';
 
         $this->preview($id)->assertUnprocessable()->assertJsonPath('errors.external_loan_no.0', $message);
         $this->reconcile($id, $this->matchingRecord())->assertUnprocessable()->assertJsonPath('errors.external_loan_no.0', $message);

@@ -79,6 +79,12 @@ final class GeneratedNumberWrite
      */
     public const CASH_REFERENCE_SERIES_INDEX = 'cash_reference_sequences_series_unique';
 
+    /**
+     * A loan numbering series' row (ExistingLoanNumbers, `EXST-`): two first
+     * registrations can both insert it.
+     */
+    public const LOAN_NUMBER_SEQUENCE_INDEX = 'loan_number_sequences_prefix_unique';
+
     public const MEMBER_CONFLICT = 'Another member was created at the same moment. Submit again.';
 
     public const CO_MAKER_CONFLICT = 'Another co-maker was created at the same moment. Submit again.';
@@ -109,6 +115,7 @@ final class GeneratedNumberWrite
         self::PORTAL_REQUEST_REFERENCE_INDEX,
         self::ORIGINATION_REFERENCE_INDEX,
         self::CASH_REFERENCE_SERIES_INDEX,
+        self::LOAN_NUMBER_SEQUENCE_INDEX,
     ];
 
     private const BACKOFF_MILLISECONDS = 20;

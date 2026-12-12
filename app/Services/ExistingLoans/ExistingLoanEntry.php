@@ -44,13 +44,16 @@ use Throwable;
  *
  * The save writes the loan, its schedule, one audit row and one billable
  * event (ExistingLoanBilling). Never repayments, journals, approval steps or
- * notifications.
+ * notifications. The loan's number is the next EXST- number
+ * (ExistingLoanNumbers, CRM task LLMP-1), given at the save's commit point;
+ * the previous loan no. from the coop's records is optional (D5), and a
+ * `loan_account_number` the client sends is never read (D6).
  */
 final class ExistingLoanEntry
 {
     public const FULLY_PAID = 'This loan is fully paid. Only loans with a balance can be added.';
 
-    public const CONFLICT = 'Another loan with this Loan No. was saved at the same moment. Reload and check the loan before trying again.';
+    public const CONFLICT = 'Another loan with this previous loan no. was saved at the same moment. Reload and check the loan before trying again.';
 
     /** The unique index a racing save with the same Loan No. hits. */
     private const LOAN_NO_INDEX = 'loans_external_loan_no_unique';
@@ -126,6 +129,7 @@ final class ExistingLoanEntry
         private readonly LoanService $loans,
         private readonly BranchWriteGuard $branches,
         private readonly ExistingLoanBilling $billing,
+        private readonly ExistingLoanNumbers $numbers,
         private readonly ImportedLoanWriter $writer = new ImportedLoanWriter,
         private readonly LoanScheduleReconstructor $schedules = new LoanScheduleReconstructor,
     ) {}
@@ -245,12 +249,17 @@ final class ExistingLoanEntry
         $plan = $entry['plan'];
         LoanNumberDuplicates::refuse($plan->figures->loanNo, $user);
 
+        // The commit point: every refusal is behind, so the number is used only
+        // by a save that commits (a rollback takes it back).
+        $number = $this->numbers->assign();
+
         $loan = AuditLogService::withoutModelAuditing(fn (): Loan => $this->writer->write(
             $plan,
             borrowerId: $member->id,
             branchId: $branchId,
             createdBy: $user->id,
             asOfDate: $entry['as_of_date'],
+            loanAccountNumber: $number,
         ));
 
         $input = $plan->figures->input;
@@ -261,6 +270,7 @@ final class ExistingLoanEntry
             action: 'existing_loan_added',
             auditable: $loan,
             newValues: [
+                'loan_account_number' => $loan->loan_account_number,
                 'external_loan_no' => $loan->external_loan_no,
                 'principal_amount' => $loan->principal_amount,
                 'interest_amount' => ImportedLoanWriter::pesos($input->interestCentavos),
@@ -269,8 +279,9 @@ final class ExistingLoanEntry
                 'interest_balance' => ImportedLoanWriter::pesos($input->interestBalanceCentavos),
             ],
             description: sprintf(
-                'Existing loan %s added for %s (%s): Loan Amount %s, balances as of %s: principal %s, interest %s',
+                'Existing loan %s%s added for %s (%s): Loan Amount %s, balances as of %s: principal %s, interest %s',
                 $display,
+                $loan->external_loan_no === null ? '' : " (previous loan no. {$loan->external_loan_no})",
                 $member->full_name,
                 $member->borrower_code,
                 Money::format($input->principalCentavos),
@@ -298,7 +309,8 @@ final class ExistingLoanEntry
     private function prepare(array $validated, User $user): array
     {
         $product = LoanProduct::query()->findOrFail((int) $validated['loan_product_id']);
-        $loanNo = trim((string) $validated['external_loan_no']);
+        $loanNo = trim((string) ($validated['external_loan_no'] ?? ''));
+        $loanNo = $loanNo === '' ? null : $loanNo;
         $frequency = (string) $validated['payment_frequency'];
         $rate = trim((string) $validated['interest_rate']);
         $principal = $this->requiredCentavos($validated, 'principal_amount');

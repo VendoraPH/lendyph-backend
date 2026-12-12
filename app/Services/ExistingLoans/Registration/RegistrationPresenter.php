@@ -110,6 +110,9 @@ final class RegistrationPresenter
             'status' => $registration->status,
             'status_label' => ExistingLoanRegistration::STATUS_WORDS[$registration->status] ?? $registration->status,
             'loan_number' => $loan?->displayNumber() ?? ($details['external_loan_no'] ?? null),
+            // The previous loan no. from the coop's records, when one was given
+            // (CRM task LLMP-1, D5); a registered loan's own number is its EXST-.
+            'previous_loan_no' => $loan === null ? ($details['external_loan_no'] ?? null) : $loan->external_loan_no,
             'member' => $this->member($registration->borrower_id),
             'original_release_date' => $details['date_released'] ?? null,
             'original_loan_amount' => $details['principal_amount'] ?? null,

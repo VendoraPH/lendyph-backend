@@ -59,7 +59,7 @@ class LindaFacts
     public const DEFAULT_TOPICS = [LindaIntent::GeneralLendingSummary];
 
     /** Record numbers, by their prefixes, with a dash, a space or nothing before the digits. */
-    private const RECORD_PATTERN = '/(?<![\pL\pN])(?:BRW|CMK|LA|LN|PN|SOA|RCP|SCV|SC|JE|ADJ|GC|SAV|SVT|SVI|TD|REQ|MC)\s*[-#]?\s*\d{2,}/iu';
+    private const RECORD_PATTERN = '/(?<![\pL\pN])(?:EXST|BRW|CMK|LA|LN|PN|SOA|RCP|SCV|SC|JE|ADJ|GC|SAV|SVT|SVI|TD|REQ|MC)\s*[-#]?\s*\d{2,}/iu';
 
     /** Any other code with a dash before 3 or more digits ("X-0001"). */
     private const CODE_PATTERN = '/(?<![\pL\pN])[A-Za-z]{1,5}(?:-[A-Za-z]{2,5})?-\d{3,}/u';

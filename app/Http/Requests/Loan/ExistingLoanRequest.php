@@ -123,7 +123,10 @@ class ExistingLoanRequest extends FormRequest
                 new MemberBranchTakesNew(BranchWriteGuard::LOANS, $this->user()),
             ],
             'loan_product_id' => ['bail', 'required', 'integer', Rule::exists('loan_products', 'id')],
-            'external_loan_no' => ['required', 'string', 'min:1', 'max:50'],
+            // The previous loan no. from the coop's records, optional (CRM task
+            // LLMP-1, D5). The loan's own number is the server's EXST- number;
+            // a sent `loan_account_number` has no rule, so it is never read (D6).
+            'external_loan_no' => ['nullable', 'string', 'max:50'],
             'purpose' => ['nullable', 'string', 'max:500'],
             'principal_amount' => ['required', ...$money, 'gt:0'],
             'interest_rate' => ['required', 'numeric', 'decimal:0,4', 'regex:/^\d+(\.\d{1,4})?$/', 'min:0', 'max:100'],
@@ -164,10 +167,8 @@ class ExistingLoanRequest extends FormRequest
             'loan_product_id.required' => 'Choose the loan product.',
             'loan_product_id.integer' => 'Choose the loan product.',
             'loan_product_id.exists' => 'Choose one of the loan products on file.',
-            'external_loan_no.required' => 'Enter the Loan No. from your records.',
-            'external_loan_no.string' => 'Enter the Loan No. from your records.',
-            'external_loan_no.min' => 'Enter the Loan No. from your records.',
-            'external_loan_no.max' => 'The Loan No. can be at most 50 characters. A loan number is never cut short, since it tells one loan from another.',
+            'external_loan_no.string' => 'Enter the previous loan no. from your records as text, or leave it blank.',
+            'external_loan_no.max' => 'The previous loan no. can be at most 50 characters. A loan number is never cut short, since it tells one loan from another.',
             'purpose.string' => 'Enter the purpose as text.',
             'purpose.max' => 'The purpose can be at most 500 characters.',
             'principal_amount.required' => 'Enter the loan amount.',

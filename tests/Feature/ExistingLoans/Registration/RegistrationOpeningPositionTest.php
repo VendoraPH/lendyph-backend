@@ -66,7 +66,8 @@ class RegistrationOpeningPositionTest extends TestCase
         $this->assertSame('2026-12-09', Carbon::parse($journal->date)->toDateString());
         $this->assertSame($this->branch->id, $journal->branch_id);
         $this->assertSame($loanId, (int) $journal->postable_id);
-        $this->assertStringContainsString('OLD-0003', (string) $journal->description);
+        $this->assertStringContainsString((string) Loan::query()->findOrFail($loanId)->loan_account_number, (string) $journal->description);
+        $this->assertStringStartsWith('EXST-', (string) Loan::query()->findOrFail($loanId)->loan_account_number);
         $this->assertStringContainsString('registered existing loan', (string) $journal->description);
         $this->assertStringContainsString('released Jan 15, 2026', (string) $journal->description);
 

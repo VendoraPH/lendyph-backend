@@ -19,6 +19,7 @@ use App\Services\Branches\BranchWriteGuard;
 use App\Services\Branches\MemberLock;
 use App\Services\CollateralAttacher;
 use App\Services\CsvImport\ImportedLoanWriter;
+use App\Services\ExistingLoans\ExistingLoanNumbers;
 use App\Services\ExistingLoans\LoanNumberDuplicates;
 use Carbon\Carbon;
 use Illuminate\Http\Exceptions\HttpResponseException;
@@ -98,6 +99,7 @@ final class RegistrationRegistrar
         private readonly BranchWriteGuard $branches,
         private readonly RegistrationSecurity $security,
         private readonly RegistrationCatalogFees $catalog,
+        private readonly ExistingLoanNumbers $numbers,
     ) {}
 
     public function start(User $user): ExistingLoanRegistration
@@ -502,7 +504,11 @@ final class RegistrationRegistrar
         }
 
         $now = Carbon::now();
-        $loan = AuditLogService::withoutModelAuditing(fn (): Loan => $this->writer->write($plan, $registration->id, $user->id, $now));
+        // The commit point (CRM task LLMP-1, D3): every refusal above is
+        // behind, so only a registration that commits uses its EXST- number.
+        // A refusal below rolls it back with everything else.
+        $number = $this->numbers->assign();
+        $loan = AuditLogService::withoutModelAuditing(fn (): Loan => $this->writer->write($plan, $registration->id, $user->id, $now, $number));
 
         // The replay's periods, exactly as the engine left them.
         foreach ($replay['periods'] as $period) {
@@ -656,21 +662,22 @@ final class RegistrationRegistrar
 
     /**
      * Step 2's fields as stored: trimmed, money as two-decimal strings, the
-     * rate exactly as sent. A Loan No. already on file is refused here.
+     * rate exactly as sent. A previous loan no. is optional (blank is null);
+     * one already on file is refused here.
      *
      * @param  array<string, mixed>  $validated
      * @return array<string, mixed>
      */
     private function details(array $validated, User $user): array
     {
-        $loanNo = trim((string) $validated['external_loan_no']);
+        $loanNo = trim((string) ($validated['external_loan_no'] ?? ''));
         LoanNumberDuplicates::refuse($loanNo, $user);
 
         $purpose = isset($validated['purpose']) ? trim((string) $validated['purpose']) : '';
         $firstPayment = $validated['first_payment_date'] ?? null;
 
         return [
-            'external_loan_no' => $loanNo,
+            'external_loan_no' => $loanNo === '' ? null : $loanNo,
             'loan_product_id' => (int) $validated['loan_product_id'],
             'principal_amount' => ImportedLoanWriter::pesos((int) Money::toCentavos((string) $validated['principal_amount'])),
             'interest_rate' => trim((string) $validated['interest_rate']),
@@ -1075,6 +1082,7 @@ final class RegistrationRegistrar
             action: 'existing_loan_registered',
             auditable: $loan,
             newValues: [
+                'loan_account_number' => $loan->loan_account_number,
                 'external_loan_no' => $loan->external_loan_no,
                 'registered_by' => $registeredBy,
                 'registered_at' => $now->toDateTimeString(),
@@ -1097,8 +1105,9 @@ final class RegistrationRegistrar
                 'opening_position_posted' => $posted,
             ],
             description: sprintf(
-                'Existing loan %s registered for %s (%s) by %s, entered %s; originally released %s; Loan Amount %s, deductions %s, net proceeds %s; balances as of %s: Principal Balance %s, unpaid interest %s, unpaid penalty %s, insurance premium owed %s, Total Outstanding %s; %s, %s, %s, %s.',
+                'Existing loan %s%s registered for %s (%s) by %s, entered %s; originally released %s; Loan Amount %s, deductions %s, net proceeds %s; balances as of %s: Principal Balance %s, unpaid interest %s, unpaid penalty %s, insurance premium owed %s, Total Outstanding %s; %s, %s, %s, %s.',
                 $loan->displayNumber(),
+                $loan->external_loan_no === null ? '' : " (previous loan no. {$loan->external_loan_no})",
                 $member->full_name,
                 $member->borrower_code,
                 $registeredBy,
