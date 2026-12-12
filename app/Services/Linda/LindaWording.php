@@ -379,7 +379,7 @@ final class LindaWording
     public static function whichRecord(string $kind): string
     {
         return match ($kind) {
-            LindaLookupRequest::LOAN => 'Which loan? Type its loan number (LN-…) or application number (LA-…).',
+            LindaLookupRequest::LOAN => 'Which loan? Type its loan number (LN-… or EXST-…) or application number (LA-…).',
             LindaLookupRequest::RECEIPT => 'Which receipt? Type its receipt number (RCP-…).',
             default => 'Which member? Type their name or member code (BRW-…).',
         };
@@ -408,7 +408,7 @@ final class LindaWording
     /** For a record number Linda can't look up, by its first part ("JE"). */
     public static function cantLookUpNumber(string $prefix): string
     {
-        return 'I can look up members (BRW-…), loans (LN-… or LA-…) and receipts (RCP-…) by their number, but not '
+        return 'I can look up members (BRW-…), loans (LN-…, EXST-… or LA-…) and receipts (RCP-…) by their number, but not '
             .self::echoed($prefix).'- numbers yet.';
     }
 

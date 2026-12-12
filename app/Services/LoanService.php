@@ -1549,9 +1549,9 @@ class LoanService
             $lockedSource = $this->lockAndGuardReleaseRows($loan, $lockedCollateralIds);
 
             // Generate loan account number with row-level lock to prevent race conditions.
-            // Order by loan_account_number (not id) so the next number is taken from the
-            // highest LN issued — loans can be released out of insertion order.
-            $lastLoan = Loan::whereNotNull('loan_account_number')
+            // Order by loan_account_number (not id), LN- numbers only (an existing loan's EXST-
+            // never counts, LLMP-1): loans can be released out of insertion order.
+            $lastLoan = Loan::where('loan_account_number', 'like', 'LN-%')
                 ->orderByDesc('loan_account_number')
                 ->lockForUpdate()
                 ->first();

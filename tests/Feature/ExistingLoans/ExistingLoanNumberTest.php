@@ -227,6 +227,34 @@ class ExistingLoanNumberTest extends TestCase
         $this->actingAs($wizard)->getJson($url)->assertNotFound();
     }
 
+    public function test_a_blank_previous_loan_no_sent_as_null_means_none_on_every_form(): void
+    {
+        $this->previewEntry(['external_loan_no' => null])->assertOk()->assertJsonMissingValidationErrors(['external_loan_no']);
+        $this->saveEntry(['external_loan_no' => null])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00001');
+        $this->assertNull(Loan::query()->where('loan_account_number', 'EXST-00001')->value('external_loan_no'));
+
+        $id = $this->startDraft();
+        $this->step($id, 'member', ['borrower_id' => $this->member->id])->assertOk();
+        $this->step($id, 'details', $this->details(['external_loan_no' => null]))->assertOk();
+        $this->assertNull(ExistingLoanRegistration::query()->findOrFail($id)->payload['details']['external_loan_no']);
+    }
+
+    /**
+     * Release numbers from the highest LN- number only. An EXST- number on file
+     * never moves the LN- series, nor does any other number, even one that
+     * sorts above LN- (EXST- itself always sorts below it).
+     */
+    public function test_an_exst_or_other_number_on_file_never_moves_the_ln_series(): void
+    {
+        $this->saveEntry()->assertCreated();
+        Loan::query()->where('loan_account_number', 'EXST-00001')->update(['loan_account_number' => 'EXST-99999999']);
+        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated();
+        Loan::query()->where('external_loan_no', 'MCC-0002')->update(['loan_account_number' => 'ZZ-000500']);
+
+        $this->assertSame('LN-000001', $this->createReleasedLoan()->fresh()->loan_account_number);
+        $this->assertSame('LN-000002', $this->createReleasedLoan()->fresh()->loan_account_number);
+    }
+
     public function test_new_applications_keep_the_ln_series(): void
     {
         $this->saveEntry()->assertCreated();
