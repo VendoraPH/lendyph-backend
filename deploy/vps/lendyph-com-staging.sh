@@ -72,6 +72,19 @@ export EXISTING_LOANS_ENABLED=true
 export VENDOR_USAGE_ENABLED=true
 export VENDOR_USAGE_SITE_HOST=staging-app.lendyph.com
 export VENDOR_USAGE_FEED_URL=https://staging-api.lendyph.com/api/vendor-usage/v1
+# Staging only: the Vendora Settings Link (Arvin, 2026-12-12; contract §8). Vendora CRM staging
+# signs its requests, and the site trusts the keys the delivery step above left on the box
+# (repository variable VENDOR_CRM_PUBLIC_KEYS_STAGING; public, not secret). Without them
+# the settings channel answers 404.
+export VENDOR_SETTINGS_ENABLED=true
+VENDOR_CRM_KEYS_FILE="$HOME/.lendyph-vendor-crm-keys/lendyph-com-api-staging"
+if [ -s "$VENDOR_CRM_KEYS_FILE" ]; then
+  VENDOR_CRM_PUBLIC_KEYS="$(sed -n 1p "$VENDOR_CRM_KEYS_FILE")"
+  export VENDOR_CRM_PUBLIC_KEYS
+  echo "vendor crm keys: loaded"
+else
+  echo "NOTE: no Vendora CRM keys on the box; the settings channel answers 404."
+fi
 # Linda's AI key, delivered by the step above (staging only). Exported so
 # config:cache bakes it in; never echoed, never on a command line. Without it
 # Linda answers with its matcher only (LINDA_DRIVER stays none).
@@ -83,17 +96,6 @@ if [ -s "$LINDA_KEY_FILE" ]; then
   echo "linda key: loaded"
 else
   echo "NOTE: no Linda key on the box; Linda answers with its matcher only."
-fi
-# Menu Visibility's administrator override (Kevin's task 14zfbg0e9jq; Arvin, 2026-11-26):
-# only the bcrypt hash of the password, delivered by the step above. Exported so
-# config:cache bakes it in; never echoed. Without it the override answers "isn't set up".
-MENU_HASH_FILE="$HOME/.lendyph-menu-override/lendyph-com-api-staging"
-if [ -s "$MENU_HASH_FILE" ]; then
-  MENU_VISIBILITY_OVERRIDE_PASSWORD_HASH="$(sed -n 1p "$MENU_HASH_FILE")"
-  export MENU_VISIBILITY_OVERRIDE_PASSWORD_HASH
-  echo "menu visibility override: hash loaded"
-else
-  echo "NOTE: no Menu Visibility override hash on the box; its page says the override isn't set up."
 fi
 
 # While deploy.sh runs, config:cache writes config.php (which holds the proxy

@@ -7,6 +7,7 @@ use App\Models\ReceiptShareLink;
 use App\Models\Repayment;
 use App\Models\User;
 use App\Services\AuditLogService;
+use App\Services\Modules\FeatureSwitches;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -61,10 +62,13 @@ final class ReceiptShareLinks
 
     private const PROXY_WARNING_KEY = 'receipt-share-links:proxy-secret-warning';
 
-    /** The server switch, and the frontend proxy's secret it relies on. */
+    /**
+     * The server switch AND the runtime switch (Vendora Settings Link,
+     * feature.receipt_share_links), and the frontend proxy's secret it relies on.
+     */
     public function enabled(): bool
     {
-        return config('receipt_share_links.enabled') === true && $this->knowsVisitorAddresses();
+        return app(FeatureSwitches::class)->enabled('receipt_share_links') && $this->knowsVisitorAddresses();
     }
 
     /**

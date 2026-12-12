@@ -31,6 +31,19 @@ export EXISTING_LOANS_ENABLED=true
 export VENDOR_USAGE_ENABLED=true
 export VENDOR_USAGE_SITE_HOST=tfs.lendyph.com
 export VENDOR_USAGE_FEED_URL=https://api.tfs.lendyph.com/api/vendor-usage/v1
+# The Vendora Settings Link (Arvin, 2026-12-12; contract §8): Vendora CRM production signs its
+# requests, and the site trusts the keys the delivery step above left on the box (the
+# `production` environment variable VENDOR_CRM_PUBLIC_KEYS_PRODUCTION; public, not secret).
+# Without them the settings channel answers 404.
+export VENDOR_SETTINGS_ENABLED=true
+VENDOR_CRM_KEYS_FILE="$HOME/.lendyph-vendor-crm-keys/tfs-backend-production"
+if [ -s "$VENDOR_CRM_KEYS_FILE" ]; then
+  VENDOR_CRM_PUBLIC_KEYS="$(sed -n 1p "$VENDOR_CRM_KEYS_FILE")"
+  export VENDOR_CRM_PUBLIC_KEYS
+  echo "vendor crm keys: loaded"
+else
+  echo "NOTE: no Vendora CRM keys on the box; the settings channel answers 404."
+fi
 # The proxy secret, delivered by the step above (production). Exported so deploy.sh's
 # children inherit it: never echoed, never on a command line (sed gets only the path).
 # Line 1 is the secret, line 2 the source addresses the API accepts it from (empty: any).
