@@ -87,7 +87,7 @@ class RegistrationReviewFixesTest extends TestCase
         $this->reconcile($first, $this->matchingRecord())->assertOk();
         $this->confirm($first, $key)->assertCreated();
 
-        $second = $this->draft(['external_loan_no' => 'OLD-0002']);
+        $second = $this->draft(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
         $this->reconcile($second, $this->matchingRecord())->assertOk();
         $loans = Loan::query()->count();
 

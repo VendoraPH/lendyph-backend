@@ -71,6 +71,9 @@ use PDOException;
  *      that locks the child first: its own row, then its source, because a release of that child needs
  *      `approved` while an edit needs `draft` or `for_review`, and no other
  *      write waits on an editable child's row while holding its source.
+ *      A release then takes its LN- number: the highest LN- row by text
+ *      (locked), then the LN- series row (`loan_number_sequences`,
+ *      LoanAccountNumbers::next()), so releases queue on that row first.
  *      Registering an existing loan (the Add Existing Loan quick entry and
  *      the wizard's Confirm & Save, CRM task LLMP-1) locks the newest loan
  *      here too, with Loan::booted()'s statement, and only then the EXST-

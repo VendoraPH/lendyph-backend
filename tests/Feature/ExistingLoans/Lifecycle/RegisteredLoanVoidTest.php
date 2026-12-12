@@ -363,7 +363,7 @@ class RegisteredLoanVoidTest extends TestCase
     public function test_the_list_totals_leave_a_voided_loan_out(): void
     {
         $voided = $this->registered();
-        $this->registered(['external_loan_no' => 'OLD-0002']);
+        $this->registered(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
 
         $this->assertSame(5440.0, (float) $this->getJson('/api/loans')->assertOk()->json('meta.totals.total_outstanding'), 'setup: both loans owe');
 

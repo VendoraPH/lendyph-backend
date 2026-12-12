@@ -61,11 +61,11 @@ class ExistingLoanNumberRaceTest extends TestCase
         $other->beginTransaction();
         $other->table('loan_number_sequences')->where('prefix', 'EXST')->lockForUpdate()->first();
 
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertStatus(409)->assertExactJson(['message' => ExistingLoanEntry::BUSY]);
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002'])->assertStatus(409)->assertExactJson(['message' => ExistingLoanEntry::BUSY]);
         $this->assertFalse(Loan::query()->where('external_loan_no', 'MCC-0002')->exists());
 
         $other->rollBack();
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
     }
 
     public function test_a_save_beaten_to_the_series_takes_the_number_after_the_one_committed(): void
@@ -84,7 +84,7 @@ class ExistingLoanNumberRaceTest extends TestCase
             $this->onTheOtherConnection(fn () => app(ExistingLoanEntry::class)->store($this->entry(['external_loan_no' => 'OTHER-1', 'borrower_id' => $this->elsewhere->id]), $this->admin));
         });
 
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00003');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00003');
 
         $this->assertTrue($interleaved);
         $this->assertSame('EXST-00002', Loan::query()->where('external_loan_no', 'OTHER-1')->value('loan_account_number'));
@@ -110,8 +110,8 @@ class ExistingLoanNumberRaceTest extends TestCase
 
         $this->assertTrue($interleaved);
         $this->assertSame('EXST-00001', Loan::query()->where('external_loan_no', 'OTHER-1')->value('loan_account_number'));
-        $this->assertSame(1, DB::table('loan_number_sequences')->count());
-        $this->assertSame(2, (int) DB::table('loan_number_sequences')->value('last_number'));
+        $this->assertSame(1, DB::table('loan_number_sequences')->where('prefix', 'EXST')->count());
+        $this->assertSame(2, (int) DB::table('loan_number_sequences')->where('prefix', 'EXST')->value('last_number'));
     }
 
     /** Run `$save` as another request would, on the other connection, committed. */

@@ -85,6 +85,21 @@ class LoanAccountNumberTest extends TestCase
         $this->assertSame(5, (int) DB::table('loan_number_sequences')->where('prefix', 'LN')->value('last_number'));
     }
 
+    public function test_the_migration_starts_the_ln_series_at_the_highest_value_on_file(): void
+    {
+        Loan::factory()->create(['loan_account_number' => 'LN-999999']);
+        Loan::factory()->create(['loan_account_number' => 'LN-1000000']);
+        Loan::factory()->create(['loan_account_number' => 'EXST-99999999']);
+        DB::table('loan_number_sequences')->where('prefix', 'LN')->delete();
+
+        $migration = require database_path('migrations/2026_12_12_100100_start_the_ln_loan_number_series.php');
+        $migration->up();
+        $migration->up();
+
+        $this->assertSame(1, DB::table('loan_number_sequences')->where('prefix', 'LN')->count());
+        $this->assertSame(1000000, (int) DB::table('loan_number_sequences')->where('prefix', 'LN')->value('last_number'));
+    }
+
     public function test_parse_reads_ln_numbers_only(): void
     {
         $this->assertSame(1000000, LoanAccountNumbers::parse('ln-1000000'));

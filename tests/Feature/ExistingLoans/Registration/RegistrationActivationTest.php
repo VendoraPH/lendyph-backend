@@ -90,7 +90,7 @@ class RegistrationActivationTest extends TestCase
 
         // A product rule that changes the replay after the balances were
         // confirmed: the figures no longer agree, so nothing is written.
-        $id = $this->draft(['external_loan_no' => 'OLD-0002']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $this->product->update(['interest_method' => 'diminishing']);
 

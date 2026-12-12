@@ -162,7 +162,7 @@ final class ExistingLoanEntry
         // The save's likely-duplicate check, shown before Save (review M1b).
         $duplicate = PossibleDuplicateLoan::find((int) $validated['borrower_id'], $input->dateReleased, $input->principalCentavos);
 
-        if ($duplicate !== null) {
+        if ($duplicate->isNotEmpty()) {
             $warnings[] = ['field' => PossibleDuplicateLoan::CODE, 'message' => PossibleDuplicateLoan::sentence($duplicate, $input->dateReleased, $input->principalCentavos)];
         }
 
@@ -205,9 +205,10 @@ final class ExistingLoanEntry
                 'status_label' => self::STATUS_WORDS[$period->status] ?? $period->status,
             ], $schedule->periods),
             'warnings' => $warnings,
-            'possible_duplicate' => $duplicate === null ? null : [
+            'possible_duplicate' => $duplicate->isEmpty() ? null : [
                 'code' => PossibleDuplicateLoan::CODE,
-                'display_number' => $duplicate->displayNumber(),
+                'display_number' => PossibleDuplicateLoan::numbers($duplicate)[0],
+                'display_numbers' => PossibleDuplicateLoan::numbers($duplicate),
                 'message' => PossibleDuplicateLoan::sentence($duplicate, $input->dateReleased, $input->principalCentavos),
             ],
         ];
@@ -315,7 +316,7 @@ final class ExistingLoanEntry
         $input = $plan->figures->input;
         $duplicate = PossibleDuplicateLoan::find($member->id, $input->dateReleased, $input->principalCentavos);
 
-        if ($duplicate !== null && ! $saveAnyway) {
+        if ($duplicate->isNotEmpty() && ! $saveAnyway) {
             throw PossibleDuplicateLoan::refusal($duplicate, $input->dateReleased, $input->principalCentavos);
         }
 
@@ -346,7 +347,7 @@ final class ExistingLoanEntry
                 'as_of_date' => $entry['as_of_date'],
                 'principal_balance' => ImportedLoanWriter::pesos($input->balanceCentavos),
                 'interest_balance' => ImportedLoanWriter::pesos($input->interestBalanceCentavos),
-                ...($duplicate === null ? [] : ['saved_beside_possible_duplicate' => $duplicate->displayNumber()]),
+                ...PossibleDuplicateLoan::savedAnyway($duplicate)['values'],
             ],
             description: sprintf(
                 'Existing loan %s%s added for %s (%s): Loan Amount %s, balances as of %s: principal %s, interest %s%s',
@@ -358,7 +359,7 @@ final class ExistingLoanEntry
                 $asOf,
                 Money::format($input->balanceCentavos),
                 Money::format($input->interestBalanceCentavos),
-                $duplicate === null ? '' : "; saved anyway beside possible duplicate {$duplicate->displayNumber()} (same member, date released and amount)",
+                PossibleDuplicateLoan::savedAnyway($duplicate)['words'],
             ),
             userId: $user->id,
         );

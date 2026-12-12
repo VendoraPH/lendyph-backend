@@ -13,15 +13,17 @@ use Illuminate\Support\Facades\DB;
  *
  * release() still locks the highest LN- row by text first, as it always did,
  * so releases queue on it. Then the LN- series row (`loan_number_sequences`,
- * prefix `LN`) is locked FOR UPDATE and moved on to one past the higher of its
- * own last number and that row's value. The first release after this change
- * starts the series from the highest LN- value on file, read as a locking read
- * once (it locks the LN- rows for that one release only).
+ * prefix `LN`, started by a migration from the highest LN- value on file) is
+ * locked FOR UPDATE and moved on to one past the higher of its own last
+ * number and that row's value, so a number written outside release() can't
+ * hold it back. No release ever locks every LN- row.
+ *
+ * A number already on file is skipped, compared by value in any case: another
+ * loan's LN- number, or an imported loan's file Loan No. (`ln-500` is 500), so
+ * two loans never show one number. Only LN- numbers count: an existing loan's
+ * EXST- number never moves it.
  *
  * Inside the release's own transaction, so a rollback takes the number back.
- * Only LN- numbers count: an existing loan's EXST- number never moves it. A
- * number an imported loan's file Loan No. already shows (compared by value,
- * any case: `ln-500` is 500) is skipped, so two loans never show one number.
  */
 final class LoanAccountNumbers
 {
@@ -41,10 +43,11 @@ final class LoanAccountNumbers
     {
         $locked = $highestByText === null ? 0 : (self::parse((string) $highestByText->loan_account_number) ?? 0);
         $row = DB::table(self::TABLE)->where('prefix', self::PREFIX)->lockForUpdate()->first(['id', 'last_number']);
-
-        $number = self::firstFree(max($row === null ? self::highestOnFile() : (int) $row->last_number, $locked) + 1);
+        $number = self::firstFree(max($row === null ? 0 : (int) $row->last_number, $locked) + 1);
 
         if ($row === null) {
+            // Only if the migration's row is gone: the unique index makes a
+            // second first release answer 409 (GeneratedNumberWrite).
             DB::table(self::TABLE)->insert(['prefix' => self::PREFIX, 'last_number' => $number]);
         } else {
             DB::table(self::TABLE)->where('id', $row->id)->update(['last_number' => $number]);
@@ -53,41 +56,44 @@ final class LoanAccountNumbers
         return self::PREFIX.'-'.str_pad((string) $number, self::PAD_LENGTH, '0', STR_PAD_LEFT);
     }
 
-    /** The number in an LN- loan account number; null when it isn't one. */
+    /** The number in an LN- number, in any case and with or without its padding; null when it isn't one. */
     public static function parse(string $value): ?int
     {
         return preg_match('/^'.self::PREFIX.'-(\d{1,15})$/i', trim($value), $parts) === 1 ? (int) $parts[1] : null;
     }
 
-    /** `$number`, or the first one after it that no imported loan's file Loan No. shows. */
-    private static function firstFree(int $number): int
+    /**
+     * Every LN- value on file, as a loan's number or an imported loan's file
+     * Loan No.
+     *
+     * @return array<int, true>
+     */
+    public static function onFile(): array
     {
-        $imported = [];
+        $numbers = [];
 
-        foreach (Loan::query()->where('external_loan_no', 'like', self::PREFIX.'-%')->pluck('external_loan_no') as $value) {
-            $value = self::parse((string) $value);
+        foreach (['loan_account_number', 'external_loan_no'] as $column) {
+            foreach (DB::table('loans')->where($column, 'like', self::PREFIX.'-%')->pluck($column) as $value) {
+                $number = self::parse((string) $value);
 
-            if ($value !== null) {
-                $imported[$value] = true;
+                if ($number !== null) {
+                    $numbers[$number] = true;
+                }
             }
         }
 
-        while (isset($imported[$number])) {
+        return $numbers;
+    }
+
+    /** `$number`, or the first one after it that no loan on file shows. */
+    private static function firstFree(int $number): int
+    {
+        $onFile = self::onFile();
+
+        while (isset($onFile[$number])) {
             $number++;
         }
 
         return $number;
-    }
-
-    /** The highest LN- value on file, as a locking read (the series' first use only). */
-    private static function highestOnFile(): int
-    {
-        $highest = 0;
-
-        foreach (Loan::query()->where('loan_account_number', 'like', self::PREFIX.'-%')->lockForUpdate()->pluck('loan_account_number') as $value) {
-            $highest = max($highest, self::parse((string) $value) ?? 0);
-        }
-
-        return $highest;
     }
 }

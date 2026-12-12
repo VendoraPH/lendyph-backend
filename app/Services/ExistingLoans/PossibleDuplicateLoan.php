@@ -5,6 +5,7 @@ namespace App\Services\ExistingLoans;
 use App\Models\Loan;
 use App\Services\Accounting\Money;
 use App\Services\CsvImport\ImportedLoanWriter;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Carbon;
 
@@ -28,11 +29,16 @@ final class PossibleDuplicateLoan
     /** The request field that saves anyway. */
     public const CONFIRM_FIELD = 'confirm_duplicate';
 
+    /** How many matching loans a sentence names before "and N more". */
+    private const NAMED = 3;
+
     /**
-     * The member's existing or imported loan released on `$dateReleased`
-     * (Y-m-d) for `$principalCentavos`, oldest first, or null.
+     * The member's existing or imported loans released on `$dateReleased`
+     * (Y-m-d) for `$principalCentavos`, oldest first; empty when none.
+     *
+     * @return Collection<int, Loan>
      */
-    public static function find(int $borrowerId, string $dateReleased, int $principalCentavos): ?Loan
+    public static function find(int $borrowerId, string $dateReleased, int $principalCentavos): Collection
     {
         return Loan::query()
             ->where('borrower_id', $borrowerId)
@@ -41,33 +47,94 @@ final class PossibleDuplicateLoan
             ->where(fn ($query) => $query->whereNotNull('external_loan_no')->orWhereNotNull('imported_arrears_baseline'))
             ->where('status', '!=', 'void')
             ->orderBy('id')
-            ->first(['id', ...Loan::DISPLAY_NUMBER_COLUMNS]);
+            ->get(['id', ...Loan::DISPLAY_NUMBER_COLUMNS]);
     }
 
-    /** "This member already has loan EXST-00003, released Jan 15, 2026 for ₱10,000.00. …" */
-    public static function sentence(Loan $match, string $dateReleased, int $principalCentavos): string
+    /**
+     * The matching loans' numbers, each once, oldest first.
+     *
+     * @param  Collection<int, Loan>  $matches
+     * @return list<string>
+     */
+    public static function numbers(Collection $matches): array
+    {
+        return array_values(array_unique($matches->map(fn (Loan $loan): string => (string) $loan->displayNumber())->all()));
+    }
+
+    /**
+     * "This member already has loan EXST-00003, released Jan 15, 2026 for
+     * ₱10,000.00. …", naming every match, or the first three "and N more".
+     *
+     * @param  Collection<int, Loan>  $matches
+     */
+    public static function sentence(Collection $matches, string $dateReleased, int $principalCentavos): string
     {
         return sprintf(
-            'This member already has loan %s, released %s for %s. Check that this is a different loan, or save anyway.',
-            $match->displayNumber(),
+            'This member already has %s %s, released %s for %s. Check that this is a different loan, or save anyway.',
+            $matches->count() === 1 ? 'loan' : 'loans',
+            self::listed($matches),
             Carbon::parse($dateReleased)->format('M j, Y'),
             Money::format($principalCentavos),
         );
     }
 
     /**
-     * The 422 a save answers while the duplicate isn't confirmed:
-     * `{message, code, errors: {possible_duplicate: [message]}, duplicate_of: {display_number}}`.
+     * The matching loans' numbers in words: every one, or the first three
+     * "and N more".
+     *
+     * @param  Collection<int, Loan>  $matches
      */
-    public static function refusal(Loan $match, string $dateReleased, int $principalCentavos): HttpResponseException
+    public static function listed(Collection $matches): string
     {
-        $sentence = self::sentence($match, $dateReleased, $principalCentavos);
+        $numbers = self::numbers($matches);
+        $named = array_slice($numbers, 0, self::NAMED);
+        $more = count($numbers) - count($named);
+
+        return match (true) {
+            $more > 0 => implode(', ', $named)." and {$more} more",
+            count($named) === 1 => $named[0],
+            default => implode(', ', array_slice($named, 0, -1)).' and '.end($named),
+        };
+    }
+
+    /**
+     * What a loan saved anyway records: `new_values` and the description's ending.
+     *
+     * @param  Collection<int, Loan>  $matches
+     * @return array{values: array<string, string>, words: string}
+     */
+    public static function savedAnyway(Collection $matches): array
+    {
+        if ($matches->isEmpty()) {
+            return ['values' => [], 'words' => ''];
+        }
+
+        return [
+            'values' => ['saved_beside_possible_duplicate' => implode(', ', self::numbers($matches))],
+            'words' => sprintf(
+                '; saved anyway beside possible %s %s (same member, date released and amount)',
+                $matches->count() === 1 ? 'duplicate' : 'duplicates',
+                self::listed($matches),
+            ),
+        ];
+    }
+
+    /**
+     * The 422 a save answers while the duplicate isn't confirmed:
+     * `{message, code, errors: {possible_duplicate: [message]}, duplicate_of: {display_number, display_numbers}}`.
+     *
+     * @param  Collection<int, Loan>  $matches
+     */
+    public static function refusal(Collection $matches, string $dateReleased, int $principalCentavos): HttpResponseException
+    {
+        $sentence = self::sentence($matches, $dateReleased, $principalCentavos);
+        $numbers = self::numbers($matches);
 
         return new HttpResponseException(response()->json([
             'message' => $sentence,
             'code' => self::CODE,
             'errors' => [self::CODE => [$sentence]],
-            'duplicate_of' => ['display_number' => $match->displayNumber()],
+            'duplicate_of' => ['display_number' => $numbers[0], 'display_numbers' => $numbers],
         ], 422));
     }
 }

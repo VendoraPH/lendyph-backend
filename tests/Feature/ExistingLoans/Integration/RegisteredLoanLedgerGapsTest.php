@@ -41,11 +41,11 @@ class RegisteredLoanLedgerGapsTest extends TestCase
             $this->admin->id,
         );
 
-        $id = $this->draft(['external_loan_no' => 'OLD-0002']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $inOpening = $this->confirm($id, body: ['in_opening_balances' => true])->assertCreated()->json('data.id');
 
-        $id = $this->draft(['external_loan_no' => 'OLD-0003']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0003', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $posted = $this->confirm($id, body: ['in_opening_balances' => false])->assertCreated()->json('data.id');
 

@@ -38,8 +38,8 @@ class ExistingLoanNumberTest extends TestCase
             'data' => ['id' => $first->json('data.id'), 'display_number' => 'EXST-00001', 'loan_account_number' => 'EXST-00001'],
         ]);
 
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
-        $this->saveEntry(['external_loan_no' => null])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00003');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => null])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00003');
 
         $loan = Loan::query()->findOrFail($first->json('data.id'));
         $this->assertSame('EXST-00001', $loan->loan_account_number);
@@ -56,9 +56,9 @@ class ExistingLoanNumberTest extends TestCase
         $this->assertNull($loan->external_loan_no);
         $this->assertTrue($loan->isImported(), 'the as-of date keeps every imported-loan rule');
 
-        $this->saveEntry(['external_loan_no' => '   '])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => '   '])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
 
-        $this->saveEntry()->assertCreated();
+        $this->saveEntry(['confirm_duplicate' => true])->assertCreated();
         $this->saveEntry(['external_loan_no' => ' mcc-0001 '])
             ->assertUnprocessable()
             ->assertJsonValidationErrors(['external_loan_no' => 'Previous loan no. mcc-0001 is already on file as EXST-00003']);
@@ -86,7 +86,7 @@ class ExistingLoanNumberTest extends TestCase
         $this->withoutExceptionHandling();
 
         try {
-            $this->saveEntry(['external_loan_no' => 'MCC-0002']);
+            $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002']);
             $this->fail('The save should have failed.');
         } catch (RuntimeException $failed) {
             $this->assertSame('billing down', $failed->getMessage());
@@ -108,7 +108,7 @@ class ExistingLoanNumberTest extends TestCase
         $discarded = $this->draft(['external_loan_no' => 'OLD-0002']);
         $this->deleteJson("/api/existing-loans/registrations/{$discarded}")->assertSuccessful();
 
-        $this->assertSame(0, DB::table('loan_number_sequences')->count());
+        $this->assertSame(0, DB::table('loan_number_sequences')->where('prefix', 'EXST')->count());
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00001']);
 
         $this->assertSame('EXST-00001', Loan::query()->findOrFail($this->confirm($draft)->assertCreated()->json('data.id'))->loan_account_number);
@@ -123,7 +123,7 @@ class ExistingLoanNumberTest extends TestCase
 
         $this->saveEntry()->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00002');
 
-        $second = $this->registered(['external_loan_no' => null]);
+        $second = $this->registered(['external_loan_no' => null, 'confirm_duplicate' => true]);
 
         $this->assertSame('EXST-00003', $second->loan_account_number);
         $this->assertNull($second->external_loan_no);
@@ -152,15 +152,15 @@ class ExistingLoanNumberTest extends TestCase
         // loan whose file Loan No. reads like one.
         $this->saveEntry()->assertCreated();
         Loan::query()->where('external_loan_no', 'MCC-0001')->update(['loan_account_number' => 'EXST-00041']);
-        DB::table('loan_number_sequences')->delete();
+        DB::table('loan_number_sequences')->where('prefix', 'EXST')->delete();
 
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00042']);
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00042');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00042');
 
         // An imported loan whose file Loan No. is the next number, written
         // another way (any case, no padding): compared by value, so skipped.
         Loan::query()->where('external_loan_no', 'MCC-0002')->update(['external_loan_no' => 'exst-43']);
-        $this->saveEntry(['external_loan_no' => 'MCC-0003'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00044');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0003'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00044');
         $this->assertSame(44, (int) DB::table('loan_number_sequences')->where('prefix', 'EXST')->value('last_number'));
     }
 
@@ -189,12 +189,12 @@ class ExistingLoanNumberTest extends TestCase
     {
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00001']);
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00001']);
-        $this->assertSame(0, DB::table('loan_number_sequences')->count());
+        $this->assertSame(0, DB::table('loan_number_sequences')->where('prefix', 'EXST')->count());
 
         $this->saveEntry()->assertCreated();
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00002']);
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00002']);
-        $this->assertSame(1, (int) DB::table('loan_number_sequences')->value('last_number'));
+        $this->assertSame(1, (int) DB::table('loan_number_sequences')->where('prefix', 'EXST')->value('last_number'));
     }
 
     public function test_the_next_number_needs_either_forms_permissions_and_a_form_switched_on(): void
@@ -249,7 +249,7 @@ class ExistingLoanNumberTest extends TestCase
     {
         $this->saveEntry()->assertCreated();
         Loan::query()->where('loan_account_number', 'EXST-00001')->update(['loan_account_number' => 'EXST-99999999']);
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated();
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0002'])->assertCreated();
         Loan::query()->where('external_loan_no', 'MCC-0002')->update(['loan_account_number' => 'ZZ-000500']);
 
         $this->assertSame('LN-000001', $this->createReleasedLoan()->fresh()->loan_account_number);
@@ -268,6 +268,6 @@ class ExistingLoanNumberTest extends TestCase
         $second = $this->createReleasedLoan();
         $this->assertSame('LN-000002', $second->fresh()->loan_account_number);
 
-        $this->saveEntry(['external_loan_no' => 'MCC-0009'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00003');
+        $this->saveEntry(['confirm_duplicate' => true, 'external_loan_no' => 'MCC-0009'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00003');
     }
 }
