@@ -157,8 +157,9 @@ class ExistingLoanNumberTest extends TestCase
         $this->getJson('/api/existing-loans/next-number')->assertOk()->assertExactJson(['next' => 'EXST-00042']);
         $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00042');
 
-        // An imported loan whose file Loan No. is the next number: skipped.
-        Loan::query()->where('external_loan_no', 'MCC-0002')->update(['external_loan_no' => 'EXST-00043']);
+        // An imported loan whose file Loan No. is the next number, written
+        // another way (any case, no padding): compared by value, so skipped.
+        Loan::query()->where('external_loan_no', 'MCC-0002')->update(['external_loan_no' => 'exst-43']);
         $this->saveEntry(['external_loan_no' => 'MCC-0003'])->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00044');
         $this->assertSame(44, (int) DB::table('loan_number_sequences')->where('prefix', 'EXST')->value('last_number'));
     }

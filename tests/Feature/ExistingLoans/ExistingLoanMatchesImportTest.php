@@ -82,7 +82,9 @@ class ExistingLoanMatchesImportTest extends TestCase
     {
         $this->actingAs($this->admin);
 
-        $response = $this->postJson('/api/existing-loans', $body)->assertCreated();
+        // The same member, release date and amount as the imported loan: the
+        // likely-duplicate check asks, and this comparison saves anyway.
+        $response = $this->postJson('/api/existing-loans', [...$body, 'confirm_duplicate' => true])->assertCreated();
 
         return Loan::query()->findOrFail($response->json('data.id'));
     }

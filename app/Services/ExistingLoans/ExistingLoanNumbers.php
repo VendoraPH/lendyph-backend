@@ -2,6 +2,7 @@
 
 namespace App\Services\ExistingLoans;
 
+use App\Models\Loan;
 use Illuminate\Support\Facades\DB;
 use LogicException;
 
@@ -17,8 +18,11 @@ use LogicException;
  * ## No number twice, none skipped
  *
  * assign() runs inside the registration's own transaction, at its commit
- * point, and locks the series row (`loan_number_sequences`, prefix `EXST`)
- * FOR UPDATE, so two registrations at the same moment queue on it and the
+ * point. It locks the newest loan row first, with the statement
+ * Loan::booted() takes for the next application number, then the series row
+ * (`loan_number_sequences`, prefix `EXST`) FOR UPDATE, so every path that
+ * numbers a loan locks newest loan, then series (LoanWriteTransaction's lock
+ * order), and two registrations at the same moment queue on them and the
  * second reads what the first committed. A registration that is refused or
  * rolls back takes its number back with it; a draft, a preview or a cancel
  * never asks for one (D3).
@@ -30,7 +34,9 @@ use LogicException;
  *
  * A number already on file, as another loan's number or as an imported
  * loan's Loan No. from the cooperative's records, is skipped, so the loan a
- * registration saves never shows the same number as another loan.
+ * registration saves never shows the same number as another loan. Numbers on
+ * file are compared by their value (parse()), so `exst-43` and `EXST-0043`
+ * both take 43.
  *
  * next() is the form's preview (D4): the number the next registration would
  * get, read plainly, reserving nothing.
@@ -45,15 +51,13 @@ final class ExistingLoanNumbers
 
     private const TABLE = 'loan_number_sequences';
 
-    /** The most numbers already on file one registration steps past. */
-    private const MAX_SKIPS = 1000;
-
     /** The number the next registration would get. Writes and locks nothing. */
     public function next(): string
     {
         $last = DB::table(self::TABLE)->where('prefix', self::PREFIX)->value('last_number');
+        $onFile = $this->onFile();
 
-        return self::format($this->firstFree(($last === null ? $this->highestOnFile() : (int) $last) + 1));
+        return self::format(self::firstFree(($last === null ? self::highest($onFile) : (int) $last) + 1, $onFile));
     }
 
     /**
@@ -68,8 +72,11 @@ final class ExistingLoanNumbers
             throw new LogicException('An existing loan\'s number is given inside its registration\'s transaction, so a rollback takes it back.');
         }
 
+        // Newest loan, then series: the order every numbering path takes.
+        Loan::query()->orderByDesc('id')->lockForUpdate()->first();
         $row = DB::table(self::TABLE)->where('prefix', self::PREFIX)->lockForUpdate()->first(['id', 'last_number']);
-        $number = $this->firstFree(($row === null ? $this->highestOnFile() : (int) $row->last_number) + 1);
+        $onFile = $this->onFile();
+        $number = self::firstFree(($row === null ? self::highest($onFile) : (int) $row->last_number) + 1, $onFile);
 
         if ($row === null) {
             DB::table(self::TABLE)->insert(['prefix' => self::PREFIX, 'last_number' => $number]);
@@ -96,34 +103,47 @@ final class ExistingLoanNumbers
         return (int) $parts[1];
     }
 
-    /** The highest EXST- number on file, as a loan's number or a file's Loan No.; 0 when none. */
-    private function highestOnFile(): int
+    /**
+     * Every EXST- number on file, by value, as a loan's number or a file's
+     * Loan No.
+     *
+     * @return array<int, true>
+     */
+    private function onFile(): array
     {
-        $highest = 0;
+        $numbers = [];
 
         foreach (['loan_account_number', 'external_loan_no'] as $column) {
             foreach (DB::table('loans')->where($column, 'like', self::PREFIX.'-%')->pluck($column) as $value) {
-                $highest = max($highest, self::parse((string) $value) ?? 0);
+                $number = self::parse((string) $value);
+
+                if ($number !== null) {
+                    $numbers[$number] = true;
+                }
             }
         }
 
-        return $highest;
+        return $numbers;
     }
 
-    /** `$number`, or the first one after it that no loan on file is shown by. */
-    private function firstFree(int $number): int
+    /** @param  array<int, true>  $onFile */
+    private static function highest(array $onFile): int
     {
-        for ($skips = 0; $skips < self::MAX_SKIPS && $this->onFile(self::format($number)); $skips++) {
+        return $onFile === [] ? 0 : max(array_keys($onFile));
+    }
+
+    /**
+     * `$number`, or the first one after it that no loan on file is shown by.
+     * Every number on file is in `$onFile`, so this never answers a taken one.
+     *
+     * @param  array<int, true>  $onFile
+     */
+    private static function firstFree(int $number, array $onFile): int
+    {
+        while (isset($onFile[$number])) {
             $number++;
         }
 
         return $number;
-    }
-
-    private function onFile(string $formatted): bool
-    {
-        return DB::table('loans')
-            ->where(fn ($query) => $query->where('loan_account_number', $formatted)->orWhere('external_loan_no', $formatted))
-            ->exists();
     }
 }

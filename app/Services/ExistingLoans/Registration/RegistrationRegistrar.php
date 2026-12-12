@@ -21,6 +21,7 @@ use App\Services\CollateralAttacher;
 use App\Services\CsvImport\ImportedLoanWriter;
 use App\Services\ExistingLoans\ExistingLoanNumbers;
 use App\Services\ExistingLoans\LoanNumberDuplicates;
+use App\Services\ExistingLoans\PossibleDuplicateLoan;
 use Carbon\Carbon;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
@@ -86,6 +87,12 @@ final class RegistrationRegistrar
     public const CODE_MEMBER_CHANGED = 'registration_member_changed';
 
     public const CODE_NOT_A_DRAFT = 'registration_not_a_draft';
+
+    /**
+     * Step 2's stored acknowledgement of a likely duplicate: the number of the
+     * loan "Save anyway" was chosen beside, or null (PossibleDuplicateLoan).
+     */
+    public const DUPLICATE_CONFIRMED = 'duplicate_confirmed';
 
     /** The step-2 fields that change the schedule the engine makes. */
     private const SCHEDULE_FIELDS = ['loan_product_id', 'principal_amount', 'interest_rate', 'term', 'frequency', 'date_released', 'first_payment_date', 'scb_amount'];
@@ -163,6 +170,11 @@ final class RegistrationRegistrar
 
                 case 'details':
                     $details = $this->details($validated, $user);
+                    $details[self::DUPLICATE_CONFIRMED] = $this->checkDuplicate(
+                        $registration->borrower_id === null ? null : (int) $registration->borrower_id,
+                        $details,
+                        (bool) ($validated[PossibleDuplicateLoan::CONFIRM_FIELD] ?? false),
+                    );
                     $previous = $payload['details'] ?? null;
                     $payload['details'] = $details;
                     $columns = ['as_of_date' => $details['as_of_date']];
@@ -375,7 +387,7 @@ final class RegistrationRegistrar
      *
      * @throws ValidationException|HttpResponseException
      */
-    public function register(ExistingLoanRegistration $registration, string $idempotencyKey, ?bool $inOpeningBalances, User $user): array
+    public function register(ExistingLoanRegistration $registration, string $idempotencyKey, ?bool $inOpeningBalances, User $user, bool $confirmDuplicate = false): array
     {
         if ($registration->status === ExistingLoanRegistration::STATUS_DISCARDED) {
             throw ValidationException::withMessages(['status' => [self::DISCARDED]]);
@@ -392,10 +404,10 @@ final class RegistrationRegistrar
         $collateralIds = RegistrationSecurity::ids($registration->payload['details']['collateral_ids'] ?? []);
 
         try {
-            return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds): array {
+            return MemberLock::whileHeld($memberId, function () use ($registration, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds, $confirmDuplicate): array {
                 try {
                     return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): array => RegistrationTransaction::run(
-                        fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds),
+                        fn (): array => $this->registerLocked($registration->id, $idempotencyKey, $inOpeningBalances, $user, $memberId, $branchId, $collateralIds, $confirmDuplicate),
                     ));
                 } catch (ValidationException $refused) {
                     $errors = $refused->errors();
@@ -438,7 +450,7 @@ final class RegistrationRegistrar
      * @param  list<int>  $collateralIds  the draft's collateral, read before the transaction
      * @return array{loan: Loan, replayed: bool}
      */
-    private function registerLocked(int $registrationId, string $key, ?bool $inOpeningBalances, User $user, int $memberId, int $branchId, array $collateralIds): array
+    private function registerLocked(int $registrationId, string $key, ?bool $inOpeningBalances, User $user, int $memberId, int $branchId, array $collateralIds, bool $confirmDuplicate): array
     {
         $collaterals = CollateralAttacher::lock($collateralIds);
         $registration = ExistingLoanRegistration::query()->whereKey($registrationId)->lockForUpdate()->firstOrFail();
@@ -483,6 +495,9 @@ final class RegistrationRegistrar
         }
 
         $plan = $this->planner->plan($registration, $user, writing: true);
+        // Again under the member's lock: a likely duplicate saved since step 2
+        // asks again, unless step 2 confirmed that same loan (review M1b).
+        $duplicate = $this->confirmedDuplicate($memberId, $plan->details, $confirmDuplicate);
         $openingRefusal = $this->openingPosition->refusal($inOpeningBalances, $plan->releaseDate());
 
         if ($openingRefusal !== null) {
@@ -546,7 +561,7 @@ final class RegistrationRegistrar
             'updated_by' => $user->id,
         ])->save();
 
-        $this->audit($loan, $member, $plan, $replay['figures'], $journal !== null, $user, $now);
+        $this->audit($loan, $member, $plan, $replay['figures'], $journal !== null, $user, $now, $duplicate);
 
         // The registered loan opens exactly at the confirmed position (§3.4).
         if (! self::sameFigures($this->replay->figures($loan), (array) $registration->confirmed_figures)) {
@@ -554,6 +569,61 @@ final class RegistrationRegistrar
         }
 
         return ['loan' => $loan, 'replayed' => false];
+    }
+
+    /**
+     * Step 2's likely-duplicate check: null when the member has no existing
+     * or imported loan released that day for that amount; the matching loan's
+     * number when "Save anyway" was chosen; otherwise the 422 asking to
+     * confirm (PossibleDuplicateLoan).
+     *
+     * @param  array<string, mixed>  $details  details() as stored
+     *
+     * @throws HttpResponseException
+     */
+    private function checkDuplicate(?int $memberId, array $details, bool $confirmed): ?string
+    {
+        if ($memberId === null) {
+            return null;
+        }
+
+        $principal = (int) Money::toCentavos((string) $details['principal_amount']);
+        $match = PossibleDuplicateLoan::find($memberId, (string) $details['date_released'], $principal);
+
+        if ($match === null) {
+            return null;
+        }
+
+        if (! $confirmed) {
+            throw PossibleDuplicateLoan::refusal($match, (string) $details['date_released'], $principal);
+        }
+
+        return $match->displayNumber();
+    }
+
+    /**
+     * Confirm & Save's likely-duplicate check, under the member's lock: the
+     * matching loan, when the save goes ahead beside one; the 422 when it
+     * wasn't confirmed, on this request or at step 2 for that same loan.
+     *
+     * @param  array<string, mixed>  $details
+     *
+     * @throws HttpResponseException
+     */
+    private function confirmedDuplicate(int $memberId, array $details, bool $confirmed): ?Loan
+    {
+        $principal = (int) Money::toCentavos((string) $details['principal_amount']);
+        $match = PossibleDuplicateLoan::find($memberId, (string) $details['date_released'], $principal);
+
+        if ($match === null) {
+            return null;
+        }
+
+        if (! $confirmed && ($details[self::DUPLICATE_CONFIRMED] ?? null) !== $match->displayNumber()) {
+            throw PossibleDuplicateLoan::refusal($match, (string) $details['date_released'], $principal);
+        }
+
+        return $match;
     }
 
     /**
@@ -1070,7 +1140,7 @@ final class RegistrationRegistrar
      *
      * @param  array<string, string|null>  $figures
      */
-    private function audit(Loan $loan, Borrower $member, RegistrationPlan $plan, array $figures, bool $posted, User $user, Carbon $now): void
+    private function audit(Loan $loan, Borrower $member, RegistrationPlan $plan, array $figures, bool $posted, User $user, Carbon $now, ?Loan $duplicate): void
     {
         $count = static fn (int $n, string $one, string $many): string => number_format($n).' '.($n === 1 ? $one : $many);
         $pesos = static fn (?string $value): string => Money::format((int) Money::toCentavos((string) ($value ?? '0')));
@@ -1103,9 +1173,10 @@ final class RegistrationRegistrar
                 'co_makers' => count($plan->coMakerIds()),
                 'collaterals' => count($plan->collateralIds()),
                 'opening_position_posted' => $posted,
+                ...($duplicate === null ? [] : ['saved_beside_possible_duplicate' => $duplicate->displayNumber()]),
             ],
             description: sprintf(
-                'Existing loan %s%s registered for %s (%s) by %s, entered %s; originally released %s; Loan Amount %s, deductions %s, net proceeds %s; balances as of %s: Principal Balance %s, unpaid interest %s, unpaid penalty %s, insurance premium owed %s, Total Outstanding %s; %s, %s, %s, %s.',
+                'Existing loan %s%s registered for %s (%s) by %s, entered %s; originally released %s; Loan Amount %s, deductions %s, net proceeds %s; balances as of %s: Principal Balance %s, unpaid interest %s, unpaid penalty %s, insurance premium owed %s, Total Outstanding %s; %s, %s, %s, %s%s.',
                 $loan->displayNumber(),
                 $loan->external_loan_no === null ? '' : " (previous loan no. {$loan->external_loan_no})",
                 $member->full_name,
@@ -1126,6 +1197,7 @@ final class RegistrationRegistrar
                 $count(count($plan->penalties), 'past penalty', 'past penalties'),
                 $count(count($plan->fees), 'fee', 'fees'),
                 $count($adjustments, 'adjustment', 'adjustments'),
+                $duplicate === null ? '' : "; saved anyway beside possible duplicate {$duplicate->displayNumber()} (same member, date released and amount)",
             ),
             userId: $user->id,
         );

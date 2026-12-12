@@ -72,6 +72,10 @@ trait BuildsExistingLoans
             'as_of_date' => '2026-12-09',
             'principal_balance' => '1666.70',
             'interest_balance' => '300.00',
+            // Fixtures save several loans of the same figures for one member,
+            // so they confirm a likely duplicate; ExistingLoanSaveGuardsTest
+            // covers the warning itself (CRM task LLMP-1 review, M1b).
+            'confirm_duplicate' => true,
         ], $overrides);
     }
 

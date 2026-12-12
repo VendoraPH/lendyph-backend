@@ -44,6 +44,9 @@ trait BuildsRegistrations
             'date_released' => '2026-01-15',
             'as_of_date' => '2026-12-09',
             'purpose' => 'Store capital',
+            // As BuildsExistingLoans::entry(): fixtures confirm a likely
+            // duplicate; ExistingLoanSaveGuardsTest covers the warning.
+            'confirm_duplicate' => true,
         ], $overrides);
     }
 

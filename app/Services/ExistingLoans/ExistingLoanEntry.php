@@ -25,6 +25,9 @@ use App\Services\CsvImport\RowNote;
 use App\Services\LoanService;
 use App\Services\LoanTermSchedule;
 use App\Services\LoanWriteTransaction;
+use Closure;
+use Illuminate\Database\UniqueConstraintViolationException;
+use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Carbon;
 use Illuminate\Validation\ValidationException;
 use Throwable;
@@ -53,7 +56,11 @@ final class ExistingLoanEntry
 {
     public const FULLY_PAID = 'This loan is fully paid. Only loans with a balance can be added.';
 
+    /** A collision on the previous loan no.'s unique index. */
     public const CONFLICT = 'Another loan with this previous loan no. was saved at the same moment. Reload and check the loan before trying again.';
+
+    /** Any other save at the same moment: a lock wait, a deadlock, the EXST- series (review L2). */
+    public const BUSY = 'Another existing loan was being saved at the same moment. Try again.';
 
     /** The unique index a racing save with the same Loan No. hits. */
     private const LOAN_NO_INDEX = 'loans_external_loan_no_unique';
@@ -151,6 +158,13 @@ final class ExistingLoanEntry
         $principalPaid = $input->principalCentavos - $input->balanceCentavos;
         $interestPaid = $input->interestCentavos - $input->interestBalanceCentavos;
         $totalDeductions = $plan->totalDeductions();
+        $warnings = $this->warnings($plan, $entry['maturity_from_terms']);
+        // The save's likely-duplicate check, shown before Save (review M1b).
+        $duplicate = PossibleDuplicateLoan::find((int) $validated['borrower_id'], $input->dateReleased, $input->principalCentavos);
+
+        if ($duplicate !== null) {
+            $warnings[] = ['field' => PossibleDuplicateLoan::CODE, 'message' => PossibleDuplicateLoan::sentence($duplicate, $input->dateReleased, $input->principalCentavos)];
+        }
 
         return [
             'interest_method' => $input->interestMethod,
@@ -190,7 +204,12 @@ final class ExistingLoanEntry
                 'status' => $period->status,
                 'status_label' => self::STATUS_WORDS[$period->status] ?? $period->status,
             ], $schedule->periods),
-            'warnings' => $this->warnings($plan, $entry['maturity_from_terms']),
+            'warnings' => $warnings,
+            'possible_duplicate' => $duplicate === null ? null : [
+                'code' => PossibleDuplicateLoan::CODE,
+                'display_number' => $duplicate->displayNumber(),
+                'message' => PossibleDuplicateLoan::sentence($duplicate, $input->dateReleased, $input->principalCentavos),
+            ],
         ];
     }
 
@@ -201,34 +220,76 @@ final class ExistingLoanEntry
      *
      * @param  array<string, mixed>  $validated  ExistingLoanRequest's
      *
-     * @throws ValidationException
+     * @throws ValidationException|HttpResponseException
      */
     public function store(array $validated, User $user): Loan
     {
+        return $this->holding($validated, $user, fn (Closure $write): Loan => LoanWriteTransaction::run($write, conflictMessage: self::BUSY));
+    }
+
+    /**
+     * store() with an Idempotency-Key (review M1a): `$transaction` opens the
+     * key's transaction (IdempotentWrite::run()) and runs the write it is
+     * given inside it, holding the member's and branch's locks, so the key and
+     * the loan commit together or not at all.
+     *
+     * @template TResult
+     *
+     * @param  array<string, mixed>  $validated  ExistingLoanRequest's
+     * @param  Closure(Closure(): Loan): TResult  $transaction
+     * @return TResult
+     *
+     * @throws ValidationException|HttpResponseException
+     */
+    public function storeWithin(array $validated, User $user, Closure $transaction): mixed
+    {
+        return $this->holding($validated, $user, $transaction);
+    }
+
+    /**
+     * The checks before any lock, then the member's and branch's locks around
+     * `$transaction`, which runs the write. A collision on the previous loan
+     * no.'s unique index answers CONFLICT; any other concurrency error, BUSY.
+     *
+     * @template TResult
+     *
+     * @param  array<string, mixed>  $validated
+     * @param  Closure(Closure(): Loan): TResult  $transaction
+     * @return TResult
+     */
+    private function holding(array $validated, User $user, Closure $transaction): mixed
+    {
         $entry = $this->prepare($validated, $user);
         $memberId = (int) $validated['borrower_id'];
+        $saveAnyway = (bool) ($validated[PossibleDuplicateLoan::CONFIRM_FIELD] ?? false);
 
-        return MemberLock::whileHeld($memberId, function () use ($entry, $memberId, $user): Loan {
-            $branchId = (int) Borrower::query()->whereKey($memberId)->value('branch_id');
+        try {
+            return MemberLock::whileHeld($memberId, function () use ($entry, $memberId, $user, $saveAnyway, $transaction): mixed {
+                $branchId = (int) Borrower::query()->whereKey($memberId)->value('branch_id');
 
-            try {
-                return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): Loan => LoanWriteTransaction::run(
-                    fn (): Loan => $this->write($entry, $memberId, $branchId, $user),
-                    racedUniqueIndex: self::LOAN_NO_INDEX,
-                    conflictMessage: self::CONFLICT,
-                ));
-            } catch (ValidationException $refused) {
-                // The branch guard answers on `branch`; this form's member
-                // field is where its branch is chosen.
-                $errors = $refused->errors();
+                try {
+                    return $this->branches->whileTakingNew($branchId, BranchWriteGuard::LOANS, fn (): mixed => $transaction(
+                        fn (): Loan => $this->write($entry, $memberId, $branchId, $user, $saveAnyway),
+                    ));
+                } catch (ValidationException $refused) {
+                    // The branch guard answers on `branch`; this form's member
+                    // field is where its branch is chosen.
+                    $errors = $refused->errors();
 
-                if (isset($errors['branch'])) {
-                    throw ValidationException::withMessages(['borrower_id' => $errors['branch']]);
+                    if (isset($errors['branch'])) {
+                        throw ValidationException::withMessages(['borrower_id' => $errors['branch']]);
+                    }
+
+                    throw $refused;
                 }
-
-                throw $refused;
+            });
+        } catch (UniqueConstraintViolationException $raced) {
+            if ($raced->index !== self::LOAN_NO_INDEX) {
+                throw $raced;
             }
-        });
+
+            throw LoanWriteTransaction::conflict(self::CONFLICT);
+        }
     }
 
     /**
@@ -237,7 +298,7 @@ final class ExistingLoanEntry
      *
      * @param  array{plan: ImportedLoanPlan, as_of_date: string}  $entry
      */
-    private function write(array $entry, int $memberId, int $branchId, User $user): Loan
+    private function write(array $entry, int $memberId, int $branchId, User $user, bool $saveAnyway): Loan
     {
         $member = Borrower::query()->whereKey($memberId)->lockForUpdate()
             ->first(['id', 'first_name', 'middle_name', 'last_name', 'suffix', 'borrower_code', 'status', 'branch_id']);
@@ -248,6 +309,15 @@ final class ExistingLoanEntry
 
         $plan = $entry['plan'];
         LoanNumberDuplicates::refuse($plan->figures->loanNo, $user);
+
+        // Under the member's lock, so two saves of the same loan can't both
+        // miss each other (review M1b).
+        $input = $plan->figures->input;
+        $duplicate = PossibleDuplicateLoan::find($member->id, $input->dateReleased, $input->principalCentavos);
+
+        if ($duplicate !== null && ! $saveAnyway) {
+            throw PossibleDuplicateLoan::refusal($duplicate, $input->dateReleased, $input->principalCentavos);
+        }
 
         // The commit point: every refusal is behind, so the number is used only
         // by a save that commits (a rollback takes it back).
@@ -262,7 +332,6 @@ final class ExistingLoanEntry
             loanAccountNumber: $number,
         ));
 
-        $input = $plan->figures->input;
         $asOf = Carbon::parse($entry['as_of_date'])->format('M j, Y');
         $display = (string) $loan->displayNumber();
 
@@ -277,9 +346,10 @@ final class ExistingLoanEntry
                 'as_of_date' => $entry['as_of_date'],
                 'principal_balance' => ImportedLoanWriter::pesos($input->balanceCentavos),
                 'interest_balance' => ImportedLoanWriter::pesos($input->interestBalanceCentavos),
+                ...($duplicate === null ? [] : ['saved_beside_possible_duplicate' => $duplicate->displayNumber()]),
             ],
             description: sprintf(
-                'Existing loan %s%s added for %s (%s): Loan Amount %s, balances as of %s: principal %s, interest %s',
+                'Existing loan %s%s added for %s (%s): Loan Amount %s, balances as of %s: principal %s, interest %s%s',
                 $display,
                 $loan->external_loan_no === null ? '' : " (previous loan no. {$loan->external_loan_no})",
                 $member->full_name,
@@ -288,6 +358,7 @@ final class ExistingLoanEntry
                 $asOf,
                 Money::format($input->balanceCentavos),
                 Money::format($input->interestBalanceCentavos),
+                $duplicate === null ? '' : "; saved anyway beside possible duplicate {$duplicate->displayNumber()} (same member, date released and amount)",
             ),
             userId: $user->id,
         );

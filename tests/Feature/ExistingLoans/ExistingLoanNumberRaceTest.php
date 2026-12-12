@@ -27,6 +27,9 @@ class ExistingLoanNumberRaceTest extends TestCase
 
     private const OTHER_CONNECTION = 'existing_loan_number_race';
 
+    /** ExistingLoanNumbers::assign()'s first lock: the newest loan, as Loan::booted() takes it (review L1). */
+    private const NEWEST_LOAN_LOCK = 'from `loans` order by `id` desc limit 1 for update';
+
     /** A member in another branch: saves in one branch queue on its lock (BranchWriteGuard) before the series. */
     private Borrower $elsewhere;
 
@@ -58,7 +61,7 @@ class ExistingLoanNumberRaceTest extends TestCase
         $other->beginTransaction();
         $other->table('loan_number_sequences')->where('prefix', 'EXST')->lockForUpdate()->first();
 
-        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertStatus(409)->assertExactJson(['message' => ExistingLoanEntry::CONFLICT]);
+        $this->saveEntry(['external_loan_no' => 'MCC-0002'])->assertStatus(409)->assertExactJson(['message' => ExistingLoanEntry::BUSY]);
         $this->assertFalse(Loan::query()->where('external_loan_no', 'MCC-0002')->exists());
 
         $other->rollBack();
@@ -70,10 +73,10 @@ class ExistingLoanNumberRaceTest extends TestCase
         $this->saveEntry()->assertCreated()->assertJsonPath('data.loan_account_number', 'EXST-00001');
         $interleaved = false;
 
-        // Right before this save locks the series, another registration
+        // Right before this save locks the newest loan, then the series, another registration
         // commits the next number on the other connection, through the same code.
         DB::connection()->beforeExecuting(function (string $query) use (&$interleaved): void {
-            if ($interleaved || ! str_contains($query, 'from `loan_number_sequences`') || ! str_contains($query, 'for update')) {
+            if ($interleaved || ! str_contains($query, self::NEWEST_LOAN_LOCK)) {
                 return;
             }
 
@@ -95,7 +98,7 @@ class ExistingLoanNumberRaceTest extends TestCase
         // The series row doesn't exist yet: another first registration
         // starts it and commits while this one is about to.
         DB::connection()->beforeExecuting(function (string $query) use (&$interleaved): void {
-            if ($interleaved || ! str_contains($query, 'from `loan_number_sequences`') || ! str_contains($query, 'for update')) {
+            if ($interleaved || ! str_contains($query, self::NEWEST_LOAN_LOCK)) {
                 return;
             }
 

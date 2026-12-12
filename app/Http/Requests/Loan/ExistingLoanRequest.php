@@ -11,6 +11,7 @@ use App\Rules\NotAFormerMember;
 use App\Services\Accounting\Money;
 use App\Services\Branches\BranchWriteGuard;
 use App\Services\CsvImport\LoanRowNormalizer;
+use App\Services\ExistingLoans\PossibleDuplicateLoan;
 use App\Support\WholeNumberId;
 use Closure;
 use Illuminate\Auth\Access\AuthorizationException;
@@ -142,6 +143,8 @@ class ExistingLoanRequest extends FormRequest
             'as_of_date' => ['required', 'date', 'date_format:Y-m-d', 'after_or_equal:date_released', 'before_or_equal:today'],
             'principal_balance' => ['required', ...$money, 'min:0', 'lte:principal_amount'],
             'interest_balance' => ['required', ...$money, 'min:0'],
+            // "Save anyway" beside a likely duplicate (PossibleDuplicateLoan).
+            PossibleDuplicateLoan::CONFIRM_FIELD => ['sometimes', 'boolean'],
         ];
     }
 
@@ -196,6 +199,7 @@ class ExistingLoanRequest extends FormRequest
             'principal_balance.required' => 'Enter the principal balance as of that date.',
             'principal_balance.lte' => 'The principal balance can\'t be more than the loan amount.',
             'interest_balance.required' => 'Enter the interest balance as of that date.',
+            PossibleDuplicateLoan::CONFIRM_FIELD.'.boolean' => 'Say yes or no to saving beside the possible duplicate.',
         ];
 
         foreach (self::MONEY_FIELDS as $field => $words) {
