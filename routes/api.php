@@ -48,6 +48,7 @@ use App\Http\Controllers\Api\LoanLedgerController;
 use App\Http\Controllers\Api\LoanPrintLogController;
 use App\Http\Controllers\Api\LoanProductController;
 use App\Http\Controllers\Api\MenuVisibilityController;
+use App\Http\Controllers\Api\ModulesController;
 use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\PromissoryNoteController;
 use App\Http\Controllers\Api\PublicReceiptController;
@@ -61,6 +62,8 @@ use App\Http\Controllers\Api\ShareCapitalPledgeController;
 use App\Http\Controllers\Api\StaffController;
 use App\Http\Controllers\Api\UsageController;
 use App\Http\Controllers\Api\UserController;
+use App\Http\Controllers\Api\VendorSettingsApiController;
+use App\Http\Controllers\Api\VendorSettingsLinkController;
 use App\Http\Controllers\Api\VendorUsageFeedController;
 use App\Http\Controllers\Api\VendorUsageSettingsController;
 use App\Http\Middleware\AllowAuthOrSubmissionToken;
@@ -72,6 +75,9 @@ use App\Http\Middleware\OptionalSanctumAuth;
 use App\Http\Middleware\ReceiptShare\EnsureReceiptShareLinksEnabled;
 use App\Http\Middleware\ReceiptShare\PublicReceiptHeaders;
 use App\Http\Middleware\RequirePasswordChange;
+use App\Http\Middleware\VendorSettings\EnsureVendorSettingsEnabled;
+use App\Http\Middleware\VendorSettings\EnsureVendorSettingsLinkOn;
+use App\Http\Middleware\VendorSettings\EnsureVendorSettingsToken;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageAddressAllowed;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageEnabled;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageFeedEnabled;
@@ -197,6 +203,23 @@ Route::prefix('vendor-usage/v1')
         Route::get('/events', [VendorUsageFeedController::class, 'events'])->name('events');
         Route::get('/daily-totals', [VendorUsageFeedController::class, 'dailyTotals'])->name('daily-totals');
         Route::get('/key', [VendorUsageFeedController::class, 'key'])->name('key');
+    });
+
+/*
+ * The Vendora Settings Link's channel v1 (contract §2), OUTSIDE the staff
+ * group: Vendora's CRM reads and changes this site's settings with its `vs_`
+ * settings token, which is no Sanctum token, so it opens no other route, and
+ * staff, member and usage tokens open none of these. In order: both switches
+ * (404, ahead of the limiter, bootstrap/app.php), the `vendor-settings`
+ * limiter (VendorSettingsServiceProvider; the shared `api` limiter skips
+ * `vendor-settings.*`), then the token (401) and the allow-list (403).
+ */
+Route::prefix('vendor-settings/v1')
+    ->name('vendor-settings.')
+    ->middleware([EnsureVendorSettingsLinkOn::class, 'throttle:vendor-settings', EnsureVendorSettingsToken::class])
+    ->group(function (): void {
+        Route::get('/settings', [VendorSettingsApiController::class, 'show'])->name('show');
+        Route::patch('/settings', [VendorSettingsApiController::class, 'update'])->name('update');
     });
 
 // Protected routes
@@ -965,6 +988,21 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
         Route::get('/billed-events', [VendorUsageSettingsController::class, 'billedEvents']);
         Route::get('/export', [VendorUsageSettingsController::class, 'export']);
     });
+
+    // Settings → Vendora Link → Settings Link (Vendora Settings Link,
+    // contract §6): `vendor_settings:manage` (super_admin only) on every
+    // route, and the Menu Visibility administrator override for changes (in
+    // the controller). 404 while VENDOR_SETTINGS_ENABLED is off.
+    Route::middleware(EnsureVendorSettingsEnabled::class)->prefix('settings/vendor-settings')->group(function (): void {
+        Route::get('', [VendorSettingsLinkController::class, 'show']);
+        Route::put('', [VendorSettingsLinkController::class, 'update']);
+        Route::post('/token', [VendorSettingsLinkController::class, 'issueToken']);
+        Route::delete('/token', [VendorSettingsLinkController::class, 'revokeToken']);
+    });
+
+    // The runtime feature switches for the frontend (Vendora Settings Link,
+    // contract §2): any signed-in staff user.
+    Route::get('/modules', ModulesController::class);
 
     // Branding (organization logo + identity printed on reports and documents)
     Route::get('/settings/branding', [BrandingController::class, 'show']);

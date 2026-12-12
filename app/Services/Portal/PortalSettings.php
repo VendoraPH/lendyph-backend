@@ -3,6 +3,7 @@
 namespace App\Services\Portal;
 
 use App\Models\PortalSetting;
+use App\Models\User;
 use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Reminders\Api\DeploymentMode;
 use App\Services\Reminders\Drivers\DriverResolver;
@@ -51,6 +52,38 @@ final class PortalSettings
     public function enabled(): bool
     {
         return $this->current()->enabled;
+    }
+
+    /**
+     * Save Settings → Member Portal's validated values
+     * (UpdatePortalSettingsRequest): `features` merged into the stored
+     * switches, the lists kept in order. A save that changes nothing writes
+     * nothing; PortalSetting's own audit rows record the rest. The settings
+     * page and Vendora CRM's settings channel both save through here.
+     *
+     * @param  array<string, mixed>  $changes
+     */
+    public function save(array $changes, User $by): PortalSetting
+    {
+        $settings = $this->current();
+
+        if (array_key_exists('features', $changes)) {
+            $changes['features'] = [...$this->features($settings), ...array_map(fn ($on) => (bool) $on, $changes['features'])];
+        }
+
+        foreach (['dashboard_cards', 'withdrawal_methods'] as $list) {
+            if (array_key_exists($list, $changes)) {
+                $changes[$list] = array_values($changes[$list]);
+            }
+        }
+
+        $settings->fill($changes);
+
+        if ($settings->isDirty(array_keys($changes))) {
+            $settings->forceFill(['updated_by' => $by->getKey()])->save();
+        }
+
+        return $settings;
     }
 
     /**

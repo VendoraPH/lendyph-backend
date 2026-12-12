@@ -11,7 +11,6 @@ use App\Services\BranchAccess;
 use Illuminate\Auth\Access\AuthorizationException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\DB;
 use OpenApi\Attributes as OA;
 
 /**
@@ -70,20 +69,7 @@ class DashboardSettingsController extends Controller
     )]
     public function update(UpdateDashboardSettingsRequest $request): JsonResponse
     {
-        $values = DashboardSetting::normalised($request->validated());
-        DashboardSetting::current();
-
-        $settings = DB::transaction(function () use ($values, $request): DashboardSetting {
-            $row = DashboardSetting::query()->whereKey(DashboardSetting::ROW_ID)->lockForUpdate()->firstOrFail();
-            $row->fill($values);
-
-            if ($row->isDirty(array_keys($values))) {
-                $row->updated_by = $request->user()->id;
-                $row->save();
-            }
-
-            return $row;
-        });
+        $settings = DashboardSetting::saveThresholds($request->validated(), $request->user());
 
         return response()->json([
             'success' => true,

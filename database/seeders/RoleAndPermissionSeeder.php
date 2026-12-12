@@ -126,15 +126,17 @@ class RoleAndPermissionSeeder extends Seeder
     public const CHAIR_ONLY_PERMISSIONS = ['loans:edit_in_approval'];
 
     /**
-     * Held by super_admin alone (CRM sales wave S4, S4-L10): Settings →
-     * Vendora Billing Link, Vendora's own billing feed. Not admin, so the
-     * admin sync below leaves it out, and an admin can't grant it on
-     * (RolePermissionGrants). Mirrors
-     * 2026_12_10_100200_add_vendor_usage_manage_permission.
+     * Held by super_admin alone: Settings → Vendora Billing Link, Vendora's
+     * own billing feed (CRM sales wave S4, S4-L10), and Settings → Vendora
+     * Link → Settings Link, the CRM's settings channel (contract §2). Not
+     * admin, so the admin sync below leaves them out, and an admin can't grant
+     * them on (RolePermissionGrants). Mirrors
+     * 2026_12_10_100200_add_vendor_usage_manage_permission and
+     * 2026_12_12_200400_add_vendor_settings_manage_permission.
      *
      * @var list<string>
      */
-    public const SUPER_ADMIN_ONLY_PERMISSIONS = ['vendor_usage:manage'];
+    public const SUPER_ADMIN_ONLY_PERMISSIONS = ['vendor_usage:manage', 'vendor_settings:manage'];
 
     /**
      * Seeding writes no audit rows: a fresh database's roles are the baseline,
@@ -338,6 +340,13 @@ class RoleAndPermissionSeeder extends Seeder
             // 2026_12_10_100200_add_vendor_usage_manage_permission, which
             // grants it on the already-migrated deployments.
             'vendor_usage:manage',
+
+            // Settings → Vendora Link → Settings Link (Vendora Settings Link,
+            // contract §2), which also needs the administrator override
+            // password. super_admin only (self::SUPER_ADMIN_ONLY_PERMISSIONS).
+            // Mirrors 2026_12_12_200400_add_vendor_settings_manage_permission,
+            // which grants it on the already-migrated deployments.
+            'vendor_settings:manage',
 
             // Phase 6: self::PHASE6_PERMISSIONS (AMLA, executive dashboard,
             // branches, member transfer, inter-branch transfers, loan

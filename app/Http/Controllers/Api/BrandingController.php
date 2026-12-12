@@ -3,6 +3,7 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Http\Requests\Branding\UpdateBrandingRequest;
 use App\Models\BrandingSetting;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -155,20 +156,12 @@ class BrandingController extends Controller
             new OA\Response(response: 422, description: 'Validation error'),
         ],
     )]
-    public function update(Request $request): JsonResponse
+    public function update(UpdateBrandingRequest $request): JsonResponse
     {
-        $this->authorize('settings:update');
-
-        $validated = $request->validate([
-            'organization_name' => ['nullable', 'string', 'max:255'],
-            'organization_address' => ['nullable', 'string', 'max:500'],
-            'organization_contact' => ['nullable', 'string', 'max:255'],
-        ]);
-
-        // Only the submitted keys are written — validate() drops absent ones —
+        // Only the submitted keys are written — validated() drops absent ones —
         // so a partial payload leaves the untouched fields as they were.
         $setting = BrandingSetting::current();
-        $setting->update($validated);
+        $setting->update($request->validated());
 
         return response()->json([
             'data' => $this->brandingPayload($setting),

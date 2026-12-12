@@ -130,6 +130,32 @@ class DashboardSetting extends Model
     }
 
     /**
+     * Save validated thresholds (UpdateDashboardSettingsRequest) under the
+     * row's lock, normalised, by `$by`. A save that changes nothing writes
+     * nothing. The executive dashboard's settings page and Vendora CRM's
+     * settings channel both save through here.
+     *
+     * @param  array<string, mixed>  $validated
+     */
+    public static function saveThresholds(array $validated, User $by): self
+    {
+        $values = self::normalised($validated);
+        self::current();
+
+        return DB::transaction(function () use ($values, $by): self {
+            $row = self::query()->whereKey(self::ROW_ID)->lockForUpdate()->firstOrFail();
+            $row->fill($values);
+
+            if ($row->isDirty(array_keys($values))) {
+                $row->updated_by = $by->id;
+                $row->save();
+            }
+
+            return $row;
+        });
+    }
+
+    /**
      * Validated thresholds in the one form they are stored and audited in:
      * percentages, points and pesos as two-decimal strings ("085" reads
      * "85.00", ".5" reads "0.50"), worked on the digits so nothing is

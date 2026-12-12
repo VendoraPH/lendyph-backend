@@ -2,6 +2,8 @@
 
 namespace App\Services\Linda;
 
+use App\Services\Modules\FeatureSwitches;
+
 /**
  * What a Linda question is about.
  *
@@ -140,9 +142,13 @@ enum LindaIntent: string
         return array_values(array_filter(self::cases(), fn (self $intent) => $intent !== self::OpenQuestion || self::openQuestionsOn()));
     }
 
-    /** Whether open questions (`linda.open_questions`) are on. */
+    /**
+     * Whether open questions are on: their deploy ceiling
+     * (`linda.open_questions`) AND their runtime switch (Vendora Settings
+     * Link, feature.linda_open_questions).
+     */
     public static function openQuestionsOn(): bool
     {
-        return (bool) config('linda.open_questions', false);
+        return app(FeatureSwitches::class)->enabled('linda_open_questions');
     }
 }

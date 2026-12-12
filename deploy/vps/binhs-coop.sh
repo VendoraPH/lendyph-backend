@@ -165,6 +165,9 @@ else
   export VENDOR_USAGE_ENABLED=true
   export VENDOR_USAGE_SITE_HOST=binhs-coop-staging.lendyph.com
   export VENDOR_USAGE_FEED_URL=https://api.binhs-coop-staging.lendyph.com/api/vendor-usage/v1
+  # Staging only: the Vendora Settings Link (Arvin, 2026-12-12, "proceed and finish all"). The code
+  # is on; the site's own switch stays off until its Super Admin turns it on in Settings.
+  export VENDOR_SETTINGS_ENABLED=true
   # Linda's AI key, delivered by the step above (staging only). Exported so
   # config:cache bakes it in; never echoed, never on a command line. Without it
   # Linda answers with its matcher only (LINDA_DRIVER stays none).

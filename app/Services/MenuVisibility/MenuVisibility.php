@@ -5,6 +5,7 @@ namespace App\Services\MenuVisibility;
 use App\Models\MenuVisibilitySwitch;
 use App\Models\User;
 use App\Services\AuditLogService;
+use Closure;
 use Illuminate\Contracts\Cache\LockTimeoutException;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
@@ -131,57 +132,79 @@ final class MenuVisibility
      */
     public function save(array $hidden, User $by): bool
     {
-        $wanted = array_values(array_intersect(MenuModules::keys(), $hidden));
+        return $this->underSaveLock(fn (): bool => DB::transaction(fn (): bool => $this->applyHoldingTheLock($hidden, $by), attempts: 3));
+    }
 
+    /**
+     * Run `$work` holding the save lock (SAVE_LOCK), then write the cached
+     * list from the committed switches, even when nothing changed, so saving
+     * again mends a cache an earlier write failed to update. A save already in
+     * progress for longer than SAVE_WAIT_SECONDS answers 409. Vendora CRM's
+     * settings channel applies its menu changes through this and
+     * applyHoldingTheLock(), inside its own transaction, so they take the same
+     * lock, cache and audit row as this page's own save.
+     *
+     * @template T
+     *
+     * @param  Closure(): T  $work
+     * @return T
+     */
+    public function underSaveLock(Closure $work): mixed
+    {
         try {
-            return Cache::lock(self::SAVE_LOCK, 30)->block(self::SAVE_WAIT_SECONDS, fn (): bool => $this->saveHoldingTheLock($wanted, $by));
+            return Cache::lock(self::SAVE_LOCK, 30)->block(self::SAVE_WAIT_SECONDS, function () use ($work): mixed {
+                $result = $work();
+
+                Cache::forever(self::CACHE_KEY, MenuModules::effective($this->switchedOff()));
+
+                return $result;
+            });
         } catch (LockTimeoutException) {
             abort(409, self::BUSY);
         }
     }
 
-    /** @param  list<string>  $wanted */
-    private function saveHoldingTheLock(array $wanted, User $by): bool
+    /**
+     * Write the switches so exactly `$hidden` are off, with one audit row in
+     * words when something changed. Only inside a transaction, holding the
+     * save lock (underSaveLock()).
+     *
+     * @param  list<string>  $hidden  known module keys (validated by the caller)
+     * @return bool whether anything changed
+     */
+    public function applyHoldingTheLock(array $hidden, User $by): bool
     {
-        $changed = DB::transaction(function () use ($wanted, $by): bool {
-            $rows = MenuVisibilitySwitch::query()->lockForUpdate()->get()->keyBy('module_key');
-            $before = array_values(array_filter(MenuModules::keys(), fn (string $key) => (bool) $rows->get($key)?->hidden));
+        $wanted = array_values(array_intersect(MenuModules::keys(), $hidden));
+        $rows = MenuVisibilitySwitch::query()->lockForUpdate()->get()->keyBy('module_key');
+        $before = array_values(array_filter(MenuModules::keys(), fn (string $key) => (bool) $rows->get($key)?->hidden));
 
-            $nowHidden = array_values(array_diff($wanted, $before));
-            $nowShown = array_values(array_diff($before, $wanted));
+        $nowHidden = array_values(array_diff($wanted, $before));
+        $nowShown = array_values(array_diff($before, $wanted));
 
-            if ($nowHidden === [] && $nowShown === []) {
-                return false;
-            }
+        if ($nowHidden === [] && $nowShown === []) {
+            return false;
+        }
 
-            foreach ([...$nowHidden, ...$nowShown] as $key) {
-                MenuVisibilitySwitch::query()->updateOrCreate(
-                    ['module_key' => $key],
-                    ['hidden' => in_array($key, $nowHidden, true), 'updated_by' => $by->id],
-                );
-            }
-
-            AuditLogService::log(
-                self::AUDIT_CHANGED,
-                null,
-                ['hidden' => $before],
-                ['hidden' => $wanted],
-                'Menu visibility changed: '.implode(', ', [
-                    ...array_map(fn (string $key) => MenuModules::words($key).' hidden', $nowHidden),
-                    ...array_map(fn (string $key) => MenuModules::words($key).' shown', $nowShown),
-                ]),
-                $by->id,
+        foreach ([...$nowHidden, ...$nowShown] as $key) {
+            MenuVisibilitySwitch::query()->updateOrCreate(
+                ['module_key' => $key],
+                ['hidden' => in_array($key, $nowHidden, true), 'updated_by' => $by->id],
             );
+        }
 
-            return true;
-        }, attempts: 3);
+        AuditLogService::log(
+            self::AUDIT_CHANGED,
+            null,
+            ['hidden' => $before],
+            ['hidden' => $wanted],
+            'Menu visibility changed: '.implode(', ', [
+                ...array_map(fn (string $key) => MenuModules::words($key).' hidden', $nowHidden),
+                ...array_map(fn (string $key) => MenuModules::words($key).' shown', $nowShown),
+            ]),
+            $by->id,
+        );
 
-        // Every save writes the list from the committed switches, a save that
-        // changed nothing included, so saving again mends a cache an earlier
-        // write failed to update.
-        Cache::forever(self::CACHE_KEY, MenuModules::effective($this->switchedOff()));
-
-        return $changed;
+        return true;
     }
 
     /** @return list<string> the modules switched off, in the side menu's order, submenus of a hidden menu not added */

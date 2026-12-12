@@ -459,6 +459,13 @@ class TimezoneShift
         // cutover: the site's settings and the usage feed's tokens.
         'vendor_usage_settings' => ['created_at', 'first_enabled_at', 'updated_at'],
         'vendor_usage_tokens' => ['issued_at', 'last_used_at', 'revoked_at'],
+        // Vendora Settings Link (2026-12-12), well after the cutover: the
+        // site's link, its settings tokens and idempotency keys, and the
+        // runtime feature switches.
+        'module_switches' => ['created_at', 'updated_at'],
+        'vendor_settings_idempotency_keys' => ['created_at'],
+        'vendor_settings_links' => ['created_at', 'updated_at'],
+        'vendor_settings_tokens' => ['created_at', 'last_used_at', 'revoked_at'],
         // The shift's own bookkeeping, written after the cutover by definition.
         'timezone_shifts' => ['completed_at', 'cutover_at', 'started_at'],
     ];
