@@ -64,24 +64,7 @@ class PortalSettingsController extends Controller
     )]
     public function update(UpdatePortalSettingsRequest $request): JsonResponse
     {
-        $settings = $this->settings->current();
-        $changes = $request->validated();
-
-        if (array_key_exists('features', $changes)) {
-            $changes['features'] = [...$this->settings->features($settings), ...array_map(fn ($on) => (bool) $on, $changes['features'])];
-        }
-
-        foreach (['dashboard_cards', 'withdrawal_methods'] as $list) {
-            if (array_key_exists($list, $changes)) {
-                $changes[$list] = array_values($changes[$list]);
-            }
-        }
-
-        $settings->fill($changes);
-
-        if ($settings->isDirty(array_keys($changes))) {
-            $settings->forceFill(['updated_by' => $request->user()->getKey()])->save();
-        }
+        $settings = $this->settings->save($request->validated(), $request->user());
 
         return response()->json(['success' => true, 'message' => 'Member Portal settings saved.', 'data' => $this->present($settings->refresh())]);
     }

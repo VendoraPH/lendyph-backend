@@ -6,6 +6,7 @@ use App\Services\VendorUsage\VendorUsageSite;
 use Closure;
 use Illuminate\Http\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
  * The usage feed's two switches (CRM sales wave S4, S4-L6, S4-L12): the code
@@ -20,9 +21,15 @@ class EnsureVendorUsageFeedEnabled
     public function handle(Request $request, Closure $next): Response
     {
         if (! VendorUsageSite::feedOn()) {
-            throw EnsureVendorUsageEnabled::notFound($request);
+            throw self::notFound($request);
         }
 
         return $next($request);
+    }
+
+    /** The router's own answer to an unknown address, word for word. */
+    public static function notFound(Request $request): NotFoundHttpException
+    {
+        return new NotFoundHttpException(sprintf('The route %s could not be found.', $request->path()));
     }
 }
