@@ -14,6 +14,7 @@ use App\Services\MenuVisibility\MenuModules;
 use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\Modules\FeatureSwitches;
 use App\Services\VendorSettings\VendorSettingsAudit;
+use App\Services\VendorSettings\VendorSettingsCatalog;
 use App\Services\VendorSettings\VendorSettingsChanges;
 use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
@@ -238,6 +239,29 @@ class VendorSettingsChangesTest extends TestCase
         $this->change([['key' => 'menu.gcash', 'value' => false]], $version, 'retry-1')
             ->assertUnprocessable()->assertJsonValidationErrors(['idempotency_key' => VendorSettingsChanges::KEY_REUSED]);
         $this->assertSame(['linda'], app(MenuVisibility::class)->hidden());
+    }
+
+    public function test_idempotency_keys_compare_byte_for_byte(): void
+    {
+        $version = $this->version();
+        $this->change([['key' => 'menu.linda', 'value' => false]], $version, 'Retry-1')->assertOk();
+
+        $this->change([['key' => 'menu.linda', 'value' => true]], $this->version(), 'retry-1')->assertOk()->assertHeaderMissing(VendorSettingsChanges::REPLAY_HEADER);
+        $this->assertSame(['Retry-1', 'retry-1'], VendorSettingsIdempotencyKey::query()->orderBy('id')->pluck('key')->all());
+    }
+
+    public function test_the_audit_trail_and_users_menus_can_never_be_hidden(): void
+    {
+        $this->change([['key' => 'menu.audit_trail', 'value' => false], ['key' => 'menu.users', 'value' => false]])
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors([
+                'changes.0.key' => VendorSettingsCatalog::ALWAYS_VISIBLE_REASON,
+                'changes.1.key' => VendorSettingsCatalog::ALWAYS_VISIBLE_REASON,
+            ]);
+
+        $this->hideModules(['audit_trail', 'gcash']);
+        $this->change([['key' => 'menu.linda', 'value' => false]])->assertOk();
+        $this->assertSame(['gcash', 'linda'], collect(app(MenuVisibility::class)->hidden())->sort()->values()->all(), 'a CRM save never leaves them hidden');
     }
 
     public function test_stored_answers_are_kept_30_days(): void

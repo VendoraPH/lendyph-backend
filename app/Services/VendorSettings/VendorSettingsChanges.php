@@ -270,7 +270,7 @@ final class VendorSettingsChanges
             foreach ($this->visibility->modules() as $module) {
                 $shown = $menus[$module['key']] ?? ! $module['hidden'];
 
-                if (! $shown) {
+                if (! $shown && ! in_array($module['key'], VendorSettingsCatalog::ALWAYS_VISIBLE, true)) {
                     $hidden[] = $module['key'];
                 }
             }

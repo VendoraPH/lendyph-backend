@@ -65,6 +65,17 @@ final class VendorSettingsCatalog
         'cic' => 'cic.enabled',
     ];
 
+    /**
+     * Menus that always stay visible (Arvin, 2026-12-12): Vendora CRM lists
+     * them locked and can't hide them, so the site can always see what
+     * changed and who has access.
+     *
+     * @var list<string>
+     */
+    public const ALWAYS_VISIBLE = ['audit_trail', 'users'];
+
+    public const ALWAYS_VISIBLE_REASON = 'Always visible, so the site can always see what changed and who has access.';
+
     /** The fields every row carries, in this order. */
     public const ROW_FIELDS = ['key', 'group', 'label', 'parent', 'type', 'value', 'options', 'editable', 'locked_reason'];
 
@@ -205,8 +216,8 @@ final class VendorSettingsCatalog
                 'type' => 'boolean',
                 'value' => ! $module['hidden'],
                 'options' => null,
-                'editable' => true,
-                'locked_reason' => null,
+                'editable' => ! in_array($module['key'], self::ALWAYS_VISIBLE, true),
+                'locked_reason' => in_array($module['key'], self::ALWAYS_VISIBLE, true) ? self::ALWAYS_VISIBLE_REASON : null,
                 'kind' => 'menu',
                 'name' => $module['key'],
             ];

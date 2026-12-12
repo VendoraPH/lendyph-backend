@@ -19,12 +19,19 @@ use SodiumException;
  * where host is this site's own (VendorUsageSite::host()), path the request
  * path without its query string, and the body "" for a GET.
  *
- * It is accepted only when the key id is listed, the timestamp is within 300
- * seconds, the nonce is 32 lowercase hex characters, the signature verifies,
- * and the nonce hasn't been used in the last 10 minutes; a nonce is spent only
- * by a request whose signature verifies, so nobody can burn the CRM's nonces.
- * The nonces live in the shared cache: with an `array` or `null` store they
- * couldn't be counted across requests, so nothing is accepted then.
+ * It is checked in this order, and refused at the first failure: no query
+ * string (the path is signed without one), the key id is listed, the
+ * signature verifies, the timestamp is within 300 seconds, the nonce is 32
+ * lowercase hex characters, and the nonce hasn't been used within
+ * NONCE_SECONDS (longer than the whole window either side, so a replay can't
+ * outlive its nonce). Only a request whose signature verifies is weighed any
+ * further or spends a nonce, so nobody can burn the CRM's nonces or fill the
+ * audit trail. The nonces live in the shared cache: with an `array` or `null`
+ * store they couldn't be counted across requests, so nothing is accepted
+ * then.
+ *
+ * signedByCrm() says whether a refusal came after the signature verified
+ * (a stale time, a malformed or reused nonce): only those are audited.
  *
  * The answer is worked out once per request (the limiter and the middleware
  * both read it) and kept on the request.
@@ -35,7 +42,7 @@ final class VendorCrmSignature
 
     public const WINDOW_SECONDS = 300;
 
-    public const NONCE_SECONDS = 600;
+    public const NONCE_SECONDS = 2 * self::WINDOW_SECONDS + 60;
 
     public const HEADER_KEY = 'X-Vendora-Key';
 
@@ -48,6 +55,8 @@ final class VendorCrmSignature
     public const OK = 'ok';
 
     public const UNSIGNED = 'unsigned';
+
+    public const QUERY_STRING = 'query_string';
 
     public const UNKNOWN_KEY = 'unknown_key';
 
@@ -64,11 +73,12 @@ final class VendorCrmSignature
     /** Each refusal in words, for the audit row. */
     public const WORDS = [
         self::UNSIGNED => 'it carried no signature',
+        self::QUERY_STRING => 'it carried a query string',
         self::UNKNOWN_KEY => "its key isn't one this site trusts",
         self::STALE => 'its time was more than 5 minutes off',
         self::BAD_NONCE => 'its nonce was malformed',
         self::BAD_SIGNATURE => "its signature didn't verify",
-        self::REUSED_NONCE => 'its nonce was already used',
+        self::REUSED_NONCE => 'its nonce was already used within 11 minutes',
         self::NO_SHARED_CACHE => 'this server has no shared cache to remember nonces',
     ];
 
@@ -113,16 +123,10 @@ final class VendorCrmSignature
         return is_string($driver) && ! in_array($driver, self::NOT_SHARED, true);
     }
 
-    /** Whether the request carries any of the signing headers (a refused one is then audited). */
-    public static function looksSigned(Request $request): bool
+    /** Whether a refusal came after the CRM's signature verified (only those are audited). */
+    public static function signedByCrm(string $result): bool
     {
-        foreach ([self::HEADER_KEY, self::HEADER_TIMESTAMP, self::HEADER_NONCE, self::HEADER_SIGNATURE] as $header) {
-            if ($request->headers->has($header)) {
-                return true;
-            }
-        }
-
-        return false;
+        return in_array($result, [self::STALE, self::BAD_NONCE, self::REUSED_NONCE], true);
     }
 
     /**
@@ -157,18 +161,14 @@ final class VendorCrmSignature
             return $refuse(self::UNSIGNED);
         }
 
+        if ((string) $request->getQueryString() !== '') {
+            return $refuse(self::QUERY_STRING);
+        }
+
         $key = self::keys()[$keyId] ?? null;
 
         if ($key === null) {
             return $refuse(self::UNKNOWN_KEY);
-        }
-
-        if (preg_match('/^\d{1,12}$/', $timestamp) !== 1 || abs(now()->getTimestamp() - (int) $timestamp) > self::WINDOW_SECONDS) {
-            return $refuse(self::STALE, $keyId);
-        }
-
-        if (preg_match('/^[0-9a-f]{32}$/', $nonce) !== 1) {
-            return $refuse(self::BAD_NONCE, $keyId);
         }
 
         $message = self::message($request->getMethod(), VendorUsageSite::host(), $request->getPathInfo(), $timestamp, $nonce, (string) $request->getContent());
@@ -181,6 +181,14 @@ final class VendorCrmSignature
 
         if (! $valid) {
             return $refuse(self::BAD_SIGNATURE, $keyId);
+        }
+
+        if (preg_match('/^\d{1,12}$/', $timestamp) !== 1 || abs(now()->getTimestamp() - (int) $timestamp) > self::WINDOW_SECONDS) {
+            return $refuse(self::STALE, $keyId);
+        }
+
+        if (preg_match('/^[0-9a-f]{32}$/', $nonce) !== 1) {
+            return $refuse(self::BAD_NONCE, $keyId);
         }
 
         if (! Cache::add('vendor-settings:nonce:'.$keyId.':'.$nonce, true, self::NONCE_SECONDS)) {

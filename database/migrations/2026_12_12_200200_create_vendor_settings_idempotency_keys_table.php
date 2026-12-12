@@ -9,7 +9,9 @@ use Illuminate\Support\Facades\Schema;
  * (`X-Vendora-Key`), the request's hash and the answer it got, so a resend with
  * the same key and body gets the first answer again and the same key with
  * another body is refused. Only applied changes keep their key, as the savings
- * keys do, for 30 days (VendorSettingsChanges::KEEP_ANSWERS_DAYS).
+ * keys do, for 30 days (VendorSettingsChanges::KEEP_ANSWERS_DAYS). Both
+ * columns compare byte for byte (utf8mb4_bin), so "Retry-1" and "retry-1" are
+ * two keys, as the CRM sent them.
  */
 return new class extends Migration
 {
@@ -17,8 +19,8 @@ return new class extends Migration
     {
         Schema::create('vendor_settings_idempotency_keys', function (Blueprint $table) {
             $table->id();
-            $table->string('key_id', 64);
-            $table->string('key', 64);
+            $table->string('key_id', 64)->charset('utf8mb4')->collation('utf8mb4_bin');
+            $table->string('key', 64)->charset('utf8mb4')->collation('utf8mb4_bin');
             $table->char('request_hash', 64);
             $table->unsignedSmallInteger('response_status')->nullable();
             $table->json('response_body')->nullable();

@@ -12,6 +12,7 @@ use App\Services\VendorSettings\VendorCrmSignature;
 use App\Services\VendorSettings\VendorSettingsAudit;
 use App\Services\VendorSettings\VendorSettingsCatalog;
 use App\Services\VendorUsage\VendorUsageSettings;
+use Illuminate\Support\Facades\Log;
 use Tests\Feature\MenuVisibility\MenuVisibilityTestHelpers;
 use Tests\TestCase;
 use Tests\Traits\SetupLendyPH;
@@ -64,6 +65,20 @@ class VendorSettingsChannelTest extends TestCase
         $this->crm('GET', overrides: ['timestamp' => now()->subSeconds(299)->getTimestamp()])->assertOk();
     }
 
+    public function test_a_query_string_is_refused_even_when_the_path_is_signed(): void
+    {
+        $this->app['auth']->forgetGuards();
+        $this->flushHeaders();
+
+        $this->withHeaders($this->signed('GET', ''))->getJson(self::CHANNEL.'?debug=1')
+            ->assertUnauthorized()->assertExactJson(['message' => EnsureVendorSettingsSigned::REFUSAL]);
+    }
+
+    public function test_a_nonce_is_remembered_longer_than_the_window_either_side(): void
+    {
+        $this->assertSame(2 * VendorCrmSignature::WINDOW_SECONDS + 60, VendorCrmSignature::NONCE_SECONDS);
+    }
+
     public function test_a_nonce_is_good_once_and_a_body_change_breaks_the_signature(): void
     {
         $nonce = bin2hex(random_bytes(16));
@@ -111,13 +126,18 @@ class VendorSettingsChannelTest extends TestCase
         $this->crm('GET')->assertTooManyRequests()->assertJsonPath('message', VendorSettingsServiceProvider::TOO_MANY);
     }
 
-    public function test_every_signed_request_and_every_refused_signed_one_is_audited_as_the_vendor(): void
+    public function test_signed_requests_and_refusals_after_the_signature_are_audited_and_the_rest_only_logged(): void
     {
+        Log::spy();
+        $stranger = sodium_crypto_sign_secretkey(sodium_crypto_sign_keypair());
         $nonce = bin2hex(random_bytes(16));
         $this->crm('GET', overrides: ['nonce' => $nonce])->assertOk();
         $this->crm('GET', overrides: ['nonce' => $nonce])->assertUnauthorized();
         $this->crm('GET', overrides: ['timestamp' => now()->subHour()->getTimestamp()])->assertUnauthorized();
         $this->crm('GET', sign: false)->assertUnauthorized();
+        $this->crm('GET', overrides: ['key' => 'crm-unknown'])->assertUnauthorized();
+        $this->crm('GET', overrides: ['secret' => $stranger, 'timestamp' => now()->subHour()->getTimestamp()])->assertUnauthorized();
+        $this->crm('GET', overrides: ['secret' => $stranger])->assertUnauthorized();
         $this->change([['key' => 'menu.nope', 'value' => true]])->assertUnprocessable();
         $this->crm('HEAD')->assertOk();
 
@@ -131,9 +151,11 @@ class VendorSettingsChannelTest extends TestCase
 
         $refused = AuditLog::query()->where('action', VendorSettingsAudit::REFUSED)->orderBy('id')->get();
         $this->assertSame([
-            'A settings request was refused: its nonce was already used',
+            'A settings request was refused: its nonce was already used within 11 minutes',
             'A settings request was refused: its time was more than 5 minutes off',
-        ], $refused->pluck('description')->all(), 'an unsigned call leaves no row');
+        ], $refused->pluck('description')->all(), 'unsigned, unknown-key and forged calls leave no row, stale ones only when signed');
+
+        Log::shouldHaveReceived('warning')->times(3)->withArgs(fn (string $line) => str_starts_with($line, 'Vendora settings channel: a request was refused because '));
 
         $all = $requests->concat($refused);
         $this->assertTrue($all->every(fn (AuditLog $row) => $row->actor_type === AuditLogService::ACTOR_VENDOR && $row->user_id === null && $row->auditable_type === null));
@@ -179,6 +201,11 @@ class VendorSettingsChannelTest extends TestCase
         $byKey = $this->settingsByKey($first);
         $this->assertSame(['key' => 'menu.linda', 'group' => 'menu', 'label' => 'Linda', 'parent' => null, 'type' => 'boolean', 'value' => true, 'options' => null, 'editable' => true, 'locked_reason' => null], $byKey['menu.linda']);
         $this->assertSame('menu.share_capital', $byKey['menu.share_capital.auto_credit']['parent']);
+
+        foreach (['menu.audit_trail', 'menu.users'] as $key) {
+            $this->assertFalse($byKey[$key]['editable'], $key);
+            $this->assertSame('Always visible, so the site can always see what changed and who has access.', $byKey[$key]['locked_reason'], $key);
+        }
 
         $this->assertSame($first->json('version'), $this->version());
         $this->hideModules(['gcash']);

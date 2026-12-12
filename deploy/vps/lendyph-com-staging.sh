@@ -97,17 +97,6 @@ if [ -s "$LINDA_KEY_FILE" ]; then
 else
   echo "NOTE: no Linda key on the box; Linda answers with its matcher only."
 fi
-# Menu Visibility's administrator override (Kevin's task 14zfbg0e9jq; Arvin, 2026-11-26):
-# only the bcrypt hash of the password, delivered by the step above. Exported so
-# config:cache bakes it in; never echoed. Without it the override answers "isn't set up".
-MENU_HASH_FILE="$HOME/.lendyph-menu-override/lendyph-com-api-staging"
-if [ -s "$MENU_HASH_FILE" ]; then
-  MENU_VISIBILITY_OVERRIDE_PASSWORD_HASH="$(sed -n 1p "$MENU_HASH_FILE")"
-  export MENU_VISIBILITY_OVERRIDE_PASSWORD_HASH
-  echo "menu visibility override: hash loaded"
-else
-  echo "NOTE: no Menu Visibility override hash on the box; its page says the override isn't set up."
-fi
 
 # While deploy.sh runs, config:cache writes config.php (which holds the proxy
 # secret and Linda's key) at 0644, and the trap above only sets 0640 when this

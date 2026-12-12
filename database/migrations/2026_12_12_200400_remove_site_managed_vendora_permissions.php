@@ -14,7 +14,8 @@ use Spatie\Permission\PermissionRegistrar;
  *
  * One audit row records it as a system change, naming each role that held one
  * and what it lost; a database where nobody held them (a fresh one) gets no
- * row. Idempotent: a re-run finds nothing and writes nothing.
+ * row. The deletes and the row are one transaction. Idempotent: a re-run
+ * finds nothing and writes nothing.
  * RoleAndPermissionSeeder no longer lists them, so a fresh database never has
  * them.
  */
@@ -45,30 +46,30 @@ return new class extends Migration
             $byRole[$name][] = (string) $permissions[$row->permission_id];
         }
 
-        $userGrants = DB::table('model_has_permissions')->whereIn('permission_id', $permissions->keys())->count();
+        DB::transaction(function () use ($permissions, $byRole): void {
+            $userGrants = DB::table('model_has_permissions')->whereIn('permission_id', $permissions->keys())->count();
 
-        DB::table('role_has_permissions')->whereIn('permission_id', $permissions->keys())->delete();
-        DB::table('model_has_permissions')->whereIn('permission_id', $permissions->keys())->delete();
-        DB::table('permissions')->whereIn('id', $permissions->keys())->delete();
+            DB::table('role_has_permissions')->whereIn('permission_id', $permissions->keys())->delete();
+            DB::table('model_has_permissions')->whereIn('permission_id', $permissions->keys())->delete();
+            DB::table('permissions')->whereIn('id', $permissions->keys())->delete();
 
-        if ($byRole === [] && $userGrants === 0) {
-            DB::afterCommit(fn () => $this->forgetCachedPermissions());
+            if ($byRole === [] && $userGrants === 0) {
+                return;
+            }
 
-            return;
-        }
-
-        AuditLogService::log(
-            'permissions_removed',
-            null,
-            ['permissions' => $permissions->values()->sort()->values()->all(), 'roles' => $byRole, 'user_grants' => $userGrants],
-            ['permissions' => [], 'roles' => []],
-            sprintf(
-                'Permissions removed by migration %s: Menu Visibility and the Vendora Billing and Settings Links are now managed only in Vendora CRM (%s).',
-                self::NAME,
-                $byRole === [] ? 'held by users only' : 'removed from '.implode(', ', array_keys($byRole)),
-            ),
-            asSystem: true,
-        );
+            AuditLogService::log(
+                'permissions_removed',
+                null,
+                ['permissions' => $permissions->values()->sort()->values()->all(), 'roles' => $byRole, 'user_grants' => $userGrants],
+                ['permissions' => [], 'roles' => []],
+                sprintf(
+                    'Permissions removed by migration %s: Menu Visibility and the Vendora Billing and Settings Links are now managed only in Vendora CRM (%s).',
+                    self::NAME,
+                    $byRole === [] ? 'held by users only' : 'removed from '.implode(', ', array_keys($byRole)),
+                ),
+                asSystem: true,
+            );
+        });
 
         DB::afterCommit(fn () => $this->forgetCachedPermissions());
     }

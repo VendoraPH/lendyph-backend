@@ -117,6 +117,31 @@ class AuditLogService
     }
 
     /**
+     * The caller's address while a change made through Vendora CRM's settings
+     * channel is applied (asVendor()), or null outside one.
+     */
+    private static ?string $vendorScopeAddress = null;
+
+    /**
+     * Run a change Vendora CRM's settings channel asked for (Vendora Settings
+     * Link, contract §2 and §8): every audit row written inside, the site's own
+     * services' rows and model events included, is filed as actor type
+     * `vendor` and names no staff user, with `$ipAddress` (the caller's address
+     * as the channel keeps it). The channel's own row names the CRM person.
+     */
+    public static function asVendor(string $ipAddress, callable $callback): mixed
+    {
+        $previous = self::$vendorScopeAddress;
+        self::$vendorScopeAddress = $ipAddress;
+
+        try {
+            return $callback();
+        } finally {
+            self::$vendorScopeAddress = $previous;
+        }
+    }
+
+    /**
      * Write one audit entry.
      *
      * `$userId` and `$ipAddress` are trailing and optional, and default to the
@@ -149,31 +174,6 @@ class AuditLogService
      * `user_id` and `ip_address` are what identify a background write, and both
      * are already overridable.
      */
-    /**
-     * The caller's address while a change made through Vendora CRM's settings
-     * channel is applied (asVendor()), or null outside one.
-     */
-    private static ?string $vendorScopeAddress = null;
-
-    /**
-     * Run a change Vendora CRM's settings channel asked for (Vendora Settings
-     * Link, contract §2): every audit row written inside, the site's own
-     * services' rows and model events included, is filed as actor type
-     * `vendor` and names no staff user, with `$ipAddress` (the caller's address
-     * as the channel keeps it). The channel's own row names the CRM person.
-     */
-    public static function asVendor(string $ipAddress, callable $callback): mixed
-    {
-        $previous = self::$vendorScopeAddress;
-        self::$vendorScopeAddress = $ipAddress;
-
-        try {
-            return $callback();
-        } finally {
-            self::$vendorScopeAddress = $previous;
-        }
-    }
-
     /**
      * The longest header value an audit row keeps.
      */
