@@ -13,9 +13,9 @@ use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 /**
- * ClickUp 14zfbg0fyd8 (Arvin, 2026-12-09, "Required for new members"): Staff
- * Add Member needs at least one valid ID (type, number and picture), sent with
- * the create and stored with the member in one transaction. Existing members,
+ * ClickUp 14zfbg0fyd8 (Arvin, 2026-12-09) made a valid ID required on Staff Add
+ * Member; LLMP-5 (2026-12-12) makes it optional again. An ID that is sent (type,
+ * number and picture) is stored with the member in one transaction. Existing members,
  * their edits, public registration, Data Import and the hand-off are unchanged.
  */
 class StaffAddMemberValidIdTest extends TestCase
@@ -52,15 +52,32 @@ class StaffAddMemberValidIdTest extends TestCase
         return Borrower::query()->where('last_name', 'Villanueva')->count();
     }
 
-    public function test_a_staff_create_without_a_valid_id_is_refused_and_saves_nothing(): void
+    public function test_a_staff_create_without_a_valid_id_is_saved(): void
     {
-        $this->postJson('/api/borrowers', $this->memberPayload())
-            ->assertUnprocessable()
-            ->assertJsonPath('errors.valid_ids.0', ValidIdService::NEW_MEMBER_REQUIRED);
+        $response = $this->postJson('/api/borrowers', $this->memberPayload())->assertCreated();
+        $this->assertSame(0, Borrower::findOrFail($response->json('data.id'))->documents()->count());
 
-        $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => []]))
+        $this->postJson('/api/borrowers', $this->memberPayload(['first_name' => 'Marites', 'birthdate' => '1990-01-15', 'valid_ids' => []]))
+            ->assertCreated();
+
+        $this->assertSame(2, $this->memberCount());
+        $this->assertSame(0, Document::query()->count());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_an_id_row_with_a_type_but_no_number_or_no_picture_is_still_refused_in_words(): void
+    {
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [['type' => 'passport', 'front_file' => UploadedFile::fake()->image('front.jpg')]],
+        ]))
             ->assertUnprocessable()
-            ->assertJsonPath('errors.valid_ids.0', ValidIdService::NEW_MEMBER_REQUIRED);
+            ->assertJsonPath('errors', fn (array $errors) => $errors['valid_ids.0.id_number'] === ['Enter the ID number.']);
+
+        $this->postJson('/api/borrowers', $this->memberPayload([
+            'valid_ids' => [['type' => 'passport', 'id_number' => 'P1234567A']],
+        ]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors', fn (array $errors) => $errors['valid_ids.0.front_file'] === ['Choose a picture of the ID\'s front.']);
 
         $this->assertSame(0, $this->memberCount());
         $this->assertSame(0, Document::query()->count());
@@ -255,13 +272,11 @@ class StaffAddMemberValidIdTest extends TestCase
         $this->assertDatabaseHas('share_capital_pledges', ['borrower_id' => $member->id]);
     }
 
-    public function test_create_anyway_still_needs_an_id_and_stores_it(): void
+    public function test_create_anyway_saves_without_an_id_and_stores_one_that_is_sent(): void
     {
         Borrower::factory()->create(['branch_id' => $this->branch->id, 'first_name' => 'Lorna', 'last_name' => 'Villanueva', 'birthdate' => '1988-04-02']);
 
-        $this->postJson('/api/borrowers', $this->memberPayload(['force' => true]))
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['valid_ids']);
+        $this->postJson('/api/borrowers', $this->memberPayload(['force' => true]))->assertCreated();
 
         $response = $this->postJson('/api/borrowers', $this->withValidId($this->memberPayload(['force' => true])))
             ->assertCreated();
@@ -283,6 +298,15 @@ class StaffAddMemberValidIdTest extends TestCase
         $this->assertSame('pending', $member->status);
         $this->assertSame(0, $member->documents()->count());
         $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_a_public_registration_without_an_id_is_saved_as_before(): void
+    {
+        $this->app['auth']->forgetGuards();
+
+        $response = $this->postJson('/api/borrowers', $this->memberPayload(['status' => 'pending']))->assertCreated();
+
+        $this->assertSame('pending', Borrower::findOrFail($response->json('data.id'))->status);
     }
 
     public function test_an_edit_never_needs_an_id(): void

@@ -108,7 +108,8 @@ class ValidIdService
     /**
      * Staff Add Member (POST /borrowers, signed in) carries the new member's
      * valid IDs in the same multipart request, as `valid_ids[n][...]`
-     * (ClickUp 14zfbg0fyd8, Arvin 2026-12-09: "Required for new members").
+     * (ClickUp 14zfbg0fyd8). They are optional (LLMP-5, 2026-12-12): a create
+     * with none is saved, and IDs can be added from the member's page.
      */
     public const NEW_MEMBER_FIELD = 'valid_ids';
 
@@ -118,7 +119,7 @@ class ValidIdService
      */
     public const NEW_MEMBER_MAX_IDS = 5;
 
-    public const NEW_MEMBER_REQUIRED = 'Add at least one valid ID: its type, its number and a picture of it.';
+    public const NEW_MEMBER_MALFORMED = 'Each valid ID needs its type, its number and a picture of it.';
 
     /**
      * nginx, PHP's post_max_size and the frontend's proxy each stop a request
@@ -144,9 +145,10 @@ class ValidIdService
     public const STORAGE_FAILED = 'We couldn\'t save the ID pictures, so nothing was saved. Please try again.';
 
     /**
-     * The rules for the IDs a staff create carries: at least one, each with
-     * its type, its number and a picture of its front (the back is optional),
-     * held to the same file checks as the upload endpoint (rules()).
+     * The rules for the IDs a staff create may carry (LLMP-5: none is needed):
+     * each one sent has its type, its number and a picture of its front (the
+     * back is optional), held to the same file checks as the upload endpoint
+     * (rules()).
      *
      * @return array<string, list<string>>
      */
@@ -157,7 +159,7 @@ class ValidIdService
 
         return [
             self::NEW_MEMBER_FIELD => [
-                'bail', 'required', 'array', 'list', 'min:1', 'max:'.self::NEW_MEMBER_MAX_IDS,
+                'bail', 'nullable', 'array', 'list', 'max:'.self::NEW_MEMBER_MAX_IDS,
                 static function (string $attribute, mixed $ids, Closure $fail): void {
                     if (self::totalFileBytes($ids) > self::NEW_MEMBER_MAX_TOTAL_BYTES) {
                         $fail(self::NEW_MEMBER_TOO_LARGE);
@@ -232,12 +234,10 @@ class ValidIdService
     public static function newMemberMessages(): array
     {
         $messages = [
-            self::NEW_MEMBER_FIELD.'.required' => self::NEW_MEMBER_REQUIRED,
-            self::NEW_MEMBER_FIELD.'.array' => self::NEW_MEMBER_REQUIRED,
-            self::NEW_MEMBER_FIELD.'.list' => self::NEW_MEMBER_REQUIRED,
-            self::NEW_MEMBER_FIELD.'.min' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.array' => self::NEW_MEMBER_MALFORMED,
+            self::NEW_MEMBER_FIELD.'.list' => self::NEW_MEMBER_MALFORMED,
             self::NEW_MEMBER_FIELD.'.max' => 'Add at most '.self::NEW_MEMBER_MAX_IDS.' valid IDs here. Add more from the member\'s page once they\'re saved.',
-            self::NEW_MEMBER_FIELD.'.*.array' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.*.array' => self::NEW_MEMBER_MALFORMED,
             self::NEW_MEMBER_FIELD.'.*.front_file.required' => 'Choose a picture of the ID\'s front.',
         ];
 

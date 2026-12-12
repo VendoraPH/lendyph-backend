@@ -31,10 +31,10 @@ class StoreBorrowerRequest extends FormRequest
     private bool $existingRegistrationResolved = false;
 
     /**
-     * Whether a signed-in create must carry the new member's valid IDs
-     * (requiresValidIds()). Only the online application hand-off turns it off.
+     * Whether a signed-in create takes the new member's valid IDs
+     * (takesValidIds()). Only the online application hand-off turns it off.
      */
-    private bool $validIdsRequired = true;
+    private bool $validIdsAccepted = true;
 
     public function authorize(): bool
     {
@@ -103,26 +103,25 @@ class StoreBorrowerRequest extends FormRequest
      * For the online application hand-off (LoanOrigination\HandOff\
      * ApplicantMember), which builds this request itself: its member is a
      * pending registration whose ID is filed from the application's own
-     * documents in the hand-off's next step, and approving the registration
-     * still needs one.
+     * documents in the hand-off's next step.
      */
     public function withoutValidIds(): static
     {
-        $this->validIdsRequired = false;
+        $this->validIdsAccepted = false;
 
         return $this;
     }
 
     /**
-     * Staff Add Member needs at least one valid ID, with its type, number and
-     * picture, sent with the create (ClickUp 14zfbg0fyd8, Arvin 2026-12-09:
-     * "Required for new members"). A public registration (anonymous) keeps its
-     * own rule: approving it needs one. Edits, Data Import and the hand-off
-     * never require one.
+     * Staff Add Member may send valid IDs (type, number and picture each) with
+     * the create, stored with the member. None is needed (LLMP-5, Arvin
+     * 2026-12-12). A public registration (anonymous) uploads its IDs with its
+     * submission token instead; edits, Data Import and the hand-off take none
+     * here.
      */
-    public function requiresValidIds(): bool
+    public function takesValidIds(): bool
     {
-        return $this->validIdsRequired && $this->user() !== null;
+        return $this->validIdsAccepted && $this->user() !== null;
     }
 
     /**
@@ -132,7 +131,7 @@ class StoreBorrowerRequest extends FormRequest
      */
     public function validIds(): array
     {
-        return $this->requiresValidIds() ? array_values($this->validated(ValidIdService::NEW_MEMBER_FIELD, [])) : [];
+        return $this->takesValidIds() ? array_values($this->validated(ValidIdService::NEW_MEMBER_FIELD) ?? []) : [];
     }
 
     public function rules(): array
@@ -188,7 +187,7 @@ class StoreBorrowerRequest extends FormRequest
             $rules['status'] = ['required', Rule::in(['pending'])];
         }
 
-        if ($this->requiresValidIds()) {
+        if ($this->takesValidIds()) {
             $rules = array_merge($rules, ValidIdService::newMemberRules());
         }
 
@@ -203,7 +202,7 @@ class StoreBorrowerRequest extends FormRequest
      */
     public function after(): array
     {
-        if (! $this->requiresValidIds()) {
+        if (! $this->takesValidIds()) {
             return [];
         }
 
