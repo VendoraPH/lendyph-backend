@@ -14,19 +14,23 @@ use Illuminate\Support\Facades\DB;
  * registration itself, which then lays the replay's figures on the rows. The
  * same plan writes the same rows both times.
  *
- * Like ImportedLoanWriter, the loan carries `external_loan_no` (its
- * `loan_account_number` stays NULL so the LN- sequence is never broken) and
- * `imported_arrears_baseline` = the as-of date, so every imported-loan rule
- * applies: no penalty or default count before the as-of date, and no Lendy
- * payment dated on or before it.
+ * Like ImportedLoanWriter, the loan carries `imported_arrears_baseline` = the
+ * as-of date, so every imported-loan rule applies: no penalty or default count
+ * before the as-of date, and no Lendy payment dated on or before it. Its
+ * `external_loan_no` is the previous loan no., when one was given, and its
+ * `loan_account_number` the EXST- number the registration was given
+ * (ExistingLoanNumbers, CRM task LLMP-1). The replay's rolled-back write
+ * carries none, so a replay never uses a number.
  *
  * Writes only the loan and its schedule: no repayments, journals, approval
  * steps, notifications, co-makers or collateral (RegistrationSecurity's).
  */
 final class RegisteredLoanWriter
 {
-    public function write(RegistrationPlan $plan, int $registrationId, int $userId, Carbon $registeredAt): Loan
+    public function write(RegistrationPlan $plan, int $registrationId, int $userId, Carbon $registeredAt, ?string $loanAccountNumber = null): Loan
     {
+        $previousLoanNo = trim((string) ($plan->details['external_loan_no'] ?? ''));
+
         $principal = $plan->principalCentavos();
         $deducted = $plan->deductedCentavos();
         $premium = $plan->premiumCentavos();
@@ -35,7 +39,8 @@ final class RegisteredLoanWriter
         $stub = $plan->stub;
 
         $loan = Loan::create([
-            'external_loan_no' => (string) $plan->details['external_loan_no'],
+            'loan_account_number' => $loanAccountNumber,
+            'external_loan_no' => $previousLoanNo === '' ? null : $previousLoanNo,
             'imported_arrears_baseline' => $plan->asOf,
             'borrower_id' => $plan->borrowerId,
             'loan_product_id' => $plan->product->id,

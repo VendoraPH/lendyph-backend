@@ -971,6 +971,20 @@ class CsvImportProcessor
             );
         }
 
+        // A Loan No. that is one of Lendy's own numbers (an LN- or EXST- loan
+        // number, or an LA- application number) would show two loans under one
+        // number, so the row is refused (CRM task LLMP-1 review).
+        $lendyNumber = Loan::query()
+            ->where(fn ($query) => $query->where('loan_account_number', $loanNo)->orWhere('application_number', $loanNo))
+            ->first(Loan::DISPLAY_NUMBER_COLUMNS);
+
+        if ($lendyNumber !== null) {
+            return RowOutcome::failed(
+                'loan_no_is_lendy_number',
+                "Loan No. {$loanNo} is a number Lendy already gave one of its own loans, so the row was not imported: two loans can't share a number. Use the loan's number from your records.",
+            );
+        }
+
         $storedCutShort = $this->loanStoredCutShort($row, $normalized, $loanNo, $accountNo);
 
         if ($storedCutShort !== null) {

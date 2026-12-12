@@ -42,6 +42,9 @@ final class RegistrationPresenter
         'closed' => 'Closed',
     ];
 
+    /** A draft's Loan No. on the registrations list: its number is given when it is saved. */
+    public const ASSIGNED_ON_SAVE = 'Assigned on save';
+
     public function __construct(
         private readonly OpeningPosition $openingPosition,
         private readonly BillableEvents $billing,
@@ -109,7 +112,12 @@ final class RegistrationPresenter
             'id' => $registration->id,
             'status' => $registration->status,
             'status_label' => ExistingLoanRegistration::STATUS_WORDS[$registration->status] ?? $registration->status,
-            'loan_number' => $loan?->displayNumber() ?? ($details['external_loan_no'] ?? null),
+            // A registered loan's EXST- number; a draft gets one only when it
+            // is saved (CRM task LLMP-1, review L4).
+            'loan_number' => $loan?->displayNumber() ?? ($registration->isDraft() ? self::ASSIGNED_ON_SAVE : null),
+            // The previous loan no. from the coop's records, when one was given
+            // (D5).
+            'previous_loan_no' => $loan === null ? ($details['external_loan_no'] ?? null) : $loan->external_loan_no,
             'member' => $this->member($registration->borrower_id),
             'original_release_date' => $details['date_released'] ?? null,
             'original_loan_amount' => $details['principal_amount'] ?? null,

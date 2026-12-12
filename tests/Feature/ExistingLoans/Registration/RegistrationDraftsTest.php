@@ -60,7 +60,7 @@ class RegistrationDraftsTest extends TestCase
         $registered = $this->getJson('/api/existing-loans/registrations?status=registered')->assertOk();
         $row = $registered->json('data.0');
         $this->assertSame($loan->id, $row['loan']['id']);
-        $this->assertSame('OLD-0001', $row['loan_number']);
+        $this->assertSame('EXST-00001', $row['loan_number']);
         $this->assertSame('2026-01-15', $row['original_release_date']);
         $this->assertSame('12000.00', $row['original_loan_amount']);
         $this->assertSame('2720.00', $row['total_outstanding']);

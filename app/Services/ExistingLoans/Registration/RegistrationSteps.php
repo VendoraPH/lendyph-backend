@@ -10,6 +10,7 @@ use App\Rules\MemberBranchTakesNew;
 use App\Rules\MemberHasBranch;
 use App\Rules\NotAFormerMember;
 use App\Services\Branches\BranchWriteGuard;
+use App\Services\ExistingLoans\PossibleDuplicateLoan;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
@@ -75,7 +76,11 @@ final class RegistrationSteps
                 ],
             ],
             'details' => [
-                'external_loan_no' => ['required', 'string', 'min:1', 'max:50'],
+                // The previous loan no., optional (CRM task LLMP-1, D5): the
+                // loan's own number is its EXST- number, given at Confirm & Save.
+                'external_loan_no' => ['nullable', 'string', 'max:50'],
+                // "Save anyway" beside a likely duplicate (PossibleDuplicateLoan).
+                PossibleDuplicateLoan::CONFIRM_FIELD => ['sometimes', 'boolean'],
                 'loan_product_id' => ['bail', 'required', 'integer', Rule::exists('loan_products', 'id')],
                 'principal_amount' => ['required', ...$money, 'gt:0'],
                 'interest_rate' => ['required', 'numeric', 'decimal:0,4', 'regex:/^\d+(\.\d{1,4})?$/', 'min:0', 'max:100'],
@@ -161,10 +166,9 @@ final class RegistrationSteps
                 ]),
                 ...$amount('principal_amount', 'original loan amount'),
                 ...$amount('scb_amount', 'share capital build-up'),
-                'external_loan_no.required' => 'Enter the original Loan No. from your records.',
-                'external_loan_no.string' => 'Enter the original Loan No. from your records.',
-                'external_loan_no.min' => 'Enter the original Loan No. from your records.',
-                'external_loan_no.max' => 'The Loan No. can be at most 50 characters. A loan number is never cut short, since it tells one loan from another.',
+                'external_loan_no.string' => 'Enter the previous loan no. from your records as text, or leave it blank.',
+                'external_loan_no.max' => 'The previous loan no. can be at most 50 characters. A loan number is never cut short, since it tells one loan from another.',
+                PossibleDuplicateLoan::CONFIRM_FIELD.'.boolean' => 'Say yes or no to saving beside the possible duplicate.',
                 'loan_product_id.required' => 'Choose the loan product.',
                 'loan_product_id.integer' => 'Choose the loan product.',
                 'loan_product_id.exists' => 'Choose one of the loan products on file.',

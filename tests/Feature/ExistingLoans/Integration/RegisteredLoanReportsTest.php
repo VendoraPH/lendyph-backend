@@ -93,7 +93,7 @@ class RegisteredLoanReportsTest extends TestCase
         $dues = $this->getJson('/api/dashboard/daily-dues?date=2026-12-15')->assertOk()->json();
         $row = collect($dues['data'])->firstWhere('loan_id', $loan->id);
         $this->assertNotNull($row);
-        $this->assertSame('OLD-0001', $row['display_number']);
+        $this->assertSame('EXST-00001', $row['display_number']);
         $this->assertSame(1360.0, (float) $row['amount_due']);
     }
 

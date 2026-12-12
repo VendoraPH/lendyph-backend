@@ -40,14 +40,14 @@ class RegistrationActivationTest extends TestCase
         $response = $this->confirm($id)->assertCreated();
         $loan = Loan::query()->findOrFail($response->json('data.id'));
 
-        $response->assertJsonPath('message', 'Existing loan OLD-0001 registered.');
-        $response->assertJsonPath('data.display_number', 'OLD-0001');
+        $response->assertJsonPath('message', 'Existing loan EXST-00001 registered.');
+        $response->assertJsonPath('data.display_number', 'EXST-00001');
         $response->assertJsonPath('data.registration_id', $id);
 
         $this->assertSame('ongoing', $loan->status);
         $this->assertSame('existing_loan', $loan->registration_source);
         $this->assertSame('OLD-0001', $loan->external_loan_no);
-        $this->assertNull($loan->loan_account_number);
+        $this->assertSame('EXST-00001', $loan->loan_account_number);
         $this->assertSame('2026-01-15', $loan->released_at->toDateString());
         $this->assertNull($loan->released_by);
         $this->assertSame('2026-12-09 10:00:00', $loan->registered_at->format('Y-m-d H:i:s'));
@@ -90,7 +90,7 @@ class RegistrationActivationTest extends TestCase
 
         // A product rule that changes the replay after the balances were
         // confirmed: the figures no longer agree, so nothing is written.
-        $id = $this->draft(['external_loan_no' => 'OLD-0002']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $this->product->update(['interest_method' => 'diminishing']);
 
@@ -115,7 +115,7 @@ class RegistrationActivationTest extends TestCase
 
         $this->step($id, 'details', $this->details(['external_loan_no' => '  old-0001 ']))
             ->assertUnprocessable()
-            ->assertJsonPath('errors.external_loan_no.0', 'Loan No. old-0001 is already on file as OLD-0001, for '.$this->member->full_name.' ('.$this->member->borrower_code.').');
+            ->assertJsonPath('errors.external_loan_no.0', 'Previous loan no. old-0001 is already on file as EXST-00001, for '.$this->member->full_name.' ('.$this->member->borrower_code.').');
 
         $native = $this->createReleasedLoan();
         $this->step($id, 'details', $this->details(['external_loan_no' => strtolower((string) $native->loan_account_number)]))
@@ -137,7 +137,7 @@ class RegistrationActivationTest extends TestCase
         $this->assertSame(1, BillableEvent::query()->where('event_type', 'existing_loan_registration')->count());
 
         $this->confirm($id, (string) Str::uuid())->assertConflict()
-            ->assertJsonPath('message', 'This draft was already registered as loan OLD-0001.');
+            ->assertJsonPath('message', 'This draft was already registered as loan EXST-00001.');
 
         $this->postJson("/api/existing-loans/registrations/{$id}/confirm")
             ->assertUnprocessable()
@@ -222,7 +222,7 @@ class RegistrationActivationTest extends TestCase
         $this->assertSame(Loan::class, $row->auditable_type);
         $this->assertSame($loan->id, $row->auditable_id);
         $this->assertSame(
-            'Existing loan OLD-0001 registered for '.$this->member->full_name.' ('.$this->member->borrower_code.') by '.$this->admin->full_name.', entered Dec 9, 2026 at 10:00 AM; originally released Jan 15, 2026; Loan Amount ₱12,000.00, deductions ₱0.00, net proceeds ₱12,000.00; balances as of Dec 9, 2026: Principal Balance ₱2,000.00, unpaid interest ₱720.00, unpaid penalty ₱0.00, insurance premium owed ₱0.00, Total Outstanding ₱2,720.00; 10 past payments, 0 past penalties, 0 fees, 0 adjustments.',
+            'Existing loan EXST-00001 (previous loan no. OLD-0001) registered for '.$this->member->full_name.' ('.$this->member->borrower_code.') by '.$this->admin->full_name.', entered Dec 9, 2026 at 10:00 AM; originally released Jan 15, 2026; Loan Amount ₱12,000.00, deductions ₱0.00, net proceeds ₱12,000.00; balances as of Dec 9, 2026: Principal Balance ₱2,000.00, unpaid interest ₱720.00, unpaid penalty ₱0.00, insurance premium owed ₱0.00, Total Outstanding ₱2,720.00; 10 past payments, 0 past penalties, 0 fees, 0 adjustments.',
             $row->description,
         );
     }

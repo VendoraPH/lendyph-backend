@@ -267,7 +267,7 @@ class LindaLookupAnswersTest extends LindaAnswersTestCase
         $this->assertSame('no_target', $member->outcome);
         $this->assertSame('Which member? Type their name or member code (BRW-…).', $member->answer);
         $this->assertSame('no_target', $loan->outcome);
-        $this->assertSame('Which loan? Type its loan number (LN-…) or application number (LA-…).', $loan->answer);
+        $this->assertSame('Which loan? Type its loan number (LN-… or EXST-…) or application number (LA-…).', $loan->answer);
         $this->assertSame('no_target', $receipt->outcome);
         $this->assertSame('Which receipt? Type its receipt number (RCP-…).', $receipt->answer);
         $this->assertSame('borrower_lookup', $member->intent);
@@ -280,7 +280,7 @@ class LindaLookupAnswersTest extends LindaAnswersTestCase
         $reply = $this->answerer()->lookup($this->headOffice(['payments:view']), new LindaLookupRequest(LindaLookupRequest::RECEIPT, LindaIntent::TransactionLookup, 'JE-000012'));
 
         $this->assertSame('not_yet', $reply->outcome);
-        $this->assertSame('I can look up members (BRW-…), loans (LN-… or LA-…) and receipts (RCP-…) by their number, but not JE- numbers yet.', $reply->answer);
+        $this->assertSame('I can look up members (BRW-…), loans (LN-…, EXST-… or LA-…) and receipts (RCP-…) by their number, but not JE- numbers yet.', $reply->answer);
     }
 
     public function test_a_user_with_no_branch_gets_no_lookup(): void
