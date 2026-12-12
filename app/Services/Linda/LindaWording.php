@@ -73,7 +73,7 @@ final class LindaWording
     /** What Linda looks up, each with its module and its number. */
     private const LOOKS_UP = [
         ['a member', 'members', 'BRW-…'],
-        ['a loan', 'loans', 'LN-…'],
+        ['a loan', 'loans', 'LN-…, EXST-…'],
         ['a receipt', 'payments', 'RCP-…'],
     ];
 

@@ -1517,7 +1517,7 @@ class LoanService
         // the loan's lock below.
         $heldBefore = CollateralAttacher::heldBy($loan);
 
-        // A deadlock or lock wait timeout is a 409, not a 500. This is the
+        // A deadlock, a lock wait timeout or a loan number taken at the same moment is a 409, not a 500. This is the
         // outermost transaction: LoanController::release() and the test
         // helpers are the only callers.
         $released = LoanWriteTransaction::run(function () use ($loan, $releaser, $insurance, $feeFingerprint, $heldBefore, $method, $reference) {
@@ -1549,14 +1549,14 @@ class LoanService
             $lockedSource = $this->lockAndGuardReleaseRows($loan, $lockedCollateralIds);
 
             // Generate loan account number with row-level lock to prevent race conditions.
-            // Order by loan_account_number (not id), LN- numbers only (an existing loan's EXST-
-            // never counts, LLMP-1): loans can be released out of insertion order.
+            // Order by loan_account_number (not id), LN- numbers only: releases queue on the
+            // highest one's lock, and the number itself is taken by value (LoanAccountNumbers).
             $lastLoan = Loan::where('loan_account_number', 'like', 'LN-%')
                 ->orderByDesc('loan_account_number')
                 ->lockForUpdate()
                 ->first();
-            $nextNum = $lastLoan ? (int) substr($lastLoan->loan_account_number, 3) + 1 : 1;
-            $loanAccountNumber = 'LN-'.str_pad($nextNum, 6, '0', STR_PAD_LEFT);
+            // Past LN-999999 the highest by text is no longer the highest by value.
+            $loanAccountNumber = LoanAccountNumbers::next($lastLoan);
 
             $loan->update([
                 'status' => 'released',
@@ -1696,7 +1696,7 @@ class LoanService
             CollateralPledgeGuard::assertNoDoublePledge($lockedCollateralIds, $loan);
 
             return $loan;
-        });
+        }, racedUniqueIndex: LoanAccountNumbers::INDEX);
 
         // Staff notifications, once the release has committed (a restructure's
         // release is announced as restructure_applied). Outside the transaction

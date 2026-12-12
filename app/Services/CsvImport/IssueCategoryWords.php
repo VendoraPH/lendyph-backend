@@ -99,6 +99,7 @@ final class IssueCategoryWords
         'loan_no_too_long' => 'Loan number too long',
         'account_no_too_long' => 'Account number too long',
         'loan_no_shortened_earlier' => 'Loan number shortened by an earlier import',
+        'loan_no_is_lendy_number' => 'Loan number already given by Lendy',
 
         // A share capital entry
         'reference_number_too_long' => 'Reference number too long',
