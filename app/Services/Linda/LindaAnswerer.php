@@ -7,6 +7,7 @@ use App\Models\Loan;
 use App\Models\Repayment;
 use App\Models\User;
 use App\Services\BranchAccess;
+use App\Services\ExistingLoans\ExistingLoanNumbers;
 use App\Services\Linda\Answers\Answer;
 use App\Services\Linda\Answers\BranchPerformanceAnswer;
 use App\Services\Linda\Answers\CdaSummaryAnswer;
@@ -75,8 +76,8 @@ final class LindaAnswerer
         'credit_scoring_summary' => CreditScoringSummaryAnswer::class,
     ];
 
-    /** The record numbers a lookup reads: receipts, loans (LN-, LA-) and members. */
-    private const LOOKUP_PREFIXES = [Repayment::RECEIPT_PREFIX, 'LN', Loan::CODE_PREFIX, Borrower::CODE_PREFIX];
+    /** The record numbers a lookup reads: receipts, loans (LN-, LA-, and EXST- for a registered existing loan) and members. */
+    private const LOOKUP_PREFIXES = [Repayment::RECEIPT_PREFIX, 'LN', Loan::CODE_PREFIX, ExistingLoanNumbers::PREFIX, Borrower::CODE_PREFIX];
 
     public function __construct(private readonly LindaVisibility $visibility) {}
 
@@ -168,7 +169,7 @@ final class LindaAnswerer
         /** @var LookupAnswer $answer */
         $answer = app(match (true) {
             $prefix === Repayment::RECEIPT_PREFIX => ReceiptLookupAnswer::class,
-            in_array($prefix, ['LN', Loan::CODE_PREFIX], true) => LoanLookupAnswer::class,
+            in_array($prefix, ['LN', Loan::CODE_PREFIX, ExistingLoanNumbers::PREFIX], true) => LoanLookupAnswer::class,
             $request->kind === LindaLookupRequest::RECEIPT => ReceiptLookupAnswer::class,
             $request->kind === LindaLookupRequest::LOAN && $code === '' && $name === '' => LoanLookupAnswer::class,
             $request->reminders && $request->kind === LindaLookupRequest::MEMBER => MemberRemindersAnswer::class,

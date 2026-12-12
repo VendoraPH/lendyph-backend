@@ -14,7 +14,9 @@ use SensitiveParameter;
 
 /**
  * The administrator override in front of Settings → Menu Visibility (finish
- * run round 6, Kevin's task 14zfbg0e9jq).
+ * run round 6, Kevin's task 14zfbg0e9jq) and Settings → Vendora Billing Link
+ * (CRM sales wave S4). Its audit rows name neither page, since either can open
+ * it.
  *
  * - The password lives nowhere in the app: the server holds only its bcrypt
  *   hash (`menu_visibility.override_password_hash`, from the deployment's
@@ -72,7 +74,7 @@ final class AdministratorOverride
         if (! is_string($password) || $password === '' || ! Hash::driver('bcrypt')->check($password, $hash)) {
             AuditLogService::log(
                 self::AUDIT_REFUSED,
-                description: 'Administrator override for Menu Visibility refused: wrong password',
+                description: 'Administrator override refused: wrong password',
                 userId: $user->id,
             );
 
@@ -87,7 +89,7 @@ final class AdministratorOverride
         AuditLogService::log(
             self::AUDIT_GRANTED,
             newValues: ['expires_at' => $expiresAt->toDateTimeString()],
-            description: 'Administrator override for Menu Visibility granted until '.$expiresAt->format('M j, Y, g:i A'),
+            description: 'Administrator override granted until '.$expiresAt->format('M j, Y, g:i A'),
             userId: $user->id,
         );
 
@@ -102,7 +104,7 @@ final class AdministratorOverride
     {
         AuditLogService::log(
             self::AUDIT_REFUSED,
-            description: 'Administrator override for Menu Visibility refused: '.$why,
+            description: 'Administrator override refused: '.$why,
             userId: $user->id,
         );
     }
@@ -135,7 +137,7 @@ final class AdministratorOverride
         MenuVisibilityOverride::query()->where('personal_access_token_id', $token->getKey())->delete();
 
         if ($open) {
-            AuditLogService::log(self::AUDIT_ENDED, description: 'Administrator override for Menu Visibility ended', userId: $user->id);
+            AuditLogService::log(self::AUDIT_ENDED, description: 'Administrator override ended', userId: $user->id);
         }
     }
 

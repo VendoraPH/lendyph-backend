@@ -42,6 +42,9 @@ final class ImportedLoanWriter
      *
      * @param  DateTimeInterface|string|null  $asOfDate  the date the figures are counted to
      *                                                   (`imported_arrears_baseline`)
+     * @param  string|null  $loanAccountNumber  the quick entry's EXST- number
+     *                                          (ExistingLoanNumbers::assign()); the
+     *                                          loans file gives none
      *
      * @throws LogicException when the plan isn't writable (ImportedLoanPlan::isWritable())
      */
@@ -51,6 +54,7 @@ final class ImportedLoanWriter
         ?int $branchId,
         ?int $createdBy,
         DateTimeInterface|string|null $asOfDate,
+        ?string $loanAccountNumber = null,
     ): Loan {
         if (! $plan->isWritable()) {
             throw new LogicException('An existing loan is written only once its schedule is rebuilt and its fees fit its principal.');
@@ -64,15 +68,17 @@ final class ImportedLoanWriter
 
         $loan = Loan::create([
             /*
-             * `loan_account_number` is left NULL on purpose and must stay that
-             * way. LoanService::release() issues the next number with
-             * `(int) substr(MAX(loan_account_number), 3) + 1`, which assumes the
-             * `LN-000123` shape; an external number like `2023-0041` parked
-             * there yields 3, and the next release collides with a number that
-             * already exists. Release would be permanently broken on that
-             * deployment. release() skips NULLs, so the native sequence carries
-             * on from the highest LN actually issued.
+             * The file's own number never goes in `loan_account_number`.
+             * LoanService::release() issues the next LN- number from the
+             * highest `loan_account_number`, read as `(int) substr(…, 3) + 1`;
+             * an external number like `2023-0041` parked there yields 3, and
+             * the next release collides with a number that already exists.
+             * The loans file leaves it NULL. The quick entry stores its EXST-
+             * number there (CRM task LLMP-1, D1): an `EXST-` value always
+             * sorts below `LN-`, and reads as 0 if no LN- number exists yet,
+             * so the LN- sequence carries on unchanged either way.
              */
+            'loan_account_number' => $loanAccountNumber,
             'external_loan_no' => $figures->loanNo,
             /*
              * Where the coop's bookkeeping stops and ours starts. An imported

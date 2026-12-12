@@ -708,6 +708,40 @@ class CsvImportProcessorTest extends TestCase
         return Loan::findOrFail($row->loan_id);
     }
 
+    /**
+     * A file Loan No. that is one of Lendy's own numbers (an EXST- or LN- loan
+     * number, or an LA- application number, any case) is refused in words, so
+     * two loans never show the same number (CRM task LLMP-1 review).
+     */
+    public function test_a_loan_no_that_is_a_lendy_number_is_refused(): void
+    {
+        $this->seedForImport();
+
+        $product = $this->salaryLoanProduct();
+        $existing = Loan::factory()->create(['loan_account_number' => 'EXST-00007']);
+        $released = Loan::factory()->create(['loan_account_number' => 'LN-000042']);
+
+        $run = $this->makeRun(['product_mapping' => ['Salary Loan' => $product->id]]);
+        $this->makeFile($run, 'customers', [$this->customerRow('A-001')]);
+        $loans = $this->makeFile($run, 'loans', [
+            $this->loanRow('A-001', 'exst-00007'),
+            $this->loanRow('A-001', 'LN-000042', ['loan_amount' => '50,000.00']),
+            $this->loanRow('A-001', (string) $released->application_number, ['loan_amount' => '40,000.00']),
+            $this->loanRow('A-001', 'COOP-0001'),
+        ]);
+        $this->runToIdle($run);
+
+        $rows = CsvImportRow::where('csv_import_file_id', $loans->id)->orderBy('id')->get();
+        $this->assertSame(['failed', 'failed', 'failed', 'imported'], $rows->pluck('result')->all());
+        $this->assertSame(['loan_no_is_lendy_number', 'loan_no_is_lendy_number', 'loan_no_is_lendy_number'], $rows->take(3)->pluck('result_category')->all());
+        $this->assertSame(
+            "Loan No. exst-00007 is a number Lendy already gave one of its own loans, so the row was not imported: two loans can't share a number. Use the loan's number from your records.",
+            $rows[0]->result_message,
+        );
+        $this->assertSame(1, Loan::query()->whereNotNull('external_loan_no')->count());
+        $this->assertNull($existing->fresh()->external_loan_no);
+    }
+
     public function test_a_loan_stored_under_its_cut_number_is_already_imported_when_named_in_full(): void
     {
         $this->seedForImport();

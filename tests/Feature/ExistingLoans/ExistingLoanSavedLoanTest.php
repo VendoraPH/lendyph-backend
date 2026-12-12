@@ -38,13 +38,13 @@ class ExistingLoanSavedLoanTest extends TestCase
 
         $loan = Loan::query()->findOrFail($response->json('data.id'));
         $response->assertExactJson([
-            'message' => 'Loan MCC-0001 added.',
-            'data' => ['id' => $loan->id, 'display_number' => 'MCC-0001'],
+            'message' => 'Loan EXST-00001 added.',
+            'data' => ['id' => $loan->id, 'display_number' => 'EXST-00001', 'loan_account_number' => 'EXST-00001'],
         ]);
 
         $this->assertSame('ongoing', $loan->status);
         $this->assertSame('MCC-0001', $loan->external_loan_no);
-        $this->assertNull($loan->loan_account_number);
+        $this->assertSame('EXST-00001', $loan->loan_account_number);
         $this->assertSame('2026-12-09', $loan->imported_arrears_baseline->toDateString());
         $this->assertSame('2026-01-15', $loan->released_at->toDateString());
         $this->assertNull($loan->released_by);
@@ -73,7 +73,7 @@ class ExistingLoanSavedLoanTest extends TestCase
         $this->assertEqualsWithDelta(300.00, $summary['outstanding_interest'], 0.001);
         $this->assertSame('2026-12-09', $summary['payments_counted_until']);
 
-        $this->getJson("/api/loans/{$id}")->assertOk()->assertJsonPath('data.display_number', 'MCC-0001');
+        $this->getJson("/api/loans/{$id}")->assertOk()->assertJsonPath('data.display_number', 'EXST-00001');
     }
 
     public function test_one_audit_row_in_words(): void
@@ -89,7 +89,7 @@ class ExistingLoanSavedLoanTest extends TestCase
         $this->assertSame($id, $row->auditable_id);
         $this->assertSame($this->admin->id, $row->user_id);
         $this->assertSame(
-            "Existing loan MCC-0001 added for {$this->member->full_name} ({$this->member->borrower_code}): Loan Amount ₱10,000.00, balances as of Dec 9, 2026: principal ₱1,666.70, interest ₱300.00",
+            "Existing loan EXST-00001 (previous loan no. MCC-0001) added for {$this->member->full_name} ({$this->member->borrower_code}): Loan Amount ₱10,000.00, balances as of Dec 9, 2026: principal ₱1,666.70, interest ₱300.00",
             $row->description,
         );
     }

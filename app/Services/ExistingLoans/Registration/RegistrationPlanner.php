@@ -92,7 +92,7 @@ final class RegistrationPlanner
             throw ValidationException::withMessages(['borrower_id' => ['Choose the member again: the member chosen is no longer on file or has no branch.']]);
         }
 
-        LoanNumberDuplicates::refuse((string) $details['external_loan_no'], $user);
+        LoanNumberDuplicates::refuse($details['external_loan_no'] ?? null, $user);
 
         $product = LoanProduct::query()->find((int) $details['loan_product_id']);
 

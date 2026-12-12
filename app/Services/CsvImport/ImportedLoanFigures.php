@@ -4,7 +4,8 @@ namespace App\Services\CsvImport;
 
 /**
  * One existing loan as it is carried into Lendy: the figures its schedule is
- * rebuilt from, its own Loan No., its purpose and the fees withheld at release.
+ * rebuilt from, its own Loan No. (optional on the quick entry), its purpose and
+ * the fees withheld at release.
  *
  * Both ways an existing loan arrives build one: a Data Import loans row
  * (CsvImportProcessor) and the Add Existing Loan form (ExistingLoanEntry).
@@ -16,7 +17,7 @@ final class ImportedLoanFigures
      * @param  list<array{name: string, amount: string, centavos: int}>  $deductions  ImportedLoanWriter::deductions()
      */
     public function __construct(
-        public readonly string $loanNo,
+        public readonly ?string $loanNo,
         public readonly LoanReconstructionInput $input,
         public readonly ?string $purpose,
         public readonly array $deductions,

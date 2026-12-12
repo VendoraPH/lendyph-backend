@@ -41,11 +41,11 @@ class RegisteredLoanLedgerGapsTest extends TestCase
             $this->admin->id,
         );
 
-        $id = $this->draft(['external_loan_no' => 'OLD-0002']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $inOpening = $this->confirm($id, body: ['in_opening_balances' => true])->assertCreated()->json('data.id');
 
-        $id = $this->draft(['external_loan_no' => 'OLD-0003']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0003', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $posted = $this->confirm($id, body: ['in_opening_balances' => false])->assertCreated()->json('data.id');
 
@@ -58,7 +58,7 @@ class RegisteredLoanLedgerGapsTest extends TestCase
         $this->assertSame('not_posted', $rows[$early->id]['opening_position']);
         $this->assertSame('Not posted: registered before the opening balances were finalised', $rows[$early->id]['opening_position_label']);
         $this->assertStringStartsWith('Registered existing loan, registered before the opening balances were finalised: nothing posted.', $rows[$early->id]['reason']);
-        $this->assertSame('OLD-0001', $rows[$early->id]['reference']);
+        $this->assertSame('EXST-00001', $rows[$early->id]['reference']);
         $this->assertSame('2026-01-15', $rows[$early->id]['date']);
 
         $this->assertSame('in_opening_balances', $rows[$inOpening]['opening_position']);

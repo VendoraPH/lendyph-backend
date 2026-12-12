@@ -6,6 +6,7 @@ use App\Models\Borrower;
 use App\Models\Loan;
 use App\Models\Repayment;
 use App\Models\User;
+use App\Services\ExistingLoans\ExistingLoanNumbers;
 use App\Services\SequenceCode;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Support\Collection;
@@ -65,7 +66,7 @@ final class LindaFinder
         ];
     }
 
-    /** A loan by its loan account number (LN-) or application number (LA-). */
+    /** A loan by its loan account number (LN-, or EXST- for a registered existing loan) or application number (LA-). */
     public function loanByNumber(User $user, string $number): ?Loan
     {
         $number = mb_strtoupper(trim($number));
@@ -94,8 +95,10 @@ final class LindaFinder
 
     /**
      * A record number as typed and as stored: upper case, and its digits
-     * padded to the stored width (SequenceCode::PAD_LENGTH), so "LN-42" and
-     * "LN-0042" find LN-000042. A longer number is matched as typed.
+     * padded to the stored width (SequenceCode::PAD_LENGTH; five for EXST-,
+     * ExistingLoanNumbers::PAD_LENGTH), so "LN-42" and "LN-0042" find
+     * LN-000042 and "EXST-12" finds EXST-00012. A longer number is matched as
+     * typed.
      *
      * @return list<string>
      */
@@ -109,7 +112,7 @@ final class LindaFinder
 
         return array_values(array_unique([
             $typed,
-            $parts[1].'-'.str_pad($parts[2], SequenceCode::PAD_LENGTH, '0', STR_PAD_LEFT),
+            $parts[1].'-'.str_pad($parts[2], $parts[1] === ExistingLoanNumbers::PREFIX ? ExistingLoanNumbers::PAD_LENGTH : SequenceCode::PAD_LENGTH, '0', STR_PAD_LEFT),
         ]));
     }
 

@@ -8,7 +8,8 @@ use Illuminate\Support\Carbon;
 
 /**
  * An open administrator override for Settings → Menu Visibility (finish run
- * round 6): one per sign-in, bound to its Sanctum access token. The token's row
+ * round 6) and Settings → Vendora Billing Link (CRM sales wave S4): one per
+ * sign-in, bound to its Sanctum access token. The token's row
  * cascades this one away, so signing out ends it; a refresh carries it to the
  * new token with the same expiry (AuthController::refresh()). Past
  * `expires_at` it opens nothing. Written only by

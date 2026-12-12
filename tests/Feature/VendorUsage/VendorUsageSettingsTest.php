@@ -97,6 +97,20 @@ class VendorUsageSettingsTest extends TestCase
         $this->asStaff('PATCH', self::BASE, ['enabled' => true])->assertOk()->assertJsonPath('data.enabled', true);
     }
 
+    public function test_the_override_opened_for_the_billing_link_is_audited_without_naming_menu_visibility(): void
+    {
+        $this->freezeSecond();
+
+        $this->openOverrideForStaff();
+        $this->asStaff('PATCH', self::BASE, ['enabled' => true])->assertOk();
+
+        $expiresAt = now()->addMinutes(15);
+        $row = AuditLog::query()->where('action', 'menu_visibility_override_granted')->sole();
+        $this->assertSame($this->superAdmin()->id, $row->user_id);
+        $this->assertSame('Administrator override granted until '.$expiresAt->format('M j, Y, g:i A'), $row->description);
+        $this->assertStringNotContainsString('Menu Visibility', $row->description);
+    }
+
     public function test_turning_the_feed_on_makes_the_keys_once_and_is_audited_in_words(): void
     {
         $this->openOverrideForStaff();

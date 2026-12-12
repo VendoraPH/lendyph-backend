@@ -930,7 +930,7 @@ it('has no path writing an active loan status outside the ones that are accounte
         //
         // The moment either path learns to attach collateral, that stops
         // being true and this line has to move to the guarded list.
-        'app/Services/CsvImport/ImportedLoanWriter.php:128 — \'status\' => \'ongoing\',',
+        'app/Services/CsvImport/ImportedLoanWriter.php:134 — \'status\' => \'ongoing\',',
         // RegisteredLoanWriter::write(), behind the Existing Loans Registration
         // wizard (its replay, always rolled back, and Confirm & Save): the
         // same case as ImportedLoanWriter above. A Loan::create() straight as
@@ -939,7 +939,7 @@ it('has no path writing an active loan status outside the ones that are accounte
         // pledged only AFTER the create, as its own pivot write through
         // CollateralAttacher under the collateral locks, checked by
         // CollateralPledgeGuard, so it is guarded there, not by this line.
-        'app/Services/ExistingLoans/Registration/RegisteredLoanWriter.php:83 — \'status\' => \'ongoing\',',
+        'app/Services/ExistingLoans/Registration/RegisteredLoanWriter.php:88 — \'status\' => \'ongoing\',',
         // release(): approved → released. Its lock is the first statement of the
         // transaction; the assertion runs at the end, after
         // closeRestructuredSource() has taken any restructure source out of the

@@ -18,7 +18,7 @@ use UnexpectedValueException;
  *
  * It reads English, Tagalog/Taglish and Bisaya/Cebuano, in this order:
  * 1. A record number: member and co-maker codes (BRW-, CMK-), loan numbers
- *    (LA-, LN-, PN-, SOA-), receipts and the other transaction codes (RCP-,
+ *    (LA-, LN-, EXST-, PN-, SOA-), receipts and the other transaction codes (RCP-,
  *    SC-, SCV-, JE-, ADJ-, GC-, SAV-, SVT-, SVI-, TD-, REQ-, MC-) with any
  *    number of digits after a dash, a hash or a space ("LN-42", "ln#42",
  *    "RCP 7"), the six common ones with 3 or more digits and nothing between
@@ -65,12 +65,12 @@ final class LindaLookup
     /** Record-number prefixes, by the kind of lookup they belong to. */
     private const MEMBER_CODES = ['BRW', 'CMK'];
 
-    private const LOAN_CODES = ['LA', 'LN', 'PN', 'SOA'];
+    private const LOAN_CODES = ['LA', 'LN', 'EXST', 'PN', 'SOA'];
 
     private const RECEIPT_CODES = ['RCP', 'SC', 'SCV', 'JE', 'ADJ', 'GC', 'SAV', 'SVT', 'SVI', 'TD', 'REQ', 'MC'];
 
     /** Every known prefix, longest first for the regular expressions. */
-    private const KNOWN_PREFIXES = 'SOA|SCV|SVT|SVI|SAV|REQ|ADJ|BRW|CMK|RCP|LA|LN|PN|SC|JE|GC|TD|MC';
+    private const KNOWN_PREFIXES = 'EXST|SOA|SCV|SVT|SVI|SAV|REQ|ADJ|BRW|CMK|RCP|LA|LN|PN|SC|JE|GC|TD|MC';
 
     /** A known prefix (optionally two, "SC-RCP"), then a dash, a hash or a space, then any number of digits. */
     private const KNOWN_CODE_PATTERN = '/(?<![\pL\pN])('.self::KNOWN_PREFIXES.')(?:-('.self::KNOWN_PREFIXES.'))?(?:[ \t]*+[-#][ \t]*+|[ \t]++)(\d++(?:-\d++)*+)(?![\pL\pN])/iu';
@@ -79,7 +79,7 @@ final class LindaLookup
     private const CODE_PATTERN = '/(?<![\pL\pN])([A-Za-z]{1,5})(?:-[A-Za-z]{2,5})?-\d{3,}+(?:-\d++)*+(?![\pL\pN])/u';
 
     /** The common codes written with nothing between the prefix and 3 or more digits. */
-    private const LOOSE_CODE_PATTERN = '/(?<![\pL\pN])(BRW|CMK|LN|LA|PN|RCP)(\d{3,}+)(?![\pL\pN])/iu';
+    private const LOOSE_CODE_PATTERN = '/(?<![\pL\pN])(EXST|BRW|CMK|LN|LA|PN|RCP)(\d{3,}+)(?![\pL\pN])/iu';
 
     private const EMAIL_PATTERN = '/[\pL\pN._%+\-]++@[\pL\pN.\-]+\.\pL{2,}/u';
 

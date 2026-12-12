@@ -40,7 +40,7 @@ class RegistrationBillingTest extends TestCase
         $this->assertSame('existing_loan_registration', $event->event_type);
         $this->assertSame('wizard', $event->channel);
         $this->assertSame($loan->id, $event->loan_id);
-        $this->assertSame('OLD-0001', $event->loan_display_number);
+        $this->assertSame('EXST-00001', $event->loan_display_number);
         $this->assertSame('2026-12', $event->billing_period);
         $this->assertSame(2000, $event->list_amount_centavos);
         $this->assertSame('PHP', $event->currency);

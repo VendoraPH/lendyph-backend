@@ -47,7 +47,7 @@ class RegistrationOpeningPositionTest extends TestCase
         $this->finaliseOpeningBalances('2026-06-30');
 
         // Once they exist, the answer is required.
-        $id = $this->draft(['external_loan_no' => 'OLD-0002']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0002', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $this->confirm($id)->assertUnprocessable()
             ->assertJsonPath('errors.in_opening_balances.0', 'Say whether this loan\'s balance is already in the opening balances (as of Jun 30, 2026).');
@@ -57,7 +57,7 @@ class RegistrationOpeningPositionTest extends TestCase
         $this->assertSame(0, AccountingJournal::query()->where('source', 'existing_loan')->count());
 
         // Not in them: Dr loans receivable / Cr 3050 for the principal owed.
-        $id = $this->draft(['external_loan_no' => 'OLD-0003']);
+        $id = $this->draft(['external_loan_no' => 'OLD-0003', 'confirm_duplicate' => true]);
         $this->reconcile($id, $this->matchingRecord())->assertOk();
         $loanId = $this->confirm($id, body: ['in_opening_balances' => false])->assertCreated()->json('data.id');
 
@@ -66,7 +66,8 @@ class RegistrationOpeningPositionTest extends TestCase
         $this->assertSame('2026-12-09', Carbon::parse($journal->date)->toDateString());
         $this->assertSame($this->branch->id, $journal->branch_id);
         $this->assertSame($loanId, (int) $journal->postable_id);
-        $this->assertStringContainsString('OLD-0003', (string) $journal->description);
+        $this->assertStringContainsString((string) Loan::query()->findOrFail($loanId)->loan_account_number, (string) $journal->description);
+        $this->assertStringStartsWith('EXST-', (string) Loan::query()->findOrFail($loanId)->loan_account_number);
         $this->assertStringContainsString('registered existing loan', (string) $journal->description);
         $this->assertStringContainsString('released Jan 15, 2026', (string) $journal->description);
 

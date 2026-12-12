@@ -184,7 +184,7 @@ class RegistrationCompletionsTest extends TestCase
 
         $row = AuditLog::query()->where('action', 'collateral_attached')->where('auditable_id', $loan->id)->sole();
         $this->assertSame(Loan::class, $row->auditable_type);
-        $this->assertSame("Collateral #{$collateral->id} attached to loan OLD-0001 at ₱15,000.00", $row->description);
+        $this->assertSame("Collateral #{$collateral->id} attached to loan EXST-00001 at ₱15,000.00", $row->description);
         $this->assertSame($this->admin->id, $row->user_id);
     }
 
@@ -422,7 +422,7 @@ class RegistrationCompletionsTest extends TestCase
         $loan = $this->registered();
 
         $this->preview($loan->registration_id)->assertConflict()
-            ->assertJsonPath('message', 'This draft is already registered as OLD-0001.');
+            ->assertJsonPath('message', 'This draft is already registered as EXST-00001.');
     }
 
     // ── The `existing_loan_registered` audit row (plan §6.2) ────────────────
@@ -441,7 +441,7 @@ class RegistrationCompletionsTest extends TestCase
         $this->assertSame($loan->id, $row->auditable_id);
         $this->assertSame($admin->id, $row->user_id);
         $this->assertSame(
-            'Existing loan OLD-0001 registered for '.$this->member->full_name.' ('.$this->member->borrower_code.') by '.$admin->full_name.', entered Dec 9, 2026 at 10:00 AM; originally released Jan 15, 2026; Loan Amount ₱12,000.00, deductions ₱250.00, net proceeds ₱11,750.00; balances as of Dec 9, 2026: Principal Balance ₱2,000.00, unpaid interest ₱720.00, unpaid penalty ₱0.00, insurance premium owed ₱0.00, Total Outstanding ₱2,720.00; 10 past payments, 0 past penalties, 1 fee, 0 adjustments.',
+            'Existing loan EXST-00001 (previous loan no. OLD-0001) registered for '.$this->member->full_name.' ('.$this->member->borrower_code.') by '.$admin->full_name.', entered Dec 9, 2026 at 10:00 AM; originally released Jan 15, 2026; Loan Amount ₱12,000.00, deductions ₱250.00, net proceeds ₱11,750.00; balances as of Dec 9, 2026: Principal Balance ₱2,000.00, unpaid interest ₱720.00, unpaid penalty ₱0.00, insurance premium owed ₱0.00, Total Outstanding ₱2,720.00; 10 past payments, 0 past penalties, 1 fee, 0 adjustments.',
             $row->description,
         );
         $this->assertSame($admin->full_name, $row->new_values['registered_by']);

@@ -9,21 +9,29 @@ use App\Services\BranchAccess;
 use Illuminate\Validation\ValidationException;
 
 /**
- * The duplicate Loan No. rule every existing-loan path shares: the Add
- * Existing Loan quick entry (ExistingLoanEntry) and the Existing Loans
+ * The duplicate previous loan no. rule every existing-loan path shares: the
+ * Add Existing Loan quick entry (ExistingLoanEntry) and the Existing Loans
  * Registration wizard (plan §5, step 2). Compared trimmed and ignoring case,
- * against other loans' own numbers and against Lendy's LN- and LA- numbers.
+ * against other loans' own numbers and against Lendy's own LN-, LA- and EXST-
+ * numbers. The previous loan no. is optional since CRM task LLMP-1 (D5): a
+ * blank one is checked against nothing.
  */
 final class LoanNumberDuplicates
 {
     /**
-     * A Loan No. already on file: another loan's own number, compared trimmed
-     * and ignoring case, or a Lendy loan or application number.
+     * A previous loan no. already on file: another loan's own number, compared
+     * trimmed and ignoring case, or a Lendy loan or application number.
      *
      * @throws ValidationException
      */
-    public static function refuse(string $loanNo, User $user): void
+    public static function refuse(?string $loanNo, User $user): void
     {
+        $loanNo = trim((string) $loanNo);
+
+        if ($loanNo === '') {
+            return;
+        }
+
         $folded = mb_strtolower($loanNo);
 
         $existing = Loan::query()
@@ -37,7 +45,7 @@ final class LoanNumberDuplicates
                 : null;
 
             throw ValidationException::withMessages(['external_loan_no' => [sprintf(
-                'Loan No. %s is already on file as %s%s.',
+                'Previous loan no. %s is already on file as %s%s.',
                 $loanNo,
                 $existing->displayNumber(),
                 $member === null ? '' : ", for {$member->full_name} ({$member->borrower_code})",
@@ -52,7 +60,7 @@ final class LoanNumberDuplicates
 
         if ($native) {
             throw ValidationException::withMessages(['external_loan_no' => [
-                "Loan No. {$loanNo} is a number Lendy already gave one of its own loans. Use the number from your records.",
+                "Previous loan no. {$loanNo} is a number Lendy already gave one of its own loans. Use the number from your records, or leave it blank.",
             ]]);
         }
     }

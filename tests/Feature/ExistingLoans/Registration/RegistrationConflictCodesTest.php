@@ -51,7 +51,7 @@ class RegistrationConflictCodesTest extends TestCase
         $loan = $this->registered();
 
         $this->preview($loan->registration_id)->assertConflict()->assertExactJson([
-            'message' => 'This draft is already registered as OLD-0001.',
+            'message' => 'This draft is already registered as EXST-00001.',
             'code' => 'registration_already_registered',
         ]);
     }
@@ -63,7 +63,7 @@ class RegistrationConflictCodesTest extends TestCase
         $this->confirm($id)->assertCreated();
 
         $this->confirm($id, (string) Str::uuid())->assertConflict()->assertExactJson([
-            'message' => 'This draft was already registered as loan OLD-0001.',
+            'message' => 'This draft was already registered as loan EXST-00001.',
             'code' => 'registration_already_registered',
         ]);
     }

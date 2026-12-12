@@ -10,6 +10,7 @@ use App\Models\ExistingLoanRegistration;
 use App\Models\Loan;
 use App\Models\User;
 use App\Services\BranchAccess;
+use App\Services\ExistingLoans\PossibleDuplicateLoan;
 use App\Services\ExistingLoans\Registration\RegistrationPresenter;
 use App\Services\ExistingLoans\Registration\RegistrationRegistrar;
 use App\Services\LikePattern;
@@ -58,7 +59,7 @@ class ExistingLoanRegistrationController extends Controller
     #[OA\Get(
         path: '/api/existing-loans/registrations',
         summary: 'List existing loan registrations',
-        description: 'Drafts and registered loans in the caller\'s branches, newest first. `status` = draft, registered or discarded (default: draft and registered); `search` matches the original Loan No. Registered rows carry the loan\'s figures now (`total_outstanding`, `display_status_label`). Needs existing_loans:view.',
+        description: 'Drafts and registered loans in the caller\'s branches, newest first. `status` = draft, registered or discarded (default: draft and registered); `search` matches the loan\'s EXST- number or the previous loan no. Registered rows carry the loan\'s figures now (`total_outstanding`, `display_status_label`). Needs existing_loans:view.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         responses: [
@@ -93,7 +94,9 @@ class ExistingLoanRegistrationController extends Controller
             $pattern = LikePattern::contains(mb_strtolower(trim((string) $filters['search'])));
             $query->where(fn (Builder $q) => $q
                 ->whereRaw("LOWER(JSON_UNQUOTE(JSON_EXTRACT(payload, '$.details.external_loan_no'))) LIKE ?", [$pattern])
-                ->orWhereHas('loan', fn (Builder $loan) => $loan->where('external_loan_no', 'like', $pattern)));
+                ->orWhereHas('loan', fn (Builder $loan) => $loan->where(fn (Builder $numbers) => $numbers
+                    ->where('external_loan_no', 'like', $pattern)
+                    ->orWhere('loan_account_number', 'like', $pattern))));
         }
 
         $page = $query->orderByDesc('updated_at')->orderByDesc('id')->paginate((int) ($filters['per_page'] ?? 25));
@@ -153,7 +156,7 @@ class ExistingLoanRegistrationController extends Controller
     #[OA\Put(
         path: '/api/existing-loans/registrations/{registration}/steps/{step}',
         summary: 'Save one step of an existing loan registration',
-        description: 'Steps: `member` {borrower_id}; `details` {external_loan_no, loan_product_id, principal_amount, interest_rate, term, frequency, date_released, as_of_date, purpose?, account_officer_id?, scb_amount?, first_payment_date?, co_maker_ids? (member ids), collateral_ids?}: the first payment date is the first due date (after the release date, at most 2 periods after it; an upon-maturity loan\'s is its maturity date), later monthly dates keep its day, capped at month end; the account officer is active staff holding loans:create in the member\'s branch; co-makers and collateral follow the loan form\'s rules (collateral needs collaterals:update) and are linked at Confirm & Save; `fees` {items: [{fee_id, status} for a Settings → Fees rule, worked out by the server, or {name, type, amount, status}]}; `schedule` {rows: [{period_number, due_date, principal_due, interest_due}] or null}; `payments` {payments: [{payment_date, amount, method, reference_number?, remarks?}], penalties: [{period_number, charged_on, amount, remarks?}]}; `reconciliation` {recorded: {principal, interest, penalty, insurance}}. Money in pesos (2 decimals), dates YYYY-MM-DD. Any save clears the confirmed balances. Needs existing_loans:create.',
+        description: 'Steps: `member` {borrower_id}; `details` {external_loan_no? (the previous loan no. from the coop\'s records; the loan\'s own number is the EXST- number given at Confirm & Save, GET /api/existing-loans/next-number previews it, and a sent loan_account_number is ignored), loan_product_id, principal_amount, interest_rate, term, frequency, date_released, as_of_date, purpose?, account_officer_id?, scb_amount?, first_payment_date?, co_maker_ids? (member ids), collateral_ids?, confirm_duplicate? (true to save beside a likely duplicate: the same member\'s existing or imported loan released the same day for the same amount answers 422 with `code` = possible_duplicate, `errors.possible_duplicate` and `duplicate_of.display_number` otherwise)}: the first payment date is the first due date (after the release date, at most 2 periods after it; an upon-maturity loan\'s is its maturity date), later monthly dates keep its day, capped at month end; the account officer is active staff holding loans:create in the member\'s branch; co-makers and collateral follow the loan form\'s rules (collateral needs collaterals:update) and are linked at Confirm & Save; `fees` {items: [{fee_id, status} for a Settings → Fees rule, worked out by the server, or {name, type, amount, status}]}; `schedule` {rows: [{period_number, due_date, principal_due, interest_due}] or null}; `payments` {payments: [{payment_date, amount, method, reference_number?, remarks?}], penalties: [{period_number, charged_on, amount, remarks?}]}; `reconciliation` {recorded: {principal, interest, penalty, insurance}}. Money in pesos (2 decimals), dates YYYY-MM-DD. Any save clears the confirmed balances. Needs existing_loans:create.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         responses: [
@@ -287,13 +290,13 @@ class ExistingLoanRegistrationController extends Controller
     #[OA\Post(
         path: '/api/existing-loans/registrations/{registration}/confirm',
         summary: 'Confirm & Save an existing loan registration',
-        description: 'Header `Idempotency-Key` (a UUID) is required; the same key answers the first save again (`Idempotent-Replayed: true`). Body: `in_opening_balances` (true or false), required once the opening balances are finalised. Writes the loan (Ongoing, `registration_source` = existing_loan), its schedule, history, opening-position journal, billable event and audit row in one transaction, or nothing. Needs existing_loans:create, loans:create and borrowers:view.',
+        description: 'Header `Idempotency-Key` (a UUID) is required; the same key answers the first save again (`Idempotent-Replayed: true`). Body: `in_opening_balances` (true or false), required once the opening balances are finalised; `confirm_duplicate` (true to save beside a likely duplicate). The same member already holding an existing or imported loan released on the same date for the same amount answers 422 with `code` = possible_duplicate, `errors.possible_duplicate` and `duplicate_of.display_number`, unless this body or the details step (for that same loan) carried `confirm_duplicate: true`; a loan saved anyway says so in its audit row. Writes the loan (Ongoing, `registration_source` = existing_loan), its schedule, history, opening-position journal, billable event and audit row in one transaction, or nothing. Needs existing_loans:create, loans:create and borrowers:view.',
         tags: ['Loans'],
         security: [['sanctum' => []]],
         responses: [
-            new OA\Response(response: 201, description: '`{message, data: {id, display_number, registration_id}}`'),
-            new OA\Response(response: 409, description: 'The balances changed since they were confirmed, the draft was registered under another key, the same Loan No. registered at the same moment, or another registration being saved at that moment ("Save again."); nothing written'),
-            new OA\Response(response: 422, description: 'In words'),
+            new OA\Response(response: 201, description: '`{message, data: {id, display_number, registration_id}}`: `display_number` is the loan\'s EXST- number, given when the save commits'),
+            new OA\Response(response: 409, description: 'The balances changed since they were confirmed, the draft was registered under another key, the same previous loan no. registered at the same moment, or another registration being saved at that moment ("Save again."); nothing written'),
+            new OA\Response(response: 422, description: 'In words; `code` = possible_duplicate for a likely duplicate'),
         ],
     )]
     public function confirm(Request $request, int $registration): JsonResponse
@@ -305,10 +308,13 @@ class ExistingLoanRegistrationController extends Controller
         $validated = Validator::make([
             'idempotency_key' => $request->header('Idempotency-Key'),
             'in_opening_balances' => $request->input('in_opening_balances'),
+            PossibleDuplicateLoan::CONFIRM_FIELD => $request->input(PossibleDuplicateLoan::CONFIRM_FIELD),
         ], [
             'idempotency_key' => ['required', 'uuid'],
             'in_opening_balances' => ['nullable', 'boolean'],
+            PossibleDuplicateLoan::CONFIRM_FIELD => ['nullable', 'boolean'],
         ], [
+            PossibleDuplicateLoan::CONFIRM_FIELD.'.boolean' => 'Say yes or no to saving beside the possible duplicate.',
             'idempotency_key.required' => self::KEY_REQUIRED,
             'idempotency_key.uuid' => self::KEY_REQUIRED,
             'in_opening_balances.boolean' => 'Answer yes or no: is this loan\'s balance already in the opening balances?',
@@ -321,6 +327,7 @@ class ExistingLoanRegistrationController extends Controller
             strtolower((string) $validated['idempotency_key']),
             $answer === null ? null : filter_var($answer, FILTER_VALIDATE_BOOL),
             $user,
+            filter_var($validated[PossibleDuplicateLoan::CONFIRM_FIELD] ?? false, FILTER_VALIDATE_BOOL),
         );
 
         $display = $loan->displayNumber();

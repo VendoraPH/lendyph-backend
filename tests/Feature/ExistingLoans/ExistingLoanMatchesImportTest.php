@@ -22,9 +22,11 @@ class ExistingLoanMatchesImportTest extends TestCase
     use BuildsCsvImports;
 
     /**
-     * The columns that tell two loans apart by identity, never by figures.
+     * The columns that tell two loans apart by identity, never by figures. The
+     * form's loan also gets its EXST- number (CRM task LLMP-1); the file's
+     * keeps none.
      */
-    private const IDENTITY_COLUMNS = ['id', 'application_number', 'external_loan_no', 'created_at', 'updated_at'];
+    private const IDENTITY_COLUMNS = ['id', 'application_number', 'loan_account_number', 'external_loan_no', 'created_at', 'updated_at'];
 
     private LoanProduct $product;
 
@@ -80,7 +82,9 @@ class ExistingLoanMatchesImportTest extends TestCase
     {
         $this->actingAs($this->admin);
 
-        $response = $this->postJson('/api/existing-loans', $body)->assertCreated();
+        // The same member, release date and amount as the imported loan: the
+        // likely-duplicate check asks, and this comparison saves anyway.
+        $response = $this->postJson('/api/existing-loans', [...$body, 'confirm_duplicate' => true])->assertCreated();
 
         return Loan::query()->findOrFail($response->json('data.id'));
     }
@@ -142,6 +146,8 @@ class ExistingLoanMatchesImportTest extends TestCase
         $this->assertCount(6, $this->scheduleRows($entered));
         $this->assertSame($this->scheduleRows($imported), $this->scheduleRows($entered));
         $this->assertSame('L-0002', $entered->external_loan_no);
+        $this->assertNull($imported->loan_account_number);
+        $this->assertSame('EXST-00001', $entered->loan_account_number);
     }
 
     public function test_the_filled_in_maturity_date_and_interest_make_the_same_loan(): void

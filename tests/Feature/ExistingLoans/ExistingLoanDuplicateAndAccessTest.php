@@ -38,7 +38,7 @@ class ExistingLoanDuplicateAndAccessTest extends TestCase
             $response = $this->saveEntry(['external_loan_no' => $loanNo])->assertStatus(422);
 
             $this->assertSame(
-                ['Loan No. '.trim($loanNo)." is already on file as MCC-0001, for {$this->member->full_name} ({$this->member->borrower_code})."],
+                ['Previous loan no. '.trim($loanNo)." is already on file as EXST-00001, for {$this->member->full_name} ({$this->member->borrower_code})."],
                 $response->json('errors.external_loan_no'),
             );
         }
@@ -57,7 +57,7 @@ class ExistingLoanDuplicateAndAccessTest extends TestCase
 
         $this->saveEntry(['external_loan_no' => 'far-1'])
             ->assertStatus(422)
-            ->assertJsonValidationErrors(['external_loan_no' => 'Loan No. far-1 is already on file as FAR-1.']);
+            ->assertJsonValidationErrors(['external_loan_no' => 'Previous loan no. far-1 is already on file as EXST-00001.']);
     }
 
     public function test_a_lendy_loan_or_application_number_is_refused(): void
@@ -69,7 +69,7 @@ class ExistingLoanDuplicateAndAccessTest extends TestCase
 
             $this->saveEntry(['external_loan_no' => $number])
                 ->assertStatus(422)
-                ->assertJsonValidationErrors(['external_loan_no' => "Loan No. {$number} is a number Lendy already gave one of its own loans. Use the number from your records."]);
+                ->assertJsonValidationErrors(['external_loan_no' => "Previous loan no. {$number} is a number Lendy already gave one of its own loans. Use the number from your records, or leave it blank."]);
         }
     }
 
@@ -82,7 +82,7 @@ class ExistingLoanDuplicateAndAccessTest extends TestCase
                 return;
             }
 
-            DB::table('loans')->insert(array_merge($loan->getAttributes(), ['application_number' => 'LA-999999']));
+            DB::table('loans')->insert(array_merge($loan->getAttributes(), ['application_number' => 'LA-999999', 'loan_account_number' => null]));
         });
 
         $this->saveEntry(['external_loan_no' => 'RACE-1'])
