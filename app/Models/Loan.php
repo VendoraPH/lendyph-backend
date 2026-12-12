@@ -882,9 +882,11 @@ class Loan extends Model
 
     /**
      * Registered through the Existing Loans Registration wizard. Such a loan
-     * is also isImported() (it carries `external_loan_no` and
-     * `imported_arrears_baseline`), so every imported-loan rule applies to it;
-     * this is asked only where the words or the behaviour differ (plan D1).
+     * is also isImported() (it carries `imported_arrears_baseline`, and the
+     * previous loan no. in `external_loan_no` when one was given), so every
+     * imported-loan rule applies to it; this is asked only where the words or
+     * the behaviour differ (plan D1). Its own number is the EXST- number in
+     * `loan_account_number` (CRM task LLMP-1).
      */
     public function isRegisteredExisting(): bool
     {
@@ -898,9 +900,10 @@ class Loan extends Model
 
     /**
      * The number a loan is shown by, everywhere (finish run round 7): its own
-     * LN- number, else the cooperative file's Loan No. (an imported loan, whose
-     * LN- number the importer leaves empty on purpose), else its application
-     * number. Sent as `display_number` on loan rows. Null only when the loan
+     * number in `loan_account_number` (LN- when released, or EXST- for an
+     * existing loan registered in the app, CRM task LLMP-1), else the
+     * cooperative file's Loan No. (a Data Import loan, which gets no number of
+     * its own), else its application number. Sent as `display_number` on loan rows. Null only when the loan
      * has none of the three; a loan is never named "LN-<id>".
      */
     public function displayNumber(): ?string

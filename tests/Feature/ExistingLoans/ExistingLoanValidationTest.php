@@ -32,7 +32,6 @@ class ExistingLoanValidationTest extends TestCase
         foreach ([
             'borrower_id' => 'Choose the member the loan belongs to.',
             'loan_product_id' => 'Choose the loan product.',
-            'external_loan_no' => 'Enter the Loan No. from your records.',
             'principal_amount' => 'Enter the loan amount.',
             'interest_rate' => 'Enter the interest rate.',
             'payment_frequency' => 'Choose the payment frequency.',
@@ -44,6 +43,9 @@ class ExistingLoanValidationTest extends TestCase
         ] as $field => $message) {
             $this->assertSame([$message], $response->json("errors.{$field}"), $field);
         }
+
+        // The previous loan no. is optional (CRM task LLMP-1, D5).
+        $this->assertNull($response->json('errors.external_loan_no'));
     }
 
     public function test_a_fully_paid_loan_is_refused(): void

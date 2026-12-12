@@ -332,6 +332,9 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     Route::apiResource('loans', LoanController::class);
     // Add Existing Loan: an existing loan typed in from the coop's records,
     // written by the Data Import's engine (`imports:process` and `loans:create`).
+    // The next EXST- number, read-only, for either registration form (CRM
+    // task LLMP-1); its permissions and switches are the controller's.
+    Route::get('/existing-loans/next-number', [ExistingLoanController::class, 'nextNumber']);
     Route::post('/existing-loans/preview', [ExistingLoanController::class, 'preview']);
     Route::post('/existing-loans', [ExistingLoanController::class, 'store']);
     // The Existing Loans Registration wizard (notes/existing-loans/plan.md §5):

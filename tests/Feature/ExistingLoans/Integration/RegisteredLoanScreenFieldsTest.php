@@ -83,7 +83,7 @@ class RegisteredLoanScreenFieldsTest extends TestCase
         $small = $this->queriesForAPage();
 
         foreach (['OLD-0002', 'OLD-0003', 'OLD-0004'] as $number) {
-            $this->registered(['external_loan_no' => $number]);
+            $this->registered(['external_loan_no' => $number, 'confirm_duplicate' => true]);
         }
 
         $this->assertSame(4, Loan::query()->where('registration_source', 'existing_loan')->count());

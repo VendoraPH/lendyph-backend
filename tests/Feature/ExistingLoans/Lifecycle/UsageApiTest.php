@@ -65,7 +65,7 @@ class UsageApiTest extends TestCase
             'list_amount' => '20.00',
             'currency' => 'PHP',
             'reverses_uuid' => null,
-            'loan_display_number' => 'OLD-0001',
+            'loan_display_number' => 'EXST-00001',
         ], $response->json('data.0'));
         $this->assertSame($charge->uuid, $response->json('data.1.reverses_uuid'));
         $this->assertSame($reversal->uuid, $response->json('data.1.uuid'));
