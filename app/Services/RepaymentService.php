@@ -185,6 +185,14 @@ class RepaymentService
      * It skips only the cutoff, the late-penalty steps (no penalty is computed
      * before the as-of date; the record's own penalties are laid on first) and
      * the books (history posts nothing); every allocation rule is unchanged.
+     *
+     * A cash payment that saves gets the next `PYMT-[year]-[0001]` number in
+     * its payment date's year (CRM task LLMP-4, D1-D6): the server is the
+     * source, so a reference sent with it is replaced. It is given inside the
+     * caller's transaction, after the loan's lock and before the newest
+     * receipt's (CashReferences::assign()), so a payment that rolls back uses
+     * none. A preview and the replay save nothing and take none; auto-pay
+     * records as `auto_pay`, so it takes none either.
      */
     public function recordRepaymentOnLockedLoan(
         Loan $loan,
@@ -370,6 +378,10 @@ class RepaymentService
         // Step 5: Persist repayment
         $balanceBeforeCentavos = LoanService::toCentavos($balanceBefore);
         $balanceAfterCentavos = max(0, $balanceBeforeCentavos - $principalApplied);
+
+        if ($method === 'cash' && ! $preview && ! $historical) {
+            $referenceNumber = app(CashReferences::class)->assign(CashReferences::PAYMENT, CashReferences::NO_OWNER_PART, [$paymentDate->toDateString()], 'reference_number')[0];
+        }
 
         $repayment = Repayment::create([
             'loan_id' => $loan->id,
