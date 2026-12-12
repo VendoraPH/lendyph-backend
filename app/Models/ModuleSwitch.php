@@ -1,0 +1,27 @@
+<?php
+
+namespace App\Models;
+
+use Illuminate\Database\Eloquent\Model;
+
+/**
+ * A runtime feature switch (contract §1, feature.*). A key with no row is on.
+ * Written only by App\Services\Modules\FeatureSwitches.
+ *
+ * @property int $id
+ * @property string $key
+ * @property bool $enabled
+ * @property int|null $updated_by
+ */
+class ModuleSwitch extends Model
+{
+    protected $fillable = ['key', 'enabled', 'updated_by'];
+
+    protected function casts(): array
+    {
+        return [
+            'enabled' => 'boolean',
+            'updated_by' => 'integer',
+        ];
+    }
+}

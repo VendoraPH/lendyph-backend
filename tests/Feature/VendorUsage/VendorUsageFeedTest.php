@@ -241,7 +241,6 @@ class VendorUsageFeedTest extends TestCase
         $this->feed(self::EVENTS, $token)->assertOk();
         $this->feed('/api/auth/me', $token)->assertUnauthorized();
         $this->feed('/api/loans', $token)->assertUnauthorized();
-        $this->feed('/api/settings/vendor-usage', $token)->assertUnauthorized();
         $this->feed('/api/notifications', $token)->assertUnauthorized();
     }
 

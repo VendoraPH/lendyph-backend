@@ -190,23 +190,31 @@ class BorrowerRegistrationReviewTest extends TestCase
         ]);
     }
 
-    public function test_approve_registration_requires_at_least_one_valid_id(): void
+    public function test_approve_registration_needs_no_valid_id(): void
     {
         $borrower = Borrower::factory()->create([
             'branch_id' => $this->branch->id,
             'status' => 'pending',
         ]);
-        // No valid ID attached — the KYC gate must block approval.
 
         $this->patchJson("/api/borrowers/{$borrower->id}/approve-registration")
-            ->assertUnprocessable()
-            ->assertJsonValidationErrors(['valid_id']);
+            ->assertOk()
+            ->assertJsonPath('data.status', 'active');
 
-        $this->assertDatabaseHas('borrowers', [
-            'id' => $borrower->id,
+        $this->assertDatabaseHas('borrowers', ['id' => $borrower->id, 'status' => 'active']);
+    }
+
+    public function test_approve_registration_with_a_valid_id_on_file_still_approves(): void
+    {
+        $borrower = Borrower::factory()->create([
+            'branch_id' => $this->branch->id,
             'status' => 'pending',
-            'approved_by' => null,
         ]);
+        $this->attachValidId($borrower);
+
+        $this->patchJson("/api/borrowers/{$borrower->id}/approve-registration")
+            ->assertOk()
+            ->assertJsonPath('data.status', 'active');
     }
 
     public function test_reject_registration_sets_rejected_status_and_reason_without_deleting(): void

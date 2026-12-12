@@ -126,17 +126,6 @@ class RoleAndPermissionSeeder extends Seeder
     public const CHAIR_ONLY_PERMISSIONS = ['loans:edit_in_approval'];
 
     /**
-     * Held by super_admin alone (CRM sales wave S4, S4-L10): Settings →
-     * Vendora Billing Link, Vendora's own billing feed. Not admin, so the
-     * admin sync below leaves it out, and an admin can't grant it on
-     * (RolePermissionGrants). Mirrors
-     * 2026_12_10_100200_add_vendor_usage_manage_permission.
-     *
-     * @var list<string>
-     */
-    public const SUPER_ADMIN_ONLY_PERMISSIONS = ['vendor_usage:manage'];
-
-    /**
      * Seeding writes no audit rows: a fresh database's roles are the baseline,
      * not a change anyone made (Role is Auditable).
      */
@@ -307,13 +296,6 @@ class RoleAndPermissionSeeder extends Seeder
             // already-migrated deployments.
             'linda:use', 'linda:settings',
 
-            // Settings → Menu Visibility, which also needs the administrator
-            // override password (finish run round 6). admin and super_admin
-            // only, through Permission::all() below; no other role lists it.
-            // Mirrors 2026_11_25_700100_add_menu_visibility_manage_permission,
-            // which grants it on the already-migrated deployments.
-            'menu_visibility:manage',
-
             // CIC reporting (the CIC build plan, decision 8): screens, preparing
             // and submitting files, recording CIC's answer, and settings and
             // keys. Every CIC route also needs branches:view_all. admin and
@@ -330,14 +312,6 @@ class RoleAndPermissionSeeder extends Seeder
             // Mirrors 2026_12_09_100500_add_existing_loans_permissions, which
             // grants them on the already-migrated deployments.
             'existing_loans:view', 'existing_loans:create', 'existing_loans:reconcile', 'usage:view',
-
-            // Settings → Vendora Billing Link (CRM sales wave S4, S4-L10),
-            // which also needs the administrator override password.
-            // super_admin only (self::SUPER_ADMIN_ONLY_PERMISSIONS): admin's
-            // sync below leaves it out. Mirrors
-            // 2026_12_10_100200_add_vendor_usage_manage_permission, which
-            // grants it on the already-migrated deployments.
-            'vendor_usage:manage',
 
             // Phase 6: self::PHASE6_PERMISSIONS (AMLA, executive dashboard,
             // branches, member transfer, inter-branch transfers, loan
@@ -422,7 +396,7 @@ class RoleAndPermissionSeeder extends Seeder
         Role::updateOrCreate(
             ['name' => 'admin', 'guard_name' => $guard],
             ['is_system' => true, 'is_active' => true, 'description' => $systemRoleAttrs['admin']['description']],
-        )->syncPermissions($everyPermission->whereNotIn('name', self::SUPER_ADMIN_ONLY_PERMISSIONS)->values());
+        )->syncPermissions($everyPermission);
 
         Role::updateOrCreate(
             ['name' => 'loan_officer', 'guard_name' => $guard],

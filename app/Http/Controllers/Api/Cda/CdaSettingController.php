@@ -6,8 +6,8 @@ use App\Http\Controllers\Controller;
 use App\Http\Requests\Cda\UpdateCdaSettingsRequest;
 use App\Http\Resources\Cda\CdaPresenter;
 use App\Models\CdaSetting;
-use App\Services\Accounting\Money;
 use App\Services\Cda\CdaAccess;
+use App\Services\Cda\CdaSettingsWriter;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use OpenApi\Attributes as OA;
@@ -51,25 +51,7 @@ class CdaSettingController extends Controller
     )]
     public function update(UpdateCdaSettingsRequest $request): JsonResponse
     {
-        $settings = CdaSetting::current();
-        $changes = $request->validated();
-
-        if (isset($changes['asset_class_thresholds'])) {
-            $changes['asset_class_thresholds'] = array_map(
-                fn ($value) => CdaPresenter::money((int) Money::toCentavos((string) $value)),
-                $changes['asset_class_thresholds'],
-            );
-        }
-
-        if (isset($changes['reminder_days'])) {
-            $changes['reminder_days'] = array_values(array_map('intval', $changes['reminder_days']));
-        }
-
-        $settings->fill($changes);
-
-        if ($settings->isDirty()) {
-            $settings->forceFill(['updated_by' => $request->user()->id])->save();
-        }
+        $settings = CdaSettingsWriter::save($request->validated(), $request->user());
 
         return response()->json(['success' => true, 'message' => 'CDA settings saved.', 'data' => CdaPresenter::settings($settings->refresh())]);
     }
