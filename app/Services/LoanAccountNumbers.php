@@ -19,7 +19,9 @@ use Illuminate\Support\Facades\DB;
  * once (it locks the LN- rows for that one release only).
  *
  * Inside the release's own transaction, so a rollback takes the number back.
- * Only LN- numbers count: an existing loan's EXST- number never moves it.
+ * Only LN- numbers count: an existing loan's EXST- number never moves it. A
+ * number an imported loan's file Loan No. already shows (compared by value,
+ * any case: `ln-500` is 500) is skipped, so two loans never show one number.
  */
 final class LoanAccountNumbers
 {
@@ -40,11 +42,11 @@ final class LoanAccountNumbers
         $locked = $highestByText === null ? 0 : (self::parse((string) $highestByText->loan_account_number) ?? 0);
         $row = DB::table(self::TABLE)->where('prefix', self::PREFIX)->lockForUpdate()->first(['id', 'last_number']);
 
+        $number = self::firstFree(max($row === null ? self::highestOnFile() : (int) $row->last_number, $locked) + 1);
+
         if ($row === null) {
-            $number = max(self::highestOnFile(), $locked) + 1;
             DB::table(self::TABLE)->insert(['prefix' => self::PREFIX, 'last_number' => $number]);
         } else {
-            $number = max((int) $row->last_number, $locked) + 1;
             DB::table(self::TABLE)->where('id', $row->id)->update(['last_number' => $number]);
         }
 
@@ -55,6 +57,26 @@ final class LoanAccountNumbers
     public static function parse(string $value): ?int
     {
         return preg_match('/^'.self::PREFIX.'-(\d{1,15})$/i', trim($value), $parts) === 1 ? (int) $parts[1] : null;
+    }
+
+    /** `$number`, or the first one after it that no imported loan's file Loan No. shows. */
+    private static function firstFree(int $number): int
+    {
+        $imported = [];
+
+        foreach (Loan::query()->where('external_loan_no', 'like', self::PREFIX.'-%')->pluck('external_loan_no') as $value) {
+            $value = self::parse((string) $value);
+
+            if ($value !== null) {
+                $imported[$value] = true;
+            }
+        }
+
+        while (isset($imported[$number])) {
+            $number++;
+        }
+
+        return $number;
     }
 
     /** The highest LN- value on file, as a locking read (the series' first use only). */

@@ -74,6 +74,17 @@ class LoanAccountNumberTest extends TestCase
         $this->assertSame(0, (int) DB::table('loan_number_sequences')->where('prefix', 'LN')->value('last_number'));
     }
 
+    public function test_a_number_an_imported_loan_shows_is_never_issued_again(): void
+    {
+        $this->assertSame('LN-000001', $this->createReleasedLoan()->fresh()->loan_account_number);
+        Loan::factory()->create(['external_loan_no' => 'ln-2', 'imported_arrears_baseline' => '2026-01-31']);
+        Loan::factory()->create(['external_loan_no' => 'LN-000003', 'imported_arrears_baseline' => '2026-01-31']);
+
+        $this->assertSame('LN-000004', $this->createReleasedLoan()->fresh()->loan_account_number);
+        $this->assertSame('LN-000005', $this->createReleasedLoan()->fresh()->loan_account_number);
+        $this->assertSame(5, (int) DB::table('loan_number_sequences')->where('prefix', 'LN')->value('last_number'));
+    }
+
     public function test_parse_reads_ln_numbers_only(): void
     {
         $this->assertSame(1000000, LoanAccountNumbers::parse('ln-1000000'));
