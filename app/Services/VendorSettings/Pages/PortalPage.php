@@ -10,10 +10,11 @@ use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * Settings → Member Portal. Turning the portal on (which opens it to members'
- * invites) and the one-time password by text message can message members;
- * withdrawal payout methods and holds move money; the long texts and the
- * lists are summaries. The portal's name, support contact, sign-in limits and
- * code lifetimes are editable, by the page's own ranges.
+ * invites), the one-time password by text message, and the portal's name and
+ * support contact, which members read, are locked as messaging (contract §9);
+ * the sign-in limits and code lifetimes as sign-in security; withdrawal payout
+ * methods and holds move money; the long texts and the lists are summaries.
+ * Only how long other requests stay open is editable, by the page's own range.
  */
 final class PortalPage extends SettingsPage
 {
@@ -51,14 +52,14 @@ final class PortalPage extends SettingsPage
 
         $fields = [
             self::locked('enabled', 'Member Portal is on', 'boolean', (bool) $setting?->enabled, self::MESSAGING),
-            $field(self::editable('portal_name', 'Portal name', 'text', $setting?->portal_name)),
+            self::locked('portal_name', 'Portal name', 'text', $setting?->portal_name, self::MESSAGING),
             self::summary('welcome_message', 'Welcome message (optional)', self::setOrNot($setting?->welcome_message)),
-            $field(self::editable('support_contact', 'Support contact (optional)', 'text', $setting?->support_contact, nullable: true)),
+            self::locked('support_contact', 'Support contact (optional)', 'text', $setting?->support_contact, self::MESSAGING),
             self::summary('payment_instructions', 'How to pay (optional)', self::setOrNot($setting?->payment_instructions)),
         ];
 
         foreach (self::NUMBERS as $name => $label) {
-            $fields[] = $field(self::editable($name, $label, 'integer', $setting === null ? null : (int) $setting->{$name}));
+            $fields[] = self::locked($name, $label, 'integer', $setting === null ? null : (int) $setting->{$name}, self::SIGN_IN_SECURITY);
         }
 
         $methods = array_map(fn (string $method): string => self::WITHDRAWAL_METHODS[$method] ?? $method, (array) ($setting?->withdrawal_methods ?? PortalSetting::WITHDRAWAL_METHODS));

@@ -20,7 +20,7 @@ use App\Http\Middleware\RejectInvalidUtf8;
 use App\Http\Middleware\RequirePasswordChange;
 use App\Http\Middleware\SecurityHeaders;
 use App\Http\Middleware\TrustFrontendProxy;
-use App\Http\Middleware\VendorSettings\EnsureVendorSettingsLinkOn;
+use App\Http\Middleware\VendorSettings\EnsureVendorSettingsEnabled;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageFeedEnabled;
 use Illuminate\Auth\AuthenticationException;
 use Illuminate\Foundation\Application;
@@ -133,12 +133,12 @@ return Application::configure(basePath: dirname(__DIR__))
         // limiter, which keys on the token they accept.
         $middleware->prependToPriorityList(ThrottleRequests::class, EnsureVendorUsageFeedEnabled::class);
 
-        // The settings channel's switches too (Vendora Settings Link): while
-        // VENDOR_SETTINGS_ENABLED or the site's own switch is off, every
-        // channel route answers 404 (never 429). Its token and allow-list
-        // checks stay behind the `vendor-settings` limiter, which keys on the
-        // token they accept.
-        $middleware->prependToPriorityList(ThrottleRequests::class, EnsureVendorSettingsLinkOn::class);
+        // The settings channel's switch too (Vendora Settings Link, contract
+        // §8): while VENDOR_SETTINGS_ENABLED, the CRM's keys or the site host
+        // are missing, every channel route answers 404 (never 429). Its
+        // signature check stays behind the `vendor-settings` limiter, which
+        // keys on the key id a valid signature proves.
+        $middleware->prependToPriorityList(ThrottleRequests::class, EnsureVendorSettingsEnabled::class);
 
         // Keep the three post-auth gates AHEAD of SubstituteBindings.
         //

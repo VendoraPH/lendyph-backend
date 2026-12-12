@@ -142,7 +142,7 @@ final class MenuVisibility
      * progress for longer than SAVE_WAIT_SECONDS answers 409. Vendora CRM's
      * settings channel applies its menu changes through this and
      * applyHoldingTheLock(), inside its own transaction, so they take the same
-     * lock, cache and audit row as this page's own save.
+     * lock, cache and audit row as save().
      *
      * @template T
      *

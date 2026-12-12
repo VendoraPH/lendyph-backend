@@ -8,14 +8,16 @@ use App\Services\Linda\LindaIntent;
 use App\Services\MenuVisibility\MenuModules;
 use App\Services\Modules\FeatureSwitches;
 use App\Services\ReceiptShareLinks\ReceiptShareLinks;
+use LogicException;
 use Tests\Feature\MenuVisibility\MenuVisibilityTestHelpers;
 use Tests\TestCase;
 use Tests\Traits\SetupLendyPH;
 
 /**
- * The runtime feature switches (Vendora Settings Link, wave 2): no row is on,
- * a backend feature runs only while its deploy ceiling AND its switch are on,
- * the three runtime call sites follow it, and GET /api/modules serves them.
+ * The runtime feature switches (Vendora Settings Link, wave 2, §8 and §9): no
+ * row is on, a backend feature runs only while its deploy ceiling AND its
+ * switch are on, the runtime call sites follow it, AMLA monitoring stays the
+ * deploy's, and GET /api/modules serves the frontend's.
  */
 class FeatureSwitchesTest extends TestCase
 {
@@ -70,14 +72,16 @@ class FeatureSwitchesTest extends TestCase
         $this->assertFalse(LindaIntent::openQuestionsOn());
     }
 
-    public function test_amla_monitoring_stops_when_switched_off(): void
+    public function test_amla_monitoring_is_the_deploys_alone(): void
     {
         config(['amla.monitoring_enabled' => true]);
-        $this->assertTrue(app(AmlaMonitoring::class)->enabled());
+        ModuleSwitch::query()->create(['key' => 'amla_monitoring', 'enabled' => false, 'updated_by' => $this->superAdmin()->id]);
 
-        $this->switchOff('amla_monitoring');
+        $this->assertTrue(app(AmlaMonitoring::class)->enabled(), 'no switch row can turn it off');
+        $this->assertArrayHasKey('amla_monitoring', FeatureSwitches::LOCKED);
 
-        $this->assertFalse(app(AmlaMonitoring::class)->enabled());
+        $this->expectException(LogicException::class);
+        app(FeatureSwitches::class)->set(['amla_monitoring' => false], $this->superAdmin());
     }
 
     public function test_receipt_share_links_stop_when_switched_off(): void
@@ -92,17 +96,20 @@ class FeatureSwitchesTest extends TestCase
 
     public function test_modules_serves_every_editable_feature_to_signed_in_staff(): void
     {
-        config(['linda.open_questions' => false, 'amla.monitoring_enabled' => true, 'receipt_share_links.enabled' => true]);
+        config(['linda.open_questions' => false, 'receipt_share_links.enabled' => true, 'vendor_usage.enabled' => true]);
         $this->switchOff('fee_formulas');
         $this->switchOff('receipt_share_links');
 
         $features = $this->asToken($this->tokenFor($this->staffWithRole('loan_officer')), 'GET', '/api/modules')
             ->assertOk()->json('features');
 
-        $this->assertSame(array_keys(FeatureSwitches::EDITABLE), array_keys($features));
+        $this->assertSame(
+            ['linda_open_questions', 'receipt_share_links', 'fee_formulas', 'penalty_configs', 'td_cash_reference', 'cash_pledge_reference', 'multi_branch', 'binhs_amortization'],
+            array_keys($features),
+            'AMLA monitoring and the billing features are not the frontend\'s',
+        );
         $this->assertFalse($features['fee_formulas']);
         $this->assertFalse($features['linda_open_questions'], 'a backend feature reads its ceiling too');
-        $this->assertTrue($features['amla_monitoring']);
         $this->assertFalse($features['receipt_share_links']);
         $this->assertTrue($features['penalty_configs']);
 

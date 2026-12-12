@@ -3,26 +3,44 @@
 namespace App\Services\VendorSettings;
 
 use App\Models\BrandingSetting;
-use App\Models\VendorSettingsLink;
+use App\Models\User;
 use App\Services\DeploymentIdentity;
 use App\Services\VendorUsage\VendorUsageSite;
 
 /**
- * The Vendora Settings Link's switches and this site's name (contract §2):
- * the code switch (`VENDOR_SETTINGS_ENABLED`) and the site's own switch.
+ * The Vendora Settings Link on this site (contract §8): whether its deploy
+ * set it up, who its changes are made as, and the site's name.
  */
 final class VendorSettingsSite
 {
-    /** The code switch: off, the channel and the Settings Link section answer 404. */
+    /** The code switch, `VENDOR_SETTINGS_ENABLED`. */
     public static function codeSwitchOn(): bool
     {
         return config('vendor_settings.enabled') === true;
     }
 
-    /** Both switches: only then does the channel answer. Never makes the link row. */
-    public static function linkOn(): bool
+    /**
+     * Whether the deploy set the channel up: the code switch on, at least one
+     * CRM key trusted and a site host to sign for. Otherwise the channel
+     * answers 404, which the CRM reads as "not set up on this site yet".
+     */
+    public static function channelOn(): bool
     {
-        return self::codeSwitchOn() && VendorSettingsLink::peek()?->enabled === true;
+        return self::codeSwitchOn() && VendorCrmSignature::keys() !== [] && VendorUsageSite::host() !== '';
+    }
+
+    /**
+     * Who a change from Vendora CRM is made as: the site's primary super admin,
+     * the lowest-id active super_admin (as CashReferences::owner()), or null
+     * when the site has none.
+     */
+    public static function actingUser(): ?User
+    {
+        return User::query()
+            ->active()
+            ->whereHas('roles', fn ($roles) => $roles->where('name', 'super_admin'))
+            ->orderBy('id')
+            ->first();
     }
 
     /**

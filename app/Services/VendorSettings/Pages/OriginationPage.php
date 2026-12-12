@@ -15,7 +15,9 @@ use Illuminate\Foundation\Http\FormRequest;
  * applicant message can message people, so they are locked; the affordability
  * thresholds and the approved-member release rule decide who gets a loan, so
  * they are locked as money (the debt-to-income rate and the coverage ratio in
- * words, "40%" and "1.25"); the lists are summaries. The rest are editable.
+ * words, "40%" and "1.25"); how long drafts and files are kept deletes
+ * applicants' records, so it is locked too (contract §9); the lists are
+ * summaries. The rest are editable.
  */
 final class OriginationPage extends SettingsPage
 {
@@ -55,7 +57,7 @@ final class OriginationPage extends SettingsPage
             self::locked('require_approved_member', 'Release a loan only to an approved member', 'boolean', (bool) $setting?->require_approved_member, self::MONEY),
             $field(self::editable('default_branch_id', 'Default branch', 'choice', $setting?->default_branch_id, path: 'general.default_branch_id', nullable: true, options: $branchOptions)),
             $field(self::editable('reference_format', 'Reference format', 'text', $setting?->referenceFormat(), path: 'general.reference_format')),
-            $field(self::editable('draft_expiration_days', 'Delete unsubmitted drafts after (days)', 'integer', $setting?->draft_expiration_days, path: 'general.draft_expiration_days')),
+            self::locked('draft_expiration_days', 'Delete unsubmitted drafts after (days)', 'integer', $setting?->draft_expiration_days, self::DELETES_RECORDS),
             $field(self::editable('estimated_minutes', 'Time to complete, shown to applicants (minutes)', 'integer', $setting?->estimated_minutes, path: 'general.estimated_minutes', nullable: true)),
             self::summary('max_dti', 'Highest debt-to-income', self::rate($rules['max_dti'] ?? null), self::MONEY),
             self::summary('min_coverage', 'Lowest payment coverage', self::plain($rules['min_coverage'] ?? null) ?? '—', self::MONEY),
@@ -70,7 +72,7 @@ final class OriginationPage extends SettingsPage
             self::summary('product_overrides', 'Product thresholds', self::countOf(count((array) ($rules['product_overrides'] ?? [])), 'product').' set', self::MONEY),
             self::summary('accepted_file_types', 'Accepted file types', self::listInWords((array) ($setting?->accepted_file_types ?? []))),
             $field(self::editable('max_upload_mb', 'Largest file (MB)', 'integer', $setting?->max_upload_mb, path: 'documents.max_upload_mb')),
-            $field(self::editable('retention_days', 'Keep files of declined or withdrawn applications for (days)', 'integer', $setting?->retention_days, path: 'documents.retention_days')),
+            self::locked('retention_days', 'Keep files of declined or withdrawn applications for (days)', 'integer', $setting?->retention_days, self::DELETES_RECORDS),
             self::summary('document_types', 'Document types', self::countOf(count((array) ($setting?->document_types ?? [])), 'type')),
         ];
 

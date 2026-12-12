@@ -427,7 +427,6 @@ class TimezoneShift
         'loan_document_prints' => ['printed_at'],
         // Menu Visibility's switches and administrator overrides (finish run
         // round 6, 2026-11-25), well after the cutover.
-        'menu_visibility_overrides' => ['created_at', 'expires_at', 'updated_at'],
         'menu_visibility_switches' => ['created_at', 'updated_at'],
         // When an approved adjustment was cancelled (finish run round 6,
         // 2026-11-25), a column added well after the cutover to a table the
@@ -464,8 +463,6 @@ class TimezoneShift
         // runtime feature switches.
         'module_switches' => ['created_at', 'updated_at'],
         'vendor_settings_idempotency_keys' => ['created_at'],
-        'vendor_settings_links' => ['created_at', 'updated_at'],
-        'vendor_settings_tokens' => ['created_at', 'last_used_at', 'revoked_at'],
         // The shift's own bookkeeping, written after the cutover by definition.
         'timezone_shifts' => ['completed_at', 'cutover_at', 'started_at'],
     ];

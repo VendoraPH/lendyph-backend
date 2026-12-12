@@ -106,7 +106,6 @@ use App\Models\ShareCapitalLedger;
 use App\Models\ShareCapitalPledge;
 use App\Models\TimeDeposit;
 use App\Models\User;
-use App\Models\VendorSettingsLink;
 use App\Models\VendorUsageSetting;
 use Illuminate\Database\Eloquent\Builder;
 
@@ -291,10 +290,6 @@ class AuditLogModules
         // Linda's model, so the module filter needs no new entry; each row's
         // description says what happened in words.
         VendorUsageSetting::class => self::UNMAPPED,
-        // Settings → Vendora Link → Settings Link (Vendora Settings Link):
-        // its switch, token, allow-list, every channel request and every
-        // change made through Vendora CRM. System, like the Billing Link.
-        VendorSettingsLink::class => self::UNMAPPED,
         // Deliberately system: an import run is housekeeping, not a record
         // any module's screen shows.
         CsvImportRun::class => self::UNMAPPED,

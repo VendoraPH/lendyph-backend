@@ -2,19 +2,16 @@
 
 namespace App\Services\VendorSettings;
 
-use App\Models\User;
-use App\Models\VendorSettingsLink;
 use App\Services\AuditLogService;
 use Illuminate\Http\Request;
 
 /**
- * The Vendora Settings Link's audit rows (contract §2), all filed on the
- * site's link row:
- * - one per channel request that got past the token and the allow-list, by
- *   actor type `vendor`, with its outcome;
- * - one `vendor_settings_changed` per applied change, by actor type `vendor`,
- *   naming the CRM person;
- * - one per change on the Settings Link section, by its staff user.
+ * The Vendora Settings Link's audit rows (contract §8), all by actor type
+ * `vendor`, with no record attached (they file under System):
+ * - one per signed channel request, with the CRM key and the outcome;
+ * - one per refused request that carried signing headers, with why;
+ * - one `vendor_settings_changed` per applied change, naming the CRM person,
+ *   its old and new values keyed by each setting's label in words.
  *
  * The caller's address is kept as a keyed hash, as the usage feed keeps its.
  */
@@ -22,25 +19,35 @@ final class VendorSettingsAudit
 {
     public const REQUEST = 'vendor_settings_request';
 
+    public const REFUSED = 'vendor_settings_refused';
+
     public const CHANGED = 'vendor_settings_changed';
 
-    public const LINK_CHANGED = 'vendor_settings_link_changed';
-
-    public const TOKEN_ISSUED = 'vendor_settings_token_issued';
-
-    public const TOKEN_REVOKED = 'vendor_settings_token_revoked';
-
-    /** One channel request: "Vendora CRM read the settings (200)". */
-    public static function request(Request $request, int $status): void
+    /** One signed request: "Vendora CRM read the settings (200)". */
+    public static function request(Request $request, string $keyId, int $status): void
     {
         $what = $request->isMethod('GET') ? 'read the settings' : 'sent settings changes';
 
         AuditLogService::log(
             self::REQUEST,
-            VendorSettingsLink::current(),
             null,
-            ['method' => $request->method(), 'status' => $status],
+            null,
+            ['method' => $request->method(), 'status' => $status, 'key' => $keyId],
             sprintf('Vendora CRM %s (%d)', $what, $status),
+            ipAddress: self::addressHash($request->ip()),
+            asVendor: true,
+        );
+    }
+
+    /** A refused signed request: "A settings request was refused: its nonce was already used". */
+    public static function refused(Request $request, string $result, ?string $keyId): void
+    {
+        AuditLogService::log(
+            self::REFUSED,
+            null,
+            null,
+            ['method' => $request->method(), 'reason' => $result, 'key' => $keyId],
+            'A settings request was refused: '.(VendorCrmSignature::WORDS[$result] ?? $result),
             ipAddress: self::addressHash($request->ip()),
             asVendor: true,
         );
@@ -48,30 +55,25 @@ final class VendorSettingsAudit
 
     /**
      * An applied change: "Changed through Vendora CRM by Arvin Edubas: Linda
-     * menu hidden; Fee formulas off", old and new values in words.
+     * menu hidden; Fee formulas off". Old and new values are keyed by each
+     * setting's label in words ("Savings menu", "Fee formulas", "Linda:
+     * Model"); `changed_by` is the CRM person's name.
      *
      * @param  array<string, string>  $old
      * @param  array<string, string>  $new
      * @param  list<string>  $words
-     * @param  array{name: string, crm_user_id: int|null}  $actor
      */
-    public static function changed(Request $request, array $old, array $new, array $words, array $actor, ?string $reason): void
+    public static function changed(Request $request, array $old, array $new, array $words, string $actor, ?string $reason): void
     {
         AuditLogService::log(
             self::CHANGED,
-            VendorSettingsLink::current(),
+            null,
             $old,
             [...$new, 'changed_by' => $actor, 'reason' => $reason],
-            sprintf('Changed through Vendora CRM by %s: %s', $actor['name'], implode('; ', $words)),
+            sprintf('Changed through Vendora CRM by %s: %s', $actor, implode('; ', $words)),
             ipAddress: self::addressHash($request->ip()),
             asVendor: true,
         );
-    }
-
-    /** A change on the Settings Link section, by its staff user. */
-    public static function change(string $action, VendorSettingsLink $link, User $by, ?array $old, ?array $new, string $description): void
-    {
-        AuditLogService::log($action, $link, $old, $new, $description, userId: (int) $by->getKey());
     }
 
     /** The caller's address as the rows keep it: "hash:" and 32 hex characters of its HMAC under the app key. */

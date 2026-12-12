@@ -3,13 +3,14 @@
 namespace App\Services\VendorSettings\Pages;
 
 use App\Models\VendorUsageSetting;
-use App\Services\Modules\FeatureSwitches;
+use App\Models\VendorUsageToken;
 
 /**
- * Settings → Vendora Billing Link: the feed and amount sharing are the site
- * administrator's own opt-in (S4), so they are locked with the same reasons as
- * their feature rows; the allow-list is a summary. The usage token and the
- * site's signing keys are never listed.
+ * The usage feed's setup (the Vendora Billing Link). Its feed and amount
+ * sharing are the editable `feature.billing_feed` and `feature.billing_amounts`
+ * rows (contract §8), so this page lists only what they don't: the feed's
+ * allow-list and whether a usage token is active, as summaries. The token and
+ * the site's signing keys are never listed.
  */
 final class VendorUsagePage extends SettingsPage
 {
@@ -25,13 +26,12 @@ final class VendorUsagePage extends SettingsPage
 
     public function fields(): array
     {
-        $setting = VendorUsageSetting::peek();
-        $addresses = $setting?->allowedIps() ?? [];
+        $addresses = VendorUsageSetting::peek()?->allowedIps() ?? [];
+        $token = VendorUsageToken::query()->active()->latest('id')->first();
 
         return [
-            self::locked('enabled', 'Feed', 'boolean', (bool) $setting?->enabled, FeatureSwitches::LOCKED['billing_feed']['reason']),
-            self::locked('amounts_shared', 'Share loan amounts', 'boolean', (bool) $setting?->amounts_shared, FeatureSwitches::LOCKED['billing_amounts']['reason']),
             self::summary('allowed_ips', 'Allowed addresses', $addresses === [] ? 'Any address' : self::countOf(count($addresses), 'address', 'addresses')),
+            self::summary('reader', 'Usage token', $token === null ? 'None active' : 'Active since '.$token->issued_at?->timezone('Asia/Manila')->format('M j, Y')),
         ];
     }
 }

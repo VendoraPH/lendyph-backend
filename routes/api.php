@@ -63,9 +63,7 @@ use App\Http\Controllers\Api\StaffController;
 use App\Http\Controllers\Api\UsageController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\VendorSettingsApiController;
-use App\Http\Controllers\Api\VendorSettingsLinkController;
 use App\Http\Controllers\Api\VendorUsageFeedController;
-use App\Http\Controllers\Api\VendorUsageSettingsController;
 use App\Http\Middleware\AllowAuthOrSubmissionToken;
 use App\Http\Middleware\CheckTokenExpiry;
 use App\Http\Middleware\EnsureCicEnabled;
@@ -76,10 +74,8 @@ use App\Http\Middleware\ReceiptShare\EnsureReceiptShareLinksEnabled;
 use App\Http\Middleware\ReceiptShare\PublicReceiptHeaders;
 use App\Http\Middleware\RequirePasswordChange;
 use App\Http\Middleware\VendorSettings\EnsureVendorSettingsEnabled;
-use App\Http\Middleware\VendorSettings\EnsureVendorSettingsLinkOn;
-use App\Http\Middleware\VendorSettings\EnsureVendorSettingsToken;
+use App\Http\Middleware\VendorSettings\EnsureVendorSettingsSigned;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageAddressAllowed;
-use App\Http\Middleware\VendorUsage\EnsureVendorUsageEnabled;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageFeedEnabled;
 use App\Http\Middleware\VendorUsage\EnsureVendorUsageToken;
 use Illuminate\Support\Facades\Route;
@@ -206,17 +202,18 @@ Route::prefix('vendor-usage/v1')
     });
 
 /*
- * The Vendora Settings Link's channel v1 (contract §2), OUTSIDE the staff
- * group: Vendora's CRM reads and changes this site's settings with its `vs_`
- * settings token, which is no Sanctum token, so it opens no other route, and
- * staff, member and usage tokens open none of these. In order: both switches
- * (404, ahead of the limiter, bootstrap/app.php), the `vendor-settings`
- * limiter (VendorSettingsServiceProvider; the shared `api` limiter skips
- * `vendor-settings.*`), then the token (401) and the allow-list (403).
+ * The Vendora Settings Link's channel v1 (contract §2, signed per §8),
+ * OUTSIDE the staff group: Vendora CRM reads and changes this site's settings
+ * with requests signed by its own Ed25519 key, which this deploy trusts
+ * (VENDOR_CRM_PUBLIC_KEYS). No token opens it, and its signature opens no
+ * other route. In order: the switch (404 while VENDOR_SETTINGS_ENABLED, the
+ * keys or the site host are missing; ahead of the limiter, bootstrap/app.php),
+ * the `vendor-settings` limiter (VendorSettingsServiceProvider; the shared
+ * `api` limiter skips `vendor-settings.*`), then the signature (401).
  */
 Route::prefix('vendor-settings/v1')
     ->name('vendor-settings.')
-    ->middleware([EnsureVendorSettingsLinkOn::class, 'throttle:vendor-settings', EnsureVendorSettingsToken::class])
+    ->middleware([EnsureVendorSettingsEnabled::class, 'throttle:vendor-settings', EnsureVendorSettingsSigned::class])
     ->group(function (): void {
         Route::get('/settings', [VendorSettingsApiController::class, 'show'])->name('show');
         Route::patch('/settings', [VendorSettingsApiController::class, 'update'])->name('update');
@@ -975,31 +972,6 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
     Route::get('/usage/events', [UsageController::class, 'events']);
     Route::get('/usage/export', [UsageController::class, 'export']);
 
-    // Settings → Vendora Billing Link (CRM sales wave S4, contract B):
-    // `vendor_usage:manage` (super_admin only) and `branches:view_all` on
-    // every route, and the Menu Visibility administrator override for
-    // changes (in the controller). 404 while VENDOR_USAGE_ENABLED is off.
-    Route::middleware(EnsureVendorUsageEnabled::class)->prefix('settings/vendor-usage')->group(function (): void {
-        Route::get('', [VendorUsageSettingsController::class, 'show']);
-        Route::patch('', [VendorUsageSettingsController::class, 'update']);
-        Route::post('/token', [VendorUsageSettingsController::class, 'issueToken']);
-        Route::delete('/token', [VendorUsageSettingsController::class, 'revokeToken']);
-        Route::get('/pulls', [VendorUsageSettingsController::class, 'pulls']);
-        Route::get('/billed-events', [VendorUsageSettingsController::class, 'billedEvents']);
-        Route::get('/export', [VendorUsageSettingsController::class, 'export']);
-    });
-
-    // Settings → Vendora Link → Settings Link (Vendora Settings Link,
-    // contract §6): `vendor_settings:manage` (super_admin only) on every
-    // route, and the Menu Visibility administrator override for changes (in
-    // the controller). 404 while VENDOR_SETTINGS_ENABLED is off.
-    Route::middleware(EnsureVendorSettingsEnabled::class)->prefix('settings/vendor-settings')->group(function (): void {
-        Route::get('', [VendorSettingsLinkController::class, 'show']);
-        Route::put('', [VendorSettingsLinkController::class, 'update']);
-        Route::post('/token', [VendorSettingsLinkController::class, 'issueToken']);
-        Route::delete('/token', [VendorSettingsLinkController::class, 'revokeToken']);
-    });
-
     // The runtime feature switches for the frontend (Vendora Settings Link,
     // contract §2): any signed-in staff user.
     Route::get('/modules', ModulesController::class);
@@ -1012,17 +984,11 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
 
     /*
      * Menu Visibility (finish run round 6): the hidden modules for every
-     * signed-in user's screens, and Settings → Menu Visibility behind
-     * `menu_visibility:manage` and the administrator override (a bcrypt hash
-     * on the server, 15 minutes per sign-in). The override counts each try
-     * before its password is checked (OverrideLockout). Never blocked by a
-     * hidden module (MenuModules::ALWAYS_OPEN).
+     * signed-in user's screens. Only Vendora CRM changes them, through the
+     * signed settings channel (contract §8). Never blocked by a hidden module
+     * (MenuModules::ALWAYS_OPEN).
      */
     Route::get('/menu-visibility/hidden', [MenuVisibilityController::class, 'hidden']);
-    Route::post('/menu-visibility/override', [MenuVisibilityController::class, 'grantOverride']);
-    Route::delete('/menu-visibility/override', [MenuVisibilityController::class, 'endOverride']);
-    Route::get('/menu-visibility', [MenuVisibilityController::class, 'show']);
-    Route::put('/menu-visibility', [MenuVisibilityController::class, 'update']);
 
     /*
      * Phase 6 module partials, in this order and each in file-name order:

@@ -2,18 +2,18 @@
 
 namespace App\Providers;
 
-use App\Http\Middleware\VendorSettings\EnsureVendorSettingsToken;
+use App\Services\VendorSettings\VendorCrmSignature;
 use Illuminate\Cache\RateLimiting\Limit;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Support\ServiceProvider;
 
 /**
- * The settings channel's own limiter, `vendor-settings` (contract §2): 30
- * requests a minute per settings token, keyed by the token's hash. A call
- * without an accepted token, or from an address the allow-list refuses, is
- * keyed by its address instead, so made-up tokens share one bucket and a
- * leaked token tried from a refused address never spends the CRM's own 30.
+ * The settings channel's own limiter, `vendor-settings` (Vendora Settings
+ * Link, contract §8): 30 requests a minute per CRM key, keyed by the key id a
+ * valid signature proves. A request that isn't validly signed is keyed by its
+ * address instead, so forged requests share one bucket per address and never
+ * spend the CRM's own 30.
  *
  * The channel's routes are left out of the shared `api` limiter
  * (AppServiceProvider, by their `vendor-settings.*` name and their path), so
@@ -28,10 +28,8 @@ class VendorSettingsServiceProvider extends ServiceProvider
     public function boot(): void
     {
         RateLimiter::for('vendor-settings', function (Request $request) {
-            $token = EnsureVendorSettingsToken::resolve($request);
-            $key = $token !== null && EnsureVendorSettingsToken::addressAllowed($request)
-                ? 'token:'.$token->token_hash
-                : 'ip:'.$request->ip();
+            $verdict = VendorCrmSignature::verify($request);
+            $key = $verdict['result'] === VendorCrmSignature::OK ? 'key:'.$verdict['key_id'] : 'ip:'.$request->ip();
 
             return Limit::perMinute(self::REQUESTS_PER_MINUTE)
                 ->by('vendor-settings:'.$key)

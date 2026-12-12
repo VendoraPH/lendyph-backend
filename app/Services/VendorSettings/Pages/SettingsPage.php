@@ -34,6 +34,10 @@ abstract class SettingsPage
 
     public const MESSAGING = 'Can message members: edit it on the site.';
 
+    public const SIGN_IN_SECURITY = 'Changes sign-in security: edit it on the site.';
+
+    public const DELETES_RECORDS = "Deletes applicants' records: edit it on the site.";
+
     /** The page key: `page.<key>.<field>`. */
     abstract public function key(): string;
 
@@ -77,16 +81,22 @@ abstract class SettingsPage
     }
 
     /**
-     * Check changes by the site's own rules. Errors come back by field name, in
-     * the site's words; with none, `apply` saves them.
+     * Check changes by the site's own page, as `$as`: its form's authorize()
+     * first (`denied`), then its rules. Errors come back by field name, in the
+     * site's words; with none, `apply` saves them.
      *
      * @param  array<string, mixed>  $changes  field name => value
-     * @return array{errors: array<string, string>, apply: (Closure(User): void)|null}
+     * @return array{denied: bool, errors: array<string, string>, apply: (Closure(User): void)|null}
      */
-    final public function check(array $changes): array
+    final public function check(array $changes, User $as): array
     {
         $formClass = $this->form() ?? throw new LogicException(static::class.' has no editable field.');
-        $form = SiteRules::run($formClass, $this->requestData($changes));
+        $form = SiteRules::run($formClass, $this->requestData($changes), $as);
+
+        if ($form === null) {
+            return ['denied' => true, 'errors' => [], 'apply' => null];
+        }
+
         $errors = [];
 
         foreach (SiteRules::validator($form)->errors()->messages() as $attribute => $messages) {
@@ -95,10 +105,10 @@ abstract class SettingsPage
         }
 
         if ($errors !== []) {
-            return ['errors' => $errors, 'apply' => null];
+            return ['denied' => false, 'errors' => $errors, 'apply' => null];
         }
 
-        return ['errors' => [], 'apply' => fn (User $by) => $this->save($form, $by)];
+        return ['denied' => false, 'errors' => [], 'apply' => fn (User $by) => $this->save($form, $by)];
     }
 
     /** Where the site's request carries a field. */

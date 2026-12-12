@@ -439,7 +439,7 @@ class AppServiceProvider extends ServiceProvider
 
             // The settings channel (`vendor-settings.*`, api/vendor-settings/)
             // takes no staff token either, and VendorSettingsServiceProvider
-            // meters it per settings token. The name and the path must both
+            // meters it per signing CRM key. The name and the path must both
             // say so, as above.
             if ($request->routeIs('vendor-settings.*') && $request->is('api/vendor-settings/*')) {
                 return Limit::none();

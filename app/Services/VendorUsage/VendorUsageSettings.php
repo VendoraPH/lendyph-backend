@@ -5,13 +5,15 @@ namespace App\Services\VendorUsage;
 use App\Models\User;
 use App\Models\VendorUsageSetting;
 use App\Models\VendorUsageToken;
-use App\Services\MenuVisibility\AdministratorOverride;
 use Illuminate\Http\Exceptions\HttpResponseException;
 use Illuminate\Support\Facades\DB;
 
 /**
- * Settings → Vendora Billing Link (CRM sales wave S4, contract B): the site's
- * feed and amount-sharing switches, its allow-list and its one usage token.
+ * The usage feed's settings (CRM sales wave S4, contract B): the site's feed
+ * and amount-sharing switches, its allow-list and its one usage token. Since
+ * the Vendora Settings Link (contract §8) only Vendora CRM turns the switches,
+ * through `feature.billing_feed` and `feature.billing_amounts`; the site has no
+ * page for them.
  *
  * - Every write takes the settings row's lock, so two saves, or two token
  *   issues, can't interleave: at most one token is ever active.
@@ -24,41 +26,6 @@ use Illuminate\Support\Facades\DB;
 final class VendorUsageSettings
 {
     public const NO_ACTIVE_TOKEN = 'There is no active usage token to revoke.';
-
-    public function __construct(
-        private readonly AdministratorOverride $override,
-        private readonly VendorUsageFeed $feed,
-    ) {}
-
-    /**
-     * The settings page's `Settings`.
-     *
-     * @return array<string, mixed>
-     */
-    public function present(mixed $accessToken): array
-    {
-        $setting = VendorUsageSetting::current();
-        $token = VendorUsageToken::query()->with('issuer')->latest('id')->first();
-        $overrideEndsAt = $this->override->expiresAt($accessToken);
-
-        return [
-            'enabled' => (bool) $setting->enabled,
-            'amounts_shared' => (bool) $setting->amounts_shared,
-            'allowed_ips' => $setting->allowedIps(),
-            'token' => $token === null ? null : [
-                'active' => $token->revoked_at === null,
-                'prefix' => $token->prefix,
-                'issued_at' => $token->issued_at?->toJSON(),
-                'issued_by' => $token->issuer?->full_name,
-                'last_used_at' => $token->last_used_at?->toJSON(),
-            ],
-            'public_key_fingerprint' => VendorUsageKeys::fingerprint($setting),
-            'feed_url' => VendorUsageSite::feedUrl(),
-            'override_open' => $overrideEndsAt !== null,
-            'override_expires_at' => $overrideEndsAt?->toIso8601String(),
-            'first_event_at' => $this->feed->firstEventAt(),
-        ];
-    }
 
     /**
      * Save the switches and the allow-list; only the fields sent change.
