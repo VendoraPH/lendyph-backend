@@ -561,7 +561,7 @@ Approve a borrower whose status is `pending` (public-registration review).
 - Flips status `pending` → `active` and records `approved_by` / `approved_at`.
 - Returns the updated borrower.
 - The share-capital pledge and `borrower_code` are already created at submission time, so no extra setup runs here.
-- Requires at least one valid ID (`type=valid_id` document) on file — returns 422 otherwise.
+- A valid ID on file is not required (LLMP-5); IDs can be added from the member's page.
 - Returns 422 if the borrower is not currently `pending`. Use `/reactivate` to re-activate a previously-active member — keeping the two distinct preserves the audit distinction between "approved an application" and "reactivated a member".
 - `branch_id` (optional): the member's branch, one of the caller's (any branch with `branches:view_all`). Required (422) when the registration has no branch; when it already has one, it may only repeat it (422 otherwise), so approval never moves a member.
 - Returns 422 on `email` while the registration's email (case and spaces ignored) is on another member, whatever is acknowledged: change or clear it with PUT /borrowers/{id} first. It names that member only to a caller who can see them.
@@ -587,7 +587,7 @@ DESC,
             new OA\Response(response: 401, description: 'Unauthenticated'),
             new OA\Response(response: 403, description: 'Forbidden'),
             new OA\Response(response: 404, description: 'Not found, or in a branch the caller can\'t see'),
-            new OA\Response(response: 422, description: 'Borrower is not in pending status, has no valid ID on file, has no branch and none was chosen, the chosen branch isn\'t the caller\'s or differs from the registration\'s, its email is on another member, or it may be a duplicate and `acknowledge_possible_duplicate` wasn\'t true'),
+            new OA\Response(response: 422, description: 'Borrower is not in pending status, has no branch and none was chosen, the chosen branch isn\'t the caller\'s or differs from the registration\'s, its email is on another member, or it may be a duplicate and `acknowledge_possible_duplicate` wasn\'t true'),
             new OA\Response(response: 409, description: 'Another write got there first: the registration was approved, rejected or moved to another branch at the same moment, or a member was saved with its email'),
         ],
     )]
@@ -596,15 +596,6 @@ DESC,
         if ($borrower->status !== 'pending') {
             throw ValidationException::withMessages([
                 'status' => 'Only members with a pending registration can be approved.',
-            ]);
-        }
-
-        // KYC gate: a membership cannot be approved until the applicant has at
-        // least one valid ID on file. The public form enforces this client-side;
-        // this server check prevents an operator from bypassing it during review.
-        if (! $borrower->documents()->where('type', 'valid_id')->exists()) {
-            throw ValidationException::withMessages([
-                'valid_id' => 'At least one valid ID must be uploaded before this registration can be approved.',
             ]);
         }
 

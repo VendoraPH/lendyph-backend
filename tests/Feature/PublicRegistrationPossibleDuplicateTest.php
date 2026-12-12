@@ -469,7 +469,7 @@ class PublicRegistrationPossibleDuplicateTest extends TestCase
             ->assertJsonPath('data.status', 'active');
     }
 
-    public function test_the_confirmation_is_asked_only_once_the_other_checks_pass(): void
+    public function test_the_confirmation_is_asked_even_with_no_valid_id_on_file(): void
     {
         $this->member();
         $registration = $this->savedFrom($this->register());
@@ -477,8 +477,10 @@ class PublicRegistrationPossibleDuplicateTest extends TestCase
         $this->actingAs($this->admin)
             ->patchJson("/api/borrowers/{$registration->id}/approve-registration")
             ->assertUnprocessable()
-            ->assertJsonValidationErrors('valid_id')
-            ->assertJsonMissingValidationErrors('possible_duplicate');
+            ->assertJsonValidationErrors('possible_duplicate')
+            ->assertJsonMissingValidationErrors('valid_id');
+
+        $this->assertSame('pending', $registration->fresh()->status);
     }
 
     public function test_the_confirmation_must_be_true_or_false(): void
