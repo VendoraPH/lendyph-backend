@@ -13,9 +13,11 @@ use App\Models\Loan;
 use App\Models\Repayment;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchWriteGuard;
+use App\Services\CashReferences;
 use App\Services\LikePattern;
 use App\Services\RepaymentService;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
 use Illuminate\Support\Facades\DB;
 use OpenApi\Attributes as OA;
@@ -317,6 +319,8 @@ class RepaymentController extends Controller
                 properties: [
                     new OA\Property(property: 'payment_date', type: 'string', format: 'date', example: '2026-04-15'),
                     new OA\Property(property: 'amount_paid', type: 'number', example: 5000.00, description: 'Pesos, at most two decimals (more is a 422 on `amount_paid`)'),
+                    new OA\Property(property: 'method', type: 'string', enum: ['cash', 'gcash', 'maya', 'bank_transfer', 'online'], description: 'Cash when left out'),
+                    new OA\Property(property: 'reference_number', type: 'string', nullable: true, description: 'Required for every method but cash. A cash payment is given the next PYMT-[year]-[0001] number in its payment date\'s year when it saves, and a reference sent with it is ignored'),
                     new OA\Property(property: 'remarks', type: 'string', nullable: true),
                 ],
             ),
@@ -344,6 +348,30 @@ class RepaymentController extends Controller
         return (new RepaymentResource($repayment))
             ->response()
             ->setStatusCode(201);
+    }
+
+    #[OA\Get(
+        path: '/api/repayments/cash-reference/next',
+        summary: 'The next cash payment\'s PYMT number',
+        description: 'The reference number the next cash loan payment dated `date` (today when left out) would get: PYMT-[year]-[0001], in that date\'s year. A preview only: it reserves nothing, and the payment gets its number when it saves, so another payment saved first can take this one.',
+        tags: ['Repayments'],
+        security: [['sanctum' => []]],
+        parameters: [new OA\Parameter(name: 'date', in: 'query', required: false, description: 'The payment date, year-month-day', schema: new OA\Schema(type: 'string', format: 'date'))],
+        responses: [
+            new OA\Response(response: 200, description: '{success, data: {reference_number}}'),
+            new OA\Response(response: 403, description: 'Missing payments:create'),
+            new OA\Response(response: 422, description: 'A `date` not written year-month-day'),
+        ],
+    )]
+    public function nextCashReference(Request $request, CashReferences $references): JsonResponse
+    {
+        $this->authorize('payments:create');
+
+        $filters = $request->validate([
+            'date' => ['nullable', 'date', 'date_format:Y-m-d'],
+        ], DateInputMessages::calendar(['date' => 'payment date']));
+
+        return response()->json(['success' => true, 'data' => ['reference_number' => $references->next(CashReferences::PAYMENT, $filters['date'] ?? null)]]);
     }
 
     #[OA\Get(
