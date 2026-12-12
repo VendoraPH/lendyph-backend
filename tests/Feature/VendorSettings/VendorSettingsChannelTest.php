@@ -110,6 +110,23 @@ class VendorSettingsChannelTest extends TestCase
         $this->withToken($this->tokenFor($this->superAdmin()))->getJson(self::CHANNEL)->assertUnauthorized();
     }
 
+    public function test_a_signature_valid_refusal_is_audited_once_per_key_and_nonce(): void
+    {
+        Log::spy();
+        $nonce = bin2hex(random_bytes(16));
+        $stale = now()->subHour()->getTimestamp();
+
+        $this->crm('GET', overrides: ['nonce' => $nonce, 'timestamp' => $stale])->assertUnauthorized();
+        $this->crm('GET', overrides: ['nonce' => $nonce, 'timestamp' => $stale])->assertUnauthorized();
+        $this->crm('GET', overrides: ['nonce' => $nonce, 'timestamp' => $stale + 1])->assertUnauthorized();
+
+        $this->assertSame(1, AuditLog::query()->where('action', VendorSettingsAudit::REFUSED)->count(), 'a replayed refusal adds no row');
+        Log::shouldHaveReceived('warning')->once()->withArgs(fn (string $line) => str_contains($line, 'its time was more than 5 minutes off'));
+
+        $this->crm('GET', overrides: ['timestamp' => $stale])->assertUnauthorized();
+        $this->assertSame(2, AuditLog::query()->where('action', VendorSettingsAudit::REFUSED)->count(), 'a new nonce is a new refusal');
+    }
+
     public function test_with_no_shared_cache_nothing_is_accepted(): void
     {
         config(['cache.default' => 'array']);

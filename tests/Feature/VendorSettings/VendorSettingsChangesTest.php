@@ -259,9 +259,33 @@ class VendorSettingsChangesTest extends TestCase
                 'changes.1.key' => VendorSettingsCatalog::ALWAYS_VISIBLE_REASON,
             ]);
 
+        $this->change([['key' => 'menu.audit_trail', 'value' => true]])->assertOk();
+        $this->assertSame(0, AuditLog::query()->where('action', VendorSettingsAudit::CHANGED)->count(), 'showing a shown menu is a no-op');
+
         $this->hideModules(['audit_trail', 'gcash']);
-        $this->change([['key' => 'menu.linda', 'value' => false]])->assertOk();
-        $this->assertSame(['gcash', 'linda'], collect(app(MenuVisibility::class)->hidden())->sort()->values()->all(), 'a CRM save never leaves them hidden');
+        $this->change([['key' => 'menu.audit_trail', 'value' => true]])->assertOk();
+        $this->assertSame(['gcash'], app(MenuVisibility::class)->hidden(), 'true restores it');
+        $this->assertStringContainsString('Audit Trail menu shown', (string) AuditLog::query()->where('action', VendorSettingsAudit::CHANGED)->sole()->description);
+    }
+
+    public function test_any_applied_change_restores_a_hidden_always_visible_menu(): void
+    {
+        foreach ([
+            [['key' => 'feature.fee_formulas', 'value' => false]],
+            [['key' => 'page.dashboard.approval_wait_days', 'value' => 6]],
+            [['key' => 'menu.linda', 'value' => false]],
+        ] as $changes) {
+            $this->hideModules(['users', 'gcash']);
+            $menuRows = AuditLog::query()->where('action', MenuVisibility::AUDIT_CHANGED)->count();
+
+            $this->change($changes)->assertOk();
+
+            $this->assertNotContains('users', app(MenuVisibility::class)->hidden(), json_encode($changes));
+            $this->assertContains('gcash', app(MenuVisibility::class)->hidden());
+            $this->assertSame($menuRows + 1, AuditLog::query()->where('action', MenuVisibility::AUDIT_CHANGED)->count(), 'Menu Visibility\'s own row records the restore');
+            $this->hideModules([]);
+            ModuleSwitch::query()->delete();
+        }
     }
 
     public function test_stored_answers_are_kept_30_days(): void

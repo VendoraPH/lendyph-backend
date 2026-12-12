@@ -16,7 +16,8 @@ use Symfony\Component\HttpFoundation\Response;
  * - Every failure answers the one 401 "The request isn't signed by Vendora
  *   CRM.", whatever failed. A refusal that came after the CRM's signature
  *   verified (a stale time, a malformed or reused nonce) is audited with the
- *   reason in words (actor type `vendor`). Any other refusal is unproven, so it
+ *   reason in words (actor type `vendor`), once per key and nonce: a replay of
+ *   it goes to the log like the rest. Any other refusal is unproven, so it
  *   goes to the application log only, at most one line per reason every 10
  *   minutes, and anyone on the internet can't fill the audit trail.
  * - With no shared cache to remember nonces, nothing is accepted: 503 in words.
@@ -47,7 +48,10 @@ class EnsureVendorSettingsSigned
         }
 
         if ($verdict['result'] !== VendorCrmSignature::OK) {
-            if (VendorCrmSignature::signedByCrm($verdict['result'])) {
+            $nonce = (string) $request->headers->get(VendorCrmSignature::HEADER_NONCE, '');
+
+            if (VendorCrmSignature::signedByCrm($verdict['result'])
+                && Cache::add('vendor-settings:refused-audit:'.$verdict['key_id'].':'.hash('sha256', $nonce), true, VendorCrmSignature::NONCE_SECONDS)) {
                 VendorSettingsAudit::refused($request, $verdict['result'], $verdict['key_id']);
             } elseif (Cache::add('vendor-settings:refused-log:'.$verdict['result'], true, self::LOG_EVERY_SECONDS)) {
                 Log::warning('Vendora settings channel: a request was refused because '.(VendorCrmSignature::WORDS[$verdict['result']] ?? $verdict['result']).' (logged once per reason every 10 minutes).');

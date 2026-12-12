@@ -33,6 +33,10 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
  *    audit rows filed as actor type `vendor` (AuditLogService::asVendor()),
  *    and one `vendor_settings_changed` row in words names the CRM person.
  *
+ * The Audit Trail and Users menus are always visible: hiding them is refused,
+ * showing them is accepted, and any applied change shows them again if the
+ * site had them hidden (Menu Visibility's own audit row records it).
+ *
  * Values equal to the current ones change nothing and aren't written. Stored
  * answers are kept 30 days, long enough for any retry.
  */
@@ -185,6 +189,16 @@ final class VendorSettingsChanges
 
             $seen[$key] = true;
 
+            $alwaysVisible = $row['kind'] === 'menu' && in_array($row['name'], VendorSettingsCatalog::ALWAYS_VISIBLE, true);
+
+            if ($alwaysVisible && $value === true) {
+                if ($row['value'] !== true) {
+                    $wanted[] = ['index' => (int) $index, 'row' => $row, 'value' => true];
+                }
+
+                continue;
+            }
+
             if (! $row['editable']) {
                 $errors["changes.{$index}.key"] = $row['locked_reason'] ?? self::SUMMARY;
 
@@ -264,10 +278,13 @@ final class VendorSettingsChanges
             }
         }
 
-        if ($menus !== []) {
+        $modules = $this->visibility->modules();
+        $restore = array_filter($modules, fn (array $module): bool => $module['hidden'] && in_array($module['key'], VendorSettingsCatalog::ALWAYS_VISIBLE, true));
+
+        if ($menus !== [] || $restore !== []) {
             $hidden = [];
 
-            foreach ($this->visibility->modules() as $module) {
+            foreach ($modules as $module) {
                 $shown = $menus[$module['key']] ?? ! $module['hidden'];
 
                 if (! $shown && ! in_array($module['key'], VendorSettingsCatalog::ALWAYS_VISIBLE, true)) {
