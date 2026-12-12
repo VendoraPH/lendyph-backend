@@ -53,7 +53,7 @@ it('answers 503 while no hash is set up, and fails closed on a malformed one', f
 
     expect(MenuVisibilityOverride::query()->exists())->toBeFalse()
         ->and(AuditLog::query()->where('action', 'menu_visibility_override_refused')->sole()->description)
-        ->toBe('Administrator override for Menu Visibility refused: not set up on this server');
+        ->toBe('Administrator override refused: not set up on this server');
 })->with([
     'none' => [null],
     'empty' => [''],
@@ -84,7 +84,7 @@ it('refuses a wrong password with 422 in words, audited without the password', f
 
     expect($row->user_id)->toBe($admin->id)
         ->and($row->auditable_type)->toBeNull()
-        ->and($row->description)->toBe('Administrator override for Menu Visibility refused: wrong password')
+        ->and($row->description)->toBe('Administrator override refused: wrong password')
         ->and(auditRowsWithout('Not the one 123'))->toBeTrue()
         ->and(MenuVisibilityOverride::query()->exists())->toBeFalse();
 });
@@ -116,7 +116,7 @@ it('opens the page for 15 minutes on the right password, audited without it', fu
     $row = AuditLog::query()->where('action', 'menu_visibility_override_granted')->sole();
 
     expect($row->user_id)->toBe($admin->id)
-        ->and($row->description)->toBe('Administrator override for Menu Visibility granted until '.$expiresAt->format('M j, Y, g:i A'))
+        ->and($row->description)->toBe('Administrator override granted until '.$expiresAt->format('M j, Y, g:i A'))
         ->and(auditRowsWithout(self::OVERRIDE_PASSWORD))->toBeTrue();
 
     $this->asToken($this->tokenFor($this->superAdmin()), 'GET', "/api/audit-logs/{$row->id}")
@@ -177,7 +177,7 @@ it('ends the override on Lock, audited', function () {
     $this->asToken($token, 'GET', '/api/menu-visibility')->assertForbidden()->assertJsonPath('code', 'override_required');
 
     $row = AuditLog::query()->where('action', 'menu_visibility_override_ended')->sole();
-    expect([$row->user_id, $row->description])->toBe([$admin->id, 'Administrator override for Menu Visibility ended'])
+    expect([$row->user_id, $row->description])->toBe([$admin->id, 'Administrator override ended'])
         ->and(auditRowsWithout(self::OVERRIDE_PASSWORD))->toBeTrue();
 
     // Lock with nothing open ends nothing, and writes nothing.
@@ -243,7 +243,7 @@ it('locks the override after 5 wrong tries for 15 minutes, the right password in
     $refused = AuditLog::query()->where('action', 'menu_visibility_override_refused')->orderBy('id')->pluck('description')->all();
 
     expect($refused)->toHaveCount(6)
-        ->and(end($refused))->toBe('Administrator override for Menu Visibility refused: too many tries')
+        ->and(end($refused))->toBe('Administrator override refused: too many tries')
         ->and(AuditLog::query()->where('action', 'menu_visibility_override_granted')->exists())->toBeFalse();
 
     $this->travel(16)->minutes();
@@ -348,7 +348,7 @@ it('counts each try before its password is checked, so a sixth is refused unchec
         ->assertJsonPath('message', 'Too many tries. Try again in 15 minutes.');
 
     expect($seen->checks)->toBe(5)
-        ->and(AuditLog::query()->where('description', 'Administrator override for Menu Visibility refused: too many tries')->count())->toBe(1);
+        ->and(AuditLog::query()->where('description', 'Administrator override refused: too many tries')->count())->toBe(1);
 });
 
 it('gives a right password its try back', function () {
@@ -414,7 +414,7 @@ it('stays closed, unchecked and audited, while the cache can\'t count tries betw
     expect($seen->checks)->toBe(0)
         ->and(MenuVisibilityOverride::query()->exists())->toBeFalse()
         ->and(AuditLog::query()->where('action', 'menu_visibility_override_refused')->sole()->description)
-        ->toBe('Administrator override for Menu Visibility refused: this server has no shared cache to count password tries')
+        ->toBe('Administrator override refused: this server has no shared cache to count password tries')
         ->and(auditRowsWithout(self::OVERRIDE_PASSWORD))->toBeTrue();
 })->with(['array', 'null']);
 
