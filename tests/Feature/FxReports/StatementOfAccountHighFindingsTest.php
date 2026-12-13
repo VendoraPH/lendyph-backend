@@ -364,7 +364,8 @@ class StatementOfAccountHighFindingsTest extends TestCase
         $this->assertSame('GCash', $gcash['payment_method']);
         $this->assertSame('GC12345678', $gcash['reference_number']);
         $this->assertSame('Cash', $cash['payment_method']);
-        $this->assertNull($cash['reference_number']);
+        // Numbered by the server, as every cash payment is (LLMP-4).
+        $this->assertSame('PYMT-'.now()->year.'-0001', $cash['reference_number']);
     }
 
     // ── 5. As of ─────────────────────────────────────────────────────────

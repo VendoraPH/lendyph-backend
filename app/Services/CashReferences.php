@@ -11,10 +11,12 @@ use LogicException;
 /**
  * The reference numbers the server gives cash entries (finish run round 2,
  * decision 5): `CSH-[id]-[year]-[0001]` on a cash share capital entry and
- * `TD-[id]-[year]-[0001]` on a cash time deposit placement.
+ * `TD-[id]-[year]-[0001]` on a cash time deposit placement. A cash loan
+ * payment gets `PYMT-[year]-[0001]` (CRM task LLMP-4, D1), with no id part.
  *
  * - `[id]`: the deployment's primary super admin, the lowest-id active
- *   super_admin, padded to at least 4 digits (user 12 reads 0012).
+ *   super_admin, padded to at least 4 digits (user 12 reads 0012). A series
+ *   with no id part (PYMT) is kept under owner 0 and needs no super admin.
  * - `[year]`: the year of the entry's date in Manila.
  * - The sequence: from 0001 for each prefix, id and year, padded to at least
  *   4 digits and wider past 9999. Each series keeps its last number in one
@@ -51,6 +53,12 @@ final class CashReferences
     /** Cash time deposit placements. */
     public const TIME_DEPOSIT = 'TD';
 
+    /** Cash loan payments (CRM task LLMP-4): `PYMT-[year]-[0001]`, no id part. */
+    public const PAYMENT = 'PYMT';
+
+    /** The owner a series with no id part is kept under. */
+    public const NO_OWNER_PART = 0;
+
     public const SERIES_INDEX = GeneratedNumberWrite::CASH_REFERENCE_SERIES_INDEX;
 
     public const PAD_LENGTH = 4;
@@ -68,6 +76,9 @@ final class CashReferences
 
     private const TIMEZONE = 'Asia/Manila';
 
+    /** The series whose numbers carry no super admin id. */
+    private const WITHOUT_OWNER_PART = [self::PAYMENT];
+
     /** The primary super admin: the lowest-id active super_admin, or null when none is active. */
     public function owner(): ?int
     {
@@ -83,13 +94,13 @@ final class CashReferences
     /**
      * The number the next save in this series dated `$date` (a calendar date,
      * Y-m-d; today in Manila when null) would get, or null when no super admin
-     * is active. A placement dated Dec 31 and entered on Jan 1 saves in the
-     * year before's series, so the preview follows the date the form carries.
-     * Writes and locks nothing.
+     * is active (a series with no id part never needs one). A placement dated
+     * Dec 31 and entered on Jan 1 saves in the year before's series, so the
+     * preview follows the date the form carries. Writes and locks nothing.
      */
     public function next(string $prefix, ?string $date = null): ?string
     {
-        $owner = $this->owner();
+        $owner = self::hasOwnerPart($prefix) ? $this->owner() : self::NO_OWNER_PART;
 
         if ($owner === null) {
             return null;
@@ -106,7 +117,7 @@ final class CashReferences
      * one in its year's series. Inside the caller's transaction, under the
      * series rows' locks (one statement, in year order).
      *
-     * @param  int|null  $owner  owner(), read before the transaction opened
+     * @param  int|null  $owner  owner(), read before the transaction opened; ignored for a series with no id part
      * @param  list<string>  $dates  each entry's calendar date (Y-m-d)
      * @param  string  $field  the request field a refusal is reported on
      * @return list<string>
@@ -117,6 +128,10 @@ final class CashReferences
     {
         if (DB::transactionLevel() === 0) {
             throw new LogicException('A cash reference number is given inside its save\'s transaction, so a rollback takes it back.');
+        }
+
+        if (! self::hasOwnerPart($prefix)) {
+            $owner = self::NO_OWNER_PART;
         }
 
         if ($owner === null) {
@@ -225,9 +240,16 @@ final class CashReferences
         ];
     }
 
-    /** `CSH-0012-2026-0001`: the id and the sequence padded to at least four digits. */
+    /**
+     * `CSH-0012-2026-0001`: the id and the sequence padded to at least four
+     * digits. A series with no id part leaves `$owner` out: `PYMT-2026-0001`.
+     */
     public static function format(string $prefix, int $owner, int $year, int $sequence): string
     {
+        if (! self::hasOwnerPart($prefix)) {
+            return sprintf('%s-%d-%s', $prefix, $year, str_pad((string) $sequence, self::PAD_LENGTH, '0', STR_PAD_LEFT));
+        }
+
         return sprintf(
             '%s-%s-%d-%s',
             $prefix,
@@ -235,6 +257,12 @@ final class CashReferences
             $year,
             str_pad((string) $sequence, self::PAD_LENGTH, '0', STR_PAD_LEFT),
         );
+    }
+
+    /** Whether the series' numbers carry the primary super admin's id. */
+    private static function hasOwnerPart(string $prefix): bool
+    {
+        return ! in_array($prefix, self::WITHOUT_OWNER_PART, true);
     }
 
     /** The calendar year of `$date` in Manila. */

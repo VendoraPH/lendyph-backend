@@ -61,7 +61,8 @@ class ExtensionPayMethodTest extends TestCase
 
         $collection = Repayment::where('loan_id', $loan->id)->sole();
         $this->assertSame('cash', $collection->method);
-        $this->assertNull($collection->reference_number);
+        // Numbered by the server, as every cash payment is (LLMP-4).
+        $this->assertSame('PYMT-'.now()->year.'-0001', $collection->reference_number);
         $this->assertSame(180_000, $this->sumOn($this->collectionJournal($collection), '1010', 'debit'));
     }
 
@@ -184,7 +185,8 @@ class ExtensionPayMethodTest extends TestCase
 
         $collection = Repayment::where('loan_id', $loan->id)->sole();
         $this->assertSame('cash', $collection->method);
-        $this->assertNull($collection->reference_number);
+        // Numbered by the server, as every cash payment is (LLMP-4).
+        $this->assertSame('PYMT-'.now()->year.'-0001', $collection->reference_number);
         $this->assertSame(180_000, $this->sumOn($this->collectionJournal($collection), '1010', 'debit'));
     }
 

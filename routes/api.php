@@ -417,6 +417,8 @@ Route::middleware(['auth:sanctum', CheckTokenExpiry::class, EnsureUserIsActive::
 
     // Repayments
     Route::get('/repayments', [RepaymentController::class, 'listAll']);
+    // The next cash payment's PYMT number, a preview (CRM task LLMP-4).
+    Route::get('/repayments/cash-reference/next', [RepaymentController::class, 'nextCashReference']);
     Route::get('/loans/{loan}/repayments', [RepaymentController::class, 'index']);
     Route::post('/loans/{loan}/repayments/preview', [RepaymentController::class, 'preview']);
     Route::post('/loans/{loan}/repayments', [RepaymentController::class, 'store']);

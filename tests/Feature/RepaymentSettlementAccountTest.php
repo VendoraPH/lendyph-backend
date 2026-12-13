@@ -61,15 +61,19 @@ function settlementDebits(AccountingJournal $journal, string $side = 'debit'): a
     return $debits;
 }
 
+// The reference each payment saves with: its own for every method but cash,
+// which the server numbers PYMT-<year>-<0001> in the payment date's year (LLMP-4).
 dataset('payment methods the API accepts', [
-    'cash' => ['cash', 'cash', '1010', null],
-    'gcash' => ['gcash', 'gcash', '1020', 'GC-1001'],
-    'maya' => ['maya', 'maya', '1030', 'MY-1001'],
-    'bank transfer' => ['bank_transfer', 'bank', '1040', 'TRF-1001'],
-    'online' => ['online', 'bank', '1040', 'ONL-1001'],
+    'cash' => ['cash', 'cash', '1010', null, 'PYMT-%d-0001'],
+    'gcash' => ['gcash', 'gcash', '1020', 'GC-1001', 'GC-1001'],
+    'maya' => ['maya', 'maya', '1030', 'MY-1001', 'MY-1001'],
+    'bank transfer' => ['bank_transfer', 'bank', '1040', 'TRF-1001', 'TRF-1001'],
+    'online' => ['online', 'bank', '1040', 'ONL-1001', 'ONL-1001'],
 ]);
 
-it('debits the mapped account for a payment recorded with its method', function (string $method, string $role, string $code, ?string $reference) {
+it('debits the mapped account for a payment recorded with its method', function (string $method, string $role, string $code, ?string $reference, string $saved) {
+    $saved = sprintf($saved, now()->year);
+
     $response = $this->postJson("/api/loans/{$this->loan->id}/repayments", [
         'amount_paid' => 5000,
         'payment_date' => now()->toDateString(),
@@ -78,11 +82,11 @@ it('debits the mapped account for a payment recorded with its method', function 
     ])
         ->assertCreated()
         ->assertJsonPath('data.method', $method)
-        ->assertJsonPath('data.reference_number', $reference);
+        ->assertJsonPath('data.reference_number', $saved);
 
     $repayment = Repayment::findOrFail($response->json('data.id'));
     expect($repayment->method)->toBe($method)
-        ->and($repayment->reference_number)->toBe($reference);
+        ->and($repayment->reference_number)->toBe($saved);
 
     $journal = collectionJournal($repayment);
 

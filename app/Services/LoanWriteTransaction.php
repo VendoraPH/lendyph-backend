@@ -85,7 +85,10 @@ use PDOException;
  *      processRepaymentWithAmountUnderLock()) or an extension collecting its
  *      interest (extendLoan()). A locking read in Repayment::booted(), after
  *      the loan rows. A preview numbers its rolled-back payment with a
- *      placeholder and takes no such lock;
+ *      placeholder and takes no such lock. A cash payment first locks the
+ *      PYMT series row for its reference number (CashReferences, CRM task
+ *      LLMP-4), so payments queue on that row before the receipt; a preview
+ *      takes no number and no such lock;
  *   4. the operation's own row: the payment being voided, the adjustment
  *      being approved, rejected or applied, the approval-chain step being
  *      signed off or sent back (a direct approve or reject has none). A void locks only the repayment
