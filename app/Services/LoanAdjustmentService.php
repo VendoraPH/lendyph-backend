@@ -1243,6 +1243,7 @@ class LoanAdjustmentService
                 'status' => 'applied',
                 'applied_at' => $appliedAt,
             ]);
+            app(Billing\BillableEvents::class)->recordRelease($loan);
 
             // One notice per extension or restructure, however it is applied;
             // sent once this commits. The actor is the signed-in user.
