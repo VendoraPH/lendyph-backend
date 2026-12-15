@@ -22,6 +22,7 @@ use App\Services\Cda\MembershipStatus;
 use App\Services\Diagnostics\ErrorDigest;
 use App\Services\MemberLedgerService;
 use App\Services\RegistrationReview;
+use App\Services\ValidIdService;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
 use Illuminate\Http\Resources\Json\AnonymousResourceCollection;
@@ -215,7 +216,7 @@ Create a new borrower profile.
 - Anonymous requests with any status other than `pending` are rejected (401/422).
 - `branch_id` is **required for authenticated (operator) creates** and **optional for anonymous submissions** — the admin assigns the branch during review.
 
-**Valid IDs (staff creates):** a signed-in create may carry valid IDs (none is required; at most 5), sent as `multipart/form-data` and stored with the member in one transaction: `valid_ids[n][type]`, `valid_ids[n][custom_type_name]` (when the type is `others`), `valid_ids[n][id_number]`, `valid_ids[n][front_file]` and an optional `valid_ids[n][back_file]` (JPG, PNG or PDF, at most 10 MB, checked by content and by file name). An ID that is sent needs its type, its number and a front picture (422 in words on that row otherwise). A create with none is saved; IDs can be added later from the member's page. Each ID writes an `uploaded` audit row naming the member ("Member #7") and the ID by its type. A public registration sends none here; it uploads them with its submission token. (Approving a public registration still needs a valid ID on file.)
+**Valid IDs (staff creates):** a signed-in create must carry at least one valid ID unless the site has IDs optional (Vendora CRM's `feature.member_valid_id_optional`, off by default; GET /api/registration/settings), at most 5, sent as `multipart/form-data` and stored with the member in one transaction: `valid_ids[n][type]`, `valid_ids[n][custom_type_name]` (when the type is `others`), `valid_ids[n][id_number]`, `valid_ids[n][front_file]` and an optional `valid_ids[n][back_file]` (JPG, PNG or PDF, at most 10 MB, checked by content and by file name). An ID that is sent needs its type, its number and a front picture (422 in words on that row otherwise). Without one: 422 on `valid_ids`, "Add at least one valid ID: its type, its number and a picture of it."; where IDs are optional a create with none is saved. IDs can be added later from the member's page. Each ID writes an `uploaded` audit row naming the member ("Member #7") and the ID by its type. A public registration sends none here; it uploads them with its submission token. (Approving a registration needs a valid ID on file unless the site has IDs optional.)
 
 **Validation rules (enforced):**
 - `contact_number` must match `^(\+?\d{7,15}|0\d{9,10})$`
@@ -561,7 +562,7 @@ Approve a borrower whose status is `pending` (public-registration review).
 - Flips status `pending` → `active` and records `approved_by` / `approved_at`.
 - Returns the updated borrower.
 - The share-capital pledge and `borrower_code` are already created at submission time, so no extra setup runs here.
-- A valid ID on file is not required (LLMP-5); IDs can be added from the member's page.
+- Requires at least one valid ID (`type=valid_id` document) on file (422 on `valid_id` otherwise), unless the site has IDs optional (`feature.member_valid_id_optional`, LLMP-5).
 - Returns 422 if the borrower is not currently `pending`. Use `/reactivate` to re-activate a previously-active member — keeping the two distinct preserves the audit distinction between "approved an application" and "reactivated a member".
 - `branch_id` (optional): the member's branch, one of the caller's (any branch with `branches:view_all`). Required (422) when the registration has no branch; when it already has one, it may only repeat it (422 otherwise), so approval never moves a member.
 - Returns 422 on `email` while the registration's email (case and spaces ignored) is on another member, whatever is acknowledged: change or clear it with PUT /borrowers/{id} first. It names that member only to a caller who can see them.
@@ -587,7 +588,7 @@ DESC,
             new OA\Response(response: 401, description: 'Unauthenticated'),
             new OA\Response(response: 403, description: 'Forbidden'),
             new OA\Response(response: 404, description: 'Not found, or in a branch the caller can\'t see'),
-            new OA\Response(response: 422, description: 'Borrower is not in pending status, has no branch and none was chosen, the chosen branch isn\'t the caller\'s or differs from the registration\'s, its email is on another member, or it may be a duplicate and `acknowledge_possible_duplicate` wasn\'t true'),
+            new OA\Response(response: 422, description: 'Borrower is not in pending status, has no valid ID on file (unless the site has IDs optional), has no branch and none was chosen, the chosen branch isn\'t the caller\'s or differs from the registration\'s, its email is on another member, or it may be a duplicate and `acknowledge_possible_duplicate` wasn\'t true'),
             new OA\Response(response: 409, description: 'Another write got there first: the registration was approved, rejected or moved to another branch at the same moment, or a member was saved with its email'),
         ],
     )]
@@ -596,6 +597,14 @@ DESC,
         if ($borrower->status !== 'pending') {
             throw ValidationException::withMessages([
                 'status' => 'Only members with a pending registration can be approved.',
+            ]);
+        }
+
+        // KYC gate: the public form asks for an ID, and this stops a reviewer
+        // approving around it. A site with IDs optional (LLMP-5, MCC) skips it.
+        if (! ValidIdService::optionalForNewMembers() && ! $borrower->documents()->where('type', 'valid_id')->exists()) {
+            throw ValidationException::withMessages([
+                'valid_id' => ValidIdService::APPROVAL_REQUIRED,
             ]);
         }
 

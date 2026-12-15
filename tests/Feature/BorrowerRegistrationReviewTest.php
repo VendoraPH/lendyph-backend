@@ -6,11 +6,12 @@ use App\Http\Resources\BorrowerResource;
 use App\Models\Borrower;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
+use Tests\Traits\AddsMemberValidIds;
 use Tests\Traits\SetupLendyPH;
 
 class BorrowerRegistrationReviewTest extends TestCase
 {
-    use SetupLendyPH;
+    use AddsMemberValidIds, SetupLendyPH;
 
     protected function setUp(): void
     {
@@ -190,8 +191,27 @@ class BorrowerRegistrationReviewTest extends TestCase
         ]);
     }
 
-    public function test_approve_registration_needs_no_valid_id(): void
+    public function test_approve_registration_requires_at_least_one_valid_id_by_default(): void
     {
+        $borrower = Borrower::factory()->create([
+            'branch_id' => $this->branch->id,
+            'status' => 'pending',
+        ]);
+
+        $this->patchJson("/api/borrowers/{$borrower->id}/approve-registration")
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.valid_id.0', 'At least one valid ID must be uploaded before this registration can be approved.');
+
+        $this->assertDatabaseHas('borrowers', [
+            'id' => $borrower->id,
+            'status' => 'pending',
+            'approved_by' => null,
+        ]);
+    }
+
+    public function test_approve_registration_needs_no_valid_id_where_the_site_has_ids_optional(): void
+    {
+        $this->validIdOptional();
         $borrower = Borrower::factory()->create([
             'branch_id' => $this->branch->id,
             'status' => 'pending',

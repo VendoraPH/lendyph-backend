@@ -2,13 +2,15 @@
 
 namespace Tests\Traits;
 
+use App\Models\ModuleSwitch;
 use Illuminate\Http\UploadedFile;
 use Illuminate\Support\Facades\Storage;
 
 /**
  * Staff Add Member (POST /borrowers, signed in) needs at least one valid ID
- * with its type, number and picture (ClickUp 14zfbg0fyd8). Tests that create a
- * member as staff add one with withValidId().
+ * with its type, number and picture (ClickUp 14zfbg0fyd8), unless the site has
+ * IDs optional (LLMP-5, MCC only). Tests that create a member as staff add one
+ * with withValidId().
  */
 trait AddsMemberValidIds
 {
@@ -33,5 +35,14 @@ trait AddsMemberValidIds
                 'front_file' => UploadedFile::fake()->image('front.jpg'),
             ]],
         ];
+    }
+
+    /**
+     * The site lets a member be registered with no valid ID, as Vendora CRM
+     * switches it on (feature.member_valid_id_optional). Off by default.
+     */
+    protected function validIdOptional(): void
+    {
+        ModuleSwitch::query()->updateOrCreate(['key' => 'member_valid_id_optional'], ['enabled' => true]);
     }
 }

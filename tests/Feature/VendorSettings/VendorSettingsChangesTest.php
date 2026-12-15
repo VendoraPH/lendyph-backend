@@ -66,6 +66,17 @@ class VendorSettingsChangesTest extends TestCase
         $this->assertSame('Client asked', $row->new_values['reason']);
     }
 
+    public function test_the_optional_valid_id_reads_off_and_vendora_crm_switches_it_on(): void
+    {
+        $this->assertFalse($this->settingsByKey($this->crm('GET'))['feature.member_valid_id_optional']['value']);
+
+        $response = $this->change([['key' => 'feature.member_valid_id_optional', 'value' => true]])->assertOk();
+
+        $this->assertTrue($this->settingsByKey($response)['feature.member_valid_id_optional']['value']);
+        $this->assertTrue(app(FeatureSwitches::class)->enabled('member_valid_id_optional'));
+        $this->assertStringContainsString('Valid ID optional for new members on', AuditLog::query()->where('action', VendorSettingsAudit::CHANGED)->sole()->description);
+    }
+
     public function test_changes_are_made_as_the_primary_super_admin(): void
     {
         $this->change([['key' => 'menu.gcash', 'value' => false], ['key' => 'feature.fee_formulas', 'value' => false]])->assertOk();

@@ -10,9 +10,12 @@ use App\Services\Linda\Model\LindaModelUnavailable;
 use App\Services\Linda\Model\LindaPrompt;
 use App\Services\Linda\Model\LindaUnderstanding;
 use App\Services\Linda\Model\LindaWriteRequest;
+use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Exception\ConnectTimeoutException;
 use GuzzleHttp\Exception\NetworkTimeoutException;
+use GuzzleHttp\Handler\MockHandler;
+use GuzzleHttp\HandlerStack;
 use GuzzleHttp\Psr7\Request;
 use GuzzleHttp\Psr7\Response;
 use Illuminate\Support\Facades\Log;
@@ -490,6 +493,24 @@ class AnthropicModelTest extends LindaTestCase
 
         config()->set('linda.anthropic.timeout', 3.5);
         $this->assertSame(['timeout' => 3.5, 'connect_timeout' => 3.5], AnthropicModel::httpOptions());
+    }
+
+    /**
+     * SDK 1.20 refuses a `timeout` passed together with our own transporter,
+     * so the per-attempt limit rides on the Guzzle client alone and must
+     * reach each request from there.
+     */
+    public function test_the_configured_timeout_reaches_each_request_through_the_http_client(): void
+    {
+        config()->set('linda.anthropic.timeout', 9.0);
+        $handler = new MockHandler([$this->reply($this->answer())]);
+        $transporter = new GuzzleClient(AnthropicModel::httpOptions() + ['handler' => HandlerStack::create($handler)]);
+
+        $understanding = AnthropicModel::fromConfig(transporter: $transporter)->understand($this->request());
+
+        $this->assertSame(LindaIntent::DisbursementSummary, $understanding->intent);
+        $this->assertSame(9.0, $handler->getLastOptions()['timeout']);
+        $this->assertSame(5.0, $handler->getLastOptions()['connect_timeout']);
     }
 
     public function test_a_missing_key_is_no_key_and_sends_nothing(): void
