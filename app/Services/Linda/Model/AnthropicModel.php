@@ -49,8 +49,9 @@ use Throwable;
  * (`fallbacks: "default"`); Haiku has none and uses the plain API.
  *
  * ## Limits
- * The SDK leaves the timeout to the HTTP client, so the Guzzle client handed
- * to it carries the configured timeout per attempt; the SDK's own retries
+ * The Guzzle client handed to the SDK carries the configured timeout and
+ * connect timeout per attempt (the SDK's own `timeout` can't be combined with
+ * a transporter of ours, so it is never set); the SDK's own retries
  * follow `max_retries`, and LindaHttpGuard caps the wait the server asks for
  * between attempts at 2 s and refuses redirects, so a worker is held about
  * 20 s at worst (worstCaseSeconds()). The key comes only from
@@ -305,13 +306,16 @@ final class AnthropicModel implements LindaModel, LindaWriter
         }
     }
 
+    /**
+     * No `timeout` here: SDK 1.20 refuses one next to our own transporter,
+     * whose Guzzle options already limit each attempt (httpOptions()).
+     */
     private function client(): Client
     {
         return new Client(
             apiKey: $this->apiKey,
             baseUrl: self::BASE_URL,
             requestOptions: RequestOptions::with(
-                timeout: self::httpOptions()['timeout'],
                 maxRetries: $this->maxRetries,
                 middleware: [new LindaHttpGuard, ...$this->middleware],
                 transporter: $this->transporter ?? new GuzzleClient(self::httpOptions()),
