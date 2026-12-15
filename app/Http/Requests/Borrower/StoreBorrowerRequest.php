@@ -113,11 +113,12 @@ class StoreBorrowerRequest extends FormRequest
     }
 
     /**
-     * Staff Add Member may send valid IDs (type, number and picture each) with
-     * the create, stored with the member. None is needed (LLMP-5, Arvin
-     * 2026-12-12). A public registration (anonymous) uploads its IDs with its
-     * submission token instead; edits, Data Import and the hand-off take none
-     * here.
+     * Staff Add Member sends valid IDs (type, number and picture each) with
+     * the create, stored with the member: at least one, unless the site has
+     * IDs optional (ValidIdService::optionalForNewMembers(), LLMP-5). A public
+     * registration (anonymous) uploads its IDs with its submission token
+     * instead, and approving it checks them; edits, Data Import and the
+     * hand-off take none here.
      */
     public function takesValidIds(): bool
     {

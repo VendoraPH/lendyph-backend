@@ -16,8 +16,9 @@ use LogicException;
  * feature.*).
  *
  * A feature is on when its ceiling AND its switch are on:
- * - the switch is its `module_switches` row; a key with no row is on, so
- *   shipping this changed nothing. The two billing features keep theirs on the
+ * - the switch is its `module_switches` row; a key with no row takes its
+ *   default, on unless the feature says otherwise, so shipping one changed
+ *   nothing. The two billing features keep theirs on the
  *   site's usage feed setting (`vendor_usage_settings`), which the feed reads;
  * - the ceiling is the deploy setting: for the backend features the config
  *   value its env sets (LINDA_OPEN_QUESTIONS, RECEIPT_SHARE_LINKS_ENABLED,
@@ -36,10 +37,15 @@ final class FeatureSwitches
 {
     /**
      * The editable features, in the contract's order: label, the config key of
-     * a backend ceiling (null for a frontend build flag) and where the switch
-     * is kept.
+     * a backend ceiling (null for a frontend build flag, or a rule with no
+     * deploy ceiling), where the switch is kept, and its value with no row
+     * (`default`, on when left out).
      *
-     * @var array<string, array{label: string, ceiling: string|null, store: 'switch'|'vendor_usage'}>
+     * member_valid_id_optional (LLMP-5, Arvin 2026-12-15, "Yes, MCC only"):
+     * a member may be registered with no valid ID. It ships off, so every site
+     * keeps requiring one until Vendora CRM switches it on for that site.
+     *
+     * @var array<string, array{label: string, ceiling: string|null, store: 'switch'|'vendor_usage', default?: bool}>
      */
     public const EDITABLE = [
         'linda_open_questions' => ['label' => 'Linda: open questions', 'ceiling' => 'linda.open_questions', 'store' => 'switch'],
@@ -52,6 +58,7 @@ final class FeatureSwitches
         'binhs_amortization' => ['label' => 'BINHS calculator', 'ceiling' => null, 'store' => 'switch'],
         'billing_feed' => ['label' => 'Vendora billing feed', 'ceiling' => 'vendor_usage.enabled', 'store' => 'vendor_usage'],
         'billing_amounts' => ['label' => 'Billing: share loan amounts', 'ceiling' => 'vendor_usage.enabled', 'store' => 'vendor_usage'],
+        'member_valid_id_optional' => ['label' => 'Valid ID optional for new members', 'ceiling' => null, 'store' => 'switch', 'default' => false],
     ];
 
     /** Each billing feature's column on the usage feed setting. */
@@ -76,7 +83,7 @@ final class FeatureSwitches
 
     public function __construct(private readonly VendorUsageSettings $vendorUsage) {}
 
-    /** The switch as stored: a key with no row (or no table yet, mid-deploy) is on; a billing feature reads the usage setting. */
+    /** The switch as stored: a key with no row (or no table yet, mid-deploy) takes its default; a billing feature reads the usage setting. */
     public function switchOn(string $key): bool
     {
         $feature = self::ensureEditable($key);
@@ -89,13 +96,13 @@ final class FeatureSwitches
             $stored = ModuleSwitch::query()->where('key', $key)->value('enabled');
         } catch (QueryException $exception) {
             if (MenuVisibility::isMissingTable($exception)) {
-                return true;
+                return self::defaultOf($key);
             }
 
             throw $exception;
         }
 
-        return $stored === null || (bool) $stored;
+        return $stored === null ? self::defaultOf($key) : (bool) $stored;
     }
 
     /** The deploy ceiling of a backend feature, or null for a frontend one (its build flag). */
@@ -129,7 +136,7 @@ final class FeatureSwitches
                 continue;
             }
 
-            $switch = $stored[$key] ?? true;
+            $switch = $stored[$key] ?? self::defaultOf($key);
             $features[$key] = $feature['ceiling'] === null ? $switch : (config($feature['ceiling']) === true && $switch);
         }
 
@@ -179,7 +186,7 @@ final class FeatureSwitches
         $stored = ModuleSwitch::query()->whereIn('key', array_keys($values))->lockForUpdate()->get()->keyBy('key');
 
         foreach ($values as $key => $on) {
-            $before = $stored->has($key) ? (bool) $stored->get($key)->enabled : true;
+            $before = $stored->has($key) ? (bool) $stored->get($key)->enabled : self::defaultOf($key);
 
             if ($before === $on) {
                 continue;
@@ -210,7 +217,13 @@ final class FeatureSwitches
         }
     }
 
-    /** @return array{label: string, ceiling: string|null, store: string} */
+    /** A switch's value while it has no row. */
+    private static function defaultOf(string $key): bool
+    {
+        return self::EDITABLE[$key]['default'] ?? true;
+    }
+
+    /** @return array{label: string, ceiling: string|null, store: string, default?: bool} */
     private static function ensureEditable(string $key): array
     {
         return self::EDITABLE[$key] ?? throw new LogicException("\"{$key}\" isn't a feature switch.");

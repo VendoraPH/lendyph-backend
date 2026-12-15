@@ -62,6 +62,21 @@ class FeatureSwitchesTest extends TestCase
         $this->assertSame([], $switches->set(['fee_formulas' => false], $this->superAdmin()));
     }
 
+    public function test_the_optional_valid_id_ships_off_and_is_switched_on_per_site(): void
+    {
+        $switches = app(FeatureSwitches::class);
+
+        $this->assertFalse($switches->enabled('member_valid_id_optional'), 'no row is off for this one');
+        $this->assertFalse($switches->forFrontend()['member_valid_id_optional']);
+
+        $this->assertSame(['member_valid_id_optional' => [false, true]], $switches->set(['member_valid_id_optional' => true], $this->superAdmin()));
+        $this->assertTrue($switches->enabled('member_valid_id_optional'));
+        $this->assertTrue($switches->forFrontend()['member_valid_id_optional']);
+
+        $this->assertSame(['member_valid_id_optional' => [true, false]], $switches->set(['member_valid_id_optional' => false], $this->superAdmin()));
+        $this->assertFalse($switches->enabled('member_valid_id_optional'));
+    }
+
     public function test_linda_open_questions_stop_when_switched_off(): void
     {
         config(['linda.open_questions' => true]);
@@ -104,7 +119,7 @@ class FeatureSwitchesTest extends TestCase
             ->assertOk()->json('features');
 
         $this->assertSame(
-            ['linda_open_questions', 'receipt_share_links', 'fee_formulas', 'penalty_configs', 'td_cash_reference', 'cash_pledge_reference', 'multi_branch', 'binhs_amortization'],
+            ['linda_open_questions', 'receipt_share_links', 'fee_formulas', 'penalty_configs', 'td_cash_reference', 'cash_pledge_reference', 'multi_branch', 'binhs_amortization', 'member_valid_id_optional'],
             array_keys($features),
             'AMLA monitoring and the billing features are not the frontend\'s',
         );

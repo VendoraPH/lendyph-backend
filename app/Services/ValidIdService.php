@@ -6,6 +6,7 @@ use App\Models\Borrower;
 use App\Models\CoMaker;
 use App\Models\Document;
 use App\Rules\UniqueWalkInIdNumber;
+use App\Services\Modules\FeatureSwitches;
 use App\Services\Portal\Read\MemberWords;
 use Closure;
 use Illuminate\Database\Eloquent\ModelNotFoundException;
@@ -108,10 +109,17 @@ class ValidIdService
     /**
      * Staff Add Member (POST /borrowers, signed in) carries the new member's
      * valid IDs in the same multipart request, as `valid_ids[n][...]`
-     * (ClickUp 14zfbg0fyd8). They are optional (LLMP-5, 2026-12-12): a create
-     * with none is saved, and IDs can be added from the member's page.
+     * (ClickUp 14zfbg0fyd8). At least one is required unless the site has IDs
+     * optional (optionalForNewMembers()).
      */
     public const NEW_MEMBER_FIELD = 'valid_ids';
+
+    /** The site's switch (Vendora CRM, feature.member_valid_id_optional), off by default. */
+    public const OPTIONAL_FEATURE = 'member_valid_id_optional';
+
+    public const NEW_MEMBER_REQUIRED = 'Add at least one valid ID: its type, its number and a picture of it.';
+
+    public const APPROVAL_REQUIRED = 'At least one valid ID must be uploaded before this registration can be approved.';
 
     /**
      * At most this many IDs ride along with the create; more are added from
@@ -145,10 +153,20 @@ class ValidIdService
     public const STORAGE_FAILED = 'We couldn\'t save the ID pictures, so nothing was saved. Please try again.';
 
     /**
-     * The rules for the IDs a staff create may carry (LLMP-5: none is needed):
-     * each one sent has its type, its number and a picture of its front (the
-     * back is optional), held to the same file checks as the upload endpoint
-     * (rules()).
+     * Whether a member may be registered with no valid ID: Staff Add Member,
+     * the public sign-up and approving a registration (LLMP-5, Arvin
+     * 2026-12-15, "Yes, MCC only"). Off, a valid ID is required, as before.
+     */
+    public static function optionalForNewMembers(): bool
+    {
+        return app(FeatureSwitches::class)->enabled(self::OPTIONAL_FEATURE);
+    }
+
+    /**
+     * The rules for the IDs a staff create carries: at least one unless the
+     * site has IDs optional, each one sent with its type, its number and a
+     * picture of its front (the back is optional), held to the same file
+     * checks as the upload endpoint (rules()).
      *
      * @return array<string, list<string>>
      */
@@ -156,10 +174,13 @@ class ValidIdService
     {
         $prefix = self::NEW_MEMBER_FIELD.'.*.';
         $file = ['file', 'max:10240', 'mimes:jpg,jpeg,png,pdf', self::EXTENSIONS];
+        $count = self::optionalForNewMembers()
+            ? ['bail', 'nullable', 'array', 'list']
+            : ['bail', 'required', 'array', 'list', 'min:1'];
 
         return [
             self::NEW_MEMBER_FIELD => [
-                'bail', 'nullable', 'array', 'list', 'max:'.self::NEW_MEMBER_MAX_IDS,
+                ...$count, 'max:'.self::NEW_MEMBER_MAX_IDS,
                 static function (string $attribute, mixed $ids, Closure $fail): void {
                     if (self::totalFileBytes($ids) > self::NEW_MEMBER_MAX_TOTAL_BYTES) {
                         $fail(self::NEW_MEMBER_TOO_LARGE);
@@ -234,6 +255,8 @@ class ValidIdService
     public static function newMemberMessages(): array
     {
         $messages = [
+            self::NEW_MEMBER_FIELD.'.required' => self::NEW_MEMBER_REQUIRED,
+            self::NEW_MEMBER_FIELD.'.min' => self::NEW_MEMBER_REQUIRED,
             self::NEW_MEMBER_FIELD.'.array' => self::NEW_MEMBER_MALFORMED,
             self::NEW_MEMBER_FIELD.'.list' => self::NEW_MEMBER_MALFORMED,
             self::NEW_MEMBER_FIELD.'.max' => 'Add at most '.self::NEW_MEMBER_MAX_IDS.' valid IDs here. Add more from the member\'s page once they\'re saved.',
