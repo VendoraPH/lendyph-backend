@@ -14,9 +14,11 @@ use Tests\Traits\SetupLendyPH;
 
 /**
  * ClickUp 14zfbg0fyd8 (Arvin, 2026-12-09) made a valid ID required on Staff Add
- * Member; LLMP-5 (2026-12-12) makes it optional again. An ID that is sent (type,
- * number and picture) is stored with the member in one transaction. Existing members,
- * their edits, public registration, Data Import and the hand-off are unchanged.
+ * Member. LLMP-5 (2026-12-12) made it optional; since 2026-12-15 ("Yes, MCC
+ * only") that is a per-site switch, off by default, so a valid ID stays required
+ * unless the site has IDs optional. An ID that is sent (type, number and
+ * picture) is stored with the member in one transaction. Existing members,
+ * their edits, Data Import and the hand-off are unchanged.
  */
 class StaffAddMemberValidIdTest extends TestCase
 {
@@ -52,8 +54,25 @@ class StaffAddMemberValidIdTest extends TestCase
         return Borrower::query()->where('last_name', 'Villanueva')->count();
     }
 
-    public function test_a_staff_create_without_a_valid_id_is_saved(): void
+    public function test_a_staff_create_without_a_valid_id_is_refused_and_saves_nothing_by_default(): void
     {
+        $this->postJson('/api/borrowers', $this->memberPayload())
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.valid_ids.0', 'Add at least one valid ID: its type, its number and a picture of it.');
+
+        $this->postJson('/api/borrowers', $this->memberPayload(['valid_ids' => []]))
+            ->assertUnprocessable()
+            ->assertJsonPath('errors.valid_ids.0', 'Add at least one valid ID: its type, its number and a picture of it.');
+
+        $this->assertSame(0, $this->memberCount());
+        $this->assertSame(0, Document::query()->count());
+        $this->assertSame([], Storage::disk('private')->allFiles());
+    }
+
+    public function test_a_staff_create_without_a_valid_id_is_saved_where_the_site_has_ids_optional(): void
+    {
+        $this->validIdOptional();
+
         $response = $this->postJson('/api/borrowers', $this->memberPayload())->assertCreated();
         $this->assertSame(0, Borrower::findOrFail($response->json('data.id'))->documents()->count());
 
@@ -272,8 +291,23 @@ class StaffAddMemberValidIdTest extends TestCase
         $this->assertDatabaseHas('share_capital_pledges', ['borrower_id' => $member->id]);
     }
 
-    public function test_create_anyway_saves_without_an_id_and_stores_one_that_is_sent(): void
+    public function test_create_anyway_still_needs_an_id_by_default_and_stores_it(): void
     {
+        Borrower::factory()->create(['branch_id' => $this->branch->id, 'first_name' => 'Lorna', 'last_name' => 'Villanueva', 'birthdate' => '1988-04-02']);
+
+        $this->postJson('/api/borrowers', $this->memberPayload(['force' => true]))
+            ->assertUnprocessable()
+            ->assertJsonValidationErrors(['valid_ids']);
+
+        $response = $this->postJson('/api/borrowers', $this->withValidId($this->memberPayload(['force' => true])))
+            ->assertCreated();
+
+        $this->assertSame(1, Borrower::findOrFail($response->json('data.id'))->documents()->where('type', 'valid_id')->count());
+    }
+
+    public function test_create_anyway_saves_without_an_id_where_the_site_has_ids_optional(): void
+    {
+        $this->validIdOptional();
         Borrower::factory()->create(['branch_id' => $this->branch->id, 'first_name' => 'Lorna', 'last_name' => 'Villanueva', 'birthdate' => '1988-04-02']);
 
         $this->postJson('/api/borrowers', $this->memberPayload(['force' => true]))->assertCreated();
@@ -307,6 +341,18 @@ class StaffAddMemberValidIdTest extends TestCase
         $response = $this->postJson('/api/borrowers', $this->memberPayload(['status' => 'pending']))->assertCreated();
 
         $this->assertSame('pending', Borrower::findOrFail($response->json('data.id'))->status);
+    }
+
+    public function test_the_forms_read_whether_the_site_has_ids_optional(): void
+    {
+        $this->getJson('/api/modules')->assertOk()->assertJsonPath('features.member_valid_id_optional', false);
+
+        $this->app['auth']->forgetGuards();
+        $this->getJson('/api/registration/settings')->assertOk()->assertExactJson(['data' => ['valid_id_optional' => false]]);
+
+        $this->validIdOptional();
+
+        $this->getJson('/api/registration/settings')->assertOk()->assertExactJson(['data' => ['valid_id_optional' => true]]);
     }
 
     public function test_an_edit_never_needs_an_id(): void

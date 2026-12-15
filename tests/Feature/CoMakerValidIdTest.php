@@ -316,8 +316,8 @@ it('keeps a borrower\'s valid IDs and their co-maker\'s valid IDs apart', functi
 
 it('never counts a co-maker\'s ID as the borrower\'s own', function () {
     // Both are `type = valid_id` documents; only the owner's morph tells them
-    // apart. `has_valid_id` must keep reading the borrower's own documents,
-    // never their co-makers'.
+    // apart. The registration approval gate (on by default) and `has_valid_id`
+    // must keep reading the borrower's own documents, never their co-makers'.
     $borrower = Borrower::factory()->create(['branch_id' => $this->branch->id, 'status' => 'pending']);
     $coMaker = CoMaker::factory()->create(['borrower_id' => $borrower->id]);
 
@@ -325,6 +325,10 @@ it('never counts a co-maker\'s ID as the borrower\'s own', function () {
         'type' => 'philippine_id',
         'front_file' => UploadedFile::fake()->image('front.jpg'),
     ])->assertCreated();
+
+    $this->patchJson("/api/borrowers/{$borrower->id}/approve-registration")
+        ->assertUnprocessable()
+        ->assertJsonValidationErrors(['valid_id']);
 
     $this->getJson("/api/borrowers/{$borrower->id}")
         ->assertOk()
