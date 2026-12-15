@@ -53,6 +53,7 @@ use App\Http\Controllers\Api\NotificationController;
 use App\Http\Controllers\Api\PromissoryNoteController;
 use App\Http\Controllers\Api\PublicReceiptController;
 use App\Http\Controllers\Api\ReceiptShareLinkController;
+use App\Http\Controllers\Api\RegistrationSettingsController;
 use App\Http\Controllers\Api\RepaymentController;
 use App\Http\Controllers\Api\ReportController;
 use App\Http\Controllers\Api\Reports\ProfitSharingReportController;
@@ -90,6 +91,9 @@ Route::get('/branches/public', [BranchController::class, 'publicIndex']);
 
 // Public organization branding (logo) for the login/registration pages — no auth.
 Route::get('/branding/public', [BrandingController::class, 'publicShow']);
+
+// The public registration form's rules (whether a valid ID is optional) — no auth.
+Route::get('/registration/settings', RegistrationSettingsController::class);
 
 // The logo bytes, served through PHP so they carry CORS headers. /storage/** is
 // handled by nginx and never reaches Laravel, so a cross-origin read of the
