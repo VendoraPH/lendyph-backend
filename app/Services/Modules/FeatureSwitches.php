@@ -45,6 +45,10 @@ final class FeatureSwitches
      * a member may be registered with no valid ID. It ships off, so every site
      * keeps requiring one until Vendora CRM switches it on for that site.
      *
+     * share_capital_import_journals (LLMP-7): imported share capital dated
+     * after the opening balances posts a journal. It ships off, because a site
+     * needs its chart and finalised opening balances first.
+     *
      * @var array<string, array{label: string, ceiling: string|null, store: 'switch'|'vendor_usage', default?: bool}>
      */
     public const EDITABLE = [
@@ -59,6 +63,7 @@ final class FeatureSwitches
         'billing_feed' => ['label' => 'Vendora billing feed', 'ceiling' => 'vendor_usage.enabled', 'store' => 'vendor_usage'],
         'billing_amounts' => ['label' => 'Billing: share loan amounts', 'ceiling' => 'vendor_usage.enabled', 'store' => 'vendor_usage'],
         'member_valid_id_optional' => ['label' => 'Valid ID optional for new members', 'ceiling' => null, 'store' => 'switch', 'default' => false],
+        'share_capital_import_journals' => ['label' => 'Imported share capital: post to the books', 'ceiling' => null, 'store' => 'switch', 'default' => false],
     ];
 
     /** Each billing feature's column on the usage feed setting. */

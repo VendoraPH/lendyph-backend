@@ -1166,16 +1166,7 @@ final class AutomaticPoster
             return null;
         }
 
-        if ($row->repayment_id !== null || $row->loan_id !== null || $row->savings_transaction_id !== null) {
-            $source = match (true) {
-                $row->repayment_id !== null => 'payment',
-                $row->loan_id !== null => 'loan release',
-                default => 'transfer from savings',
-            };
-
-            throw CannotPostToTheBooksException::because(
-                "{$row->reference} was written by a {$source}, and its money is already in that journal. Posting it again would count it twice.");
-        }
+        $this->refuseShareCapitalAlreadyPosted($row);
 
         $posting = PostingRules::shareCapitalEntry(
             $this->centavos($row->credit ?? 0, 'credit', $row),
@@ -1190,6 +1181,81 @@ final class AutomaticPoster
             'description' => $this->describe($posting['description'], $row->reference),
             'branch_id' => $row->branch_id ?? BranchAttribution::shareCapitalPostingBranch($row),
         ], $userId);
+    }
+
+    /**
+     * The journal for a share capital entry brought in by Data Import
+     * (LLMP-7): Dr 3050 Opening Balance Equity / Cr share capital, reversed
+     * for a withdrawal. Keyed, dated and placed as {@see self::shareCapitalEntry()}
+     * does, or null when this organisation keeps no books. The caller asks
+     * {@see ImportedShareCapitalRule} first, which leaves out an entry the
+     * opening balances hold.
+     *
+     * @throws CannotPostToTheBooksException for an entry that wasn't imported, or when 3050 or the share capital account is missing
+     */
+    public function importedShareCapital(ShareCapitalLedger $row, ?int $userId): ?AccountingJournal
+    {
+        if (! $this->enabled()) {
+            return null;
+        }
+
+        $posting = $this->importedShareCapitalPosting($row);
+
+        return $this->write($posting, $row, [
+            'date' => $row->date,
+            'reference' => $row->reference,
+            'description' => $this->describe($posting['description'], $row->reference),
+            'branch_id' => $row->branch_id ?? BranchAttribution::shareCapitalPostingBranch($row),
+        ], $userId);
+    }
+
+    /**
+     * The lines importedShareCapital() posts, or its refusal, from reads
+     * alone: what a preview asks without posting.
+     *
+     * @return array{source: string, description: string, lines: list<array{account_id: int, debit: int, credit: int}>}
+     *
+     * @throws CannotPostToTheBooksException
+     */
+    public function importedShareCapitalPosting(ShareCapitalLedger $row): array
+    {
+        if (! $row->is_imported) {
+            throw CannotPostToTheBooksException::because(
+                "{$row->reference} was recorded in Lendy, not imported, so it posts to the account its money moved through.");
+        }
+
+        $this->refuseShareCapitalAlreadyPosted($row);
+
+        $equity = AccountingAccount::query()->where('code', OpeningBalancePoster::OPENING_EQUITY_CODE)->value('id');
+
+        if ($equity === null) {
+            throw CannotPostToTheBooksException::because(
+                'Imported share capital posts against 3050 Opening Balance Equity, which is not in the chart of accounts. '
+                .'Add it in Settings → Accounting → Chart of Accounts, then try again. Nothing has been saved.');
+        }
+
+        return PostingRules::importedShareCapital(
+            $this->centavos($row->credit ?? 0, 'credit', $row),
+            $this->centavos($row->debit ?? 0, 'debit', $row),
+            (int) $equity,
+            AccountMap::resolve(),
+        );
+    }
+
+    /** A row a payment, a release or a savings transfer wrote is in that transaction's journal. */
+    private function refuseShareCapitalAlreadyPosted(ShareCapitalLedger $row): void
+    {
+        $source = match (true) {
+            $row->repayment_id !== null => 'payment',
+            $row->loan_id !== null => 'loan release',
+            $row->savings_transaction_id !== null => 'transfer from savings',
+            default => null,
+        };
+
+        if ($source !== null) {
+            throw CannotPostToTheBooksException::because(
+                "{$row->reference} was written by a {$source}, and its money is already in that journal. Posting it again would count it twice.");
+        }
     }
 
     /**
