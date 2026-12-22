@@ -52,6 +52,17 @@ class CannotPostToTheBooksException extends RuntimeException
     }
 
     /**
+     * The refusal as a validation failure's errors, for a caller that reports
+     * it itself: always words written for staff, never a database error.
+     *
+     * @return array{accounting: list<string>}
+     */
+    public function errors(): array
+    {
+        return ['accounting' => [$this->getMessage()]];
+    }
+
+    /**
      * Rendered as a validation failure so the frontend's existing error
      * handling reads it without a special case.
      */
@@ -63,7 +74,7 @@ class CannotPostToTheBooksException extends RuntimeException
 
         return response()->json([
             'message' => $this->getMessage(),
-            'errors' => ['accounting' => [$this->getMessage()]],
+            'errors' => $this->errors(),
         ], 422);
     }
 }

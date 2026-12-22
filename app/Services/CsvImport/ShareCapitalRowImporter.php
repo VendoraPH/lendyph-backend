@@ -2,15 +2,19 @@
 
 namespace App\Services\CsvImport;
 
+use App\Exceptions\CannotPostToTheBooksException;
 use App\Models\Borrower;
 use App\Models\CsvImportRow;
 use App\Models\CsvImportRun;
 use App\Models\ShareCapitalLedger;
 use App\Models\User;
+use App\Services\Accounting\AutomaticPoster;
+use App\Services\Accounting\ImportedShareCapitalRule;
 use App\Services\Accounting\Money;
 use App\Services\BranchAccess;
 use App\Services\Branches\BranchRowLock;
 use App\Services\CashReferences;
+use App\Services\Modules\FeatureSwitches;
 use Closure;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
@@ -59,12 +63,21 @@ use LogicException;
  *
  * One entry, marked `is_imported`, in the member's branch that was locked,
  * with the ledger's own SC- reference (ShareCapitalLedger::booted()) and no
- * payment method, since no money moved in this app. It posts no journal, as an imported loan doesn't: these
- * are the old books' figures, and the accountant brings them over through the
- * opening balances. Its reference is never one of the app's CSH numbers given
- * here; when it is already in this deployment's own CSH format, the cash
- * series is moved past it (CashReferences::advance()) in the same
- * transaction, so the app never gives that number to a cash entry.
+ * payment method, since no money moved in this app. Its reference is never
+ * one of the app's CSH numbers given here; when it is already in this
+ * deployment's own CSH format, the cash series is moved past it
+ * (CashReferences::advance()) in the same transaction, so the app never gives
+ * that number to a cash entry.
+ *
+ * ## The books
+ *
+ * With the switch `share_capital_import_journals` on, an entry dated after
+ * the finalised opening balances (ImportedShareCapitalRule) posts its journal
+ * with it, never to cash (AutomaticPoster::importedShareCapital()). The two
+ * are one savepoint of the chunk: when the books refuse (a closed month, a
+ * missing account), neither is kept and the row says why. A deadlock is no
+ * refusal: it undoes the chunk, which is then written row by row. Any other
+ * entry posts nothing, since the opening balances hold it or will.
  */
 final class ShareCapitalRowImporter
 {
@@ -98,15 +111,17 @@ final class ShareCapitalRowImporter
 
         $branches = app(BranchAccess::class)->for($starter);
         $owner = $this->cashReferences->owner();
+        $books = app(FeatureSwitches::class)->enabled(ImportedShareCapitalRule::SWITCH) ? ImportedShareCapitalRule::read() : null;
 
-        return fn (CsvImportRow $row): RowOutcome => $this->write($run, $row, $branches, $owner);
+        return fn (CsvImportRow $row): RowOutcome => $this->write($run, $row, $branches, $owner, $books);
     }
 
     /**
      * @param  list<int>|null  $branches  the starter's branches; null is every branch
      * @param  int|null  $owner  the cash series' owner (CashReferences::owner())
+     * @param  ImportedShareCapitalRule|null  $books  which entries post a journal; null while the switch is off
      */
-    private function write(CsvImportRun $run, CsvImportRow $row, ?array $branches, ?int $owner): RowOutcome
+    private function write(CsvImportRun $run, CsvImportRow $row, ?array $branches, ?int $owner, ?ImportedShareCapitalRule $books): RowOutcome
     {
         $normalized = NormalizedRow::fromPayload((array) $row->normalized);
         $identifier = (string) $normalized->value('account_no');
@@ -194,16 +209,48 @@ final class ShareCapitalRowImporter
             return RowOutcome::failed('cash_reference_too_large', "Reference {$entry['reference']} is written as one of this app's own cash numbers (CSH), and its number is larger than that numbering goes. Check the reference.", $entry['member']);
         }
 
-        // The series row before the entry, in the order a cash entry made in
-        // the app takes them (ShareCapitalService::createEntry()).
-        if ($series !== null && $owner !== null) {
-            $this->cashReferences->advance(CashReferences::SHARE_CAPITAL, $owner, $series['year'], $series['sequence']);
+        $write = function () use ($run, $normalized, $entry, $branchId, $series, $owner): ShareCapitalLedger {
+            // The series row before the entry, in the order a cash entry made
+            // in the app takes them (ShareCapitalService::createEntry()).
+            if ($series !== null && $owner !== null) {
+                $this->cashReferences->advance(CashReferences::SHARE_CAPITAL, $owner, $series['year'], $series['sequence']);
+            }
+
+            return $this->ledgerEntry($run, $normalized, $entry, $branchId);
+        };
+
+        if ($books?->posts($entry['date']) !== true) {
+            $written = $write();
+        } else {
+            try {
+                $written = DB::transaction(function () use ($write, $run): ShareCapitalLedger {
+                    $written = $write();
+                    app(AutomaticPoster::class)->importedShareCapital($written, $run->initiated_by);
+
+                    return $written;
+                });
+            } catch (CannotPostToTheBooksException|ValidationException $refused) {
+                return RowOutcome::failed('books_refused', mb_substr("The books refused this entry, so it wasn't imported. ".collect($refused->errors())->flatten()->first(), 0, 2000), $entry['member']);
+            }
         }
 
+        return RowOutcome::imported(
+            borrowerId: $entry['member'],
+            category: $normalized->warnings === [] ? null : 'imported_with_warnings',
+            message: $normalized->warnings === [] ? null : mb_substr(implode(' ', array_column($normalized->warningsToArray(), 'message')), 0, 2000),
+            shareCapitalLedgerId: (int) $written->id,
+        );
+    }
+
+    /**
+     * @param  array{member: int, date: string, side: string, centavos: int, reference: string|null}  $entry
+     */
+    private function ledgerEntry(CsvImportRun $run, NormalizedRow $normalized, array $entry, ?int $branchId): ShareCapitalLedger
+    {
         $remarks = $normalized->value('remarks');
         $pesos = $this->pesos($entry['centavos']);
 
-        $written = ShareCapitalLedger::create([
+        return ShareCapitalLedger::create([
             'borrower_id' => $entry['member'],
             // The branch that was locked and checked above, as every share
             // capital write posts its row (ShareCapitalService).
@@ -216,13 +263,6 @@ final class ShareCapitalRowImporter
             'created_by' => $run->initiated_by,
             'is_imported' => true,
         ]);
-
-        return RowOutcome::imported(
-            borrowerId: $entry['member'],
-            category: $normalized->warnings === [] ? null : 'imported_with_warnings',
-            message: $normalized->warnings === [] ? null : mb_substr(implode(' ', array_column($normalized->warningsToArray(), 'message')), 0, 2000),
-            shareCapitalLedgerId: (int) $written->id,
-        );
     }
 
     /**

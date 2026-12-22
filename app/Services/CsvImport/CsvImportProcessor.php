@@ -8,6 +8,7 @@ use App\Models\CsvImportRow;
 use App\Models\CsvImportRun;
 use App\Models\Loan;
 use App\Models\LoanProduct;
+use App\Models\ShareCapitalLedger;
 use App\Services\AuditLogService;
 use Closure;
 use Illuminate\Support\Facades\DB;
@@ -1439,6 +1440,14 @@ class CsvImportProcessor
                 + (int) ($counts['customers']['already_imported'] ?? 0),
             'loans_imported' => (int) ($counts['loans']['imported'] ?? 0),
             'share_capital_imported' => (int) ($counts['share_capital']['imported'] ?? 0),
+            // The journals' own audit rows are suppressed with the entries' (writeChunk()).
+            'share_capital_journals' => DB::table('csv_import_rows as r')
+                ->join('accounting_journals as j', 'j.postable_id', '=', 'r.share_capital_ledger_id')
+                ->where('j.postable_type', ShareCapitalLedger::class)
+                ->where('j.source', 'share_capital')
+                ->whereIn('r.csv_import_file_id', $run->files->pluck('id'))
+                ->where('r.result', 'imported')
+                ->count(),
             'by_file' => $counts,
         ];
     }

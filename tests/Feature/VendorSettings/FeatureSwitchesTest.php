@@ -119,10 +119,11 @@ class FeatureSwitchesTest extends TestCase
             ->assertOk()->json('features');
 
         $this->assertSame(
-            ['linda_open_questions', 'receipt_share_links', 'fee_formulas', 'penalty_configs', 'td_cash_reference', 'cash_pledge_reference', 'multi_branch', 'binhs_amortization', 'member_valid_id_optional'],
+            ['linda_open_questions', 'receipt_share_links', 'fee_formulas', 'penalty_configs', 'td_cash_reference', 'cash_pledge_reference', 'multi_branch', 'binhs_amortization', 'member_valid_id_optional', 'share_capital_import_journals'],
             array_keys($features),
             'AMLA monitoring and the billing features are not the frontend\'s',
         );
+        $this->assertFalse($features['share_capital_import_journals'], 'off until a site turns it on');
         $this->assertFalse($features['fee_formulas']);
         $this->assertFalse($features['linda_open_questions'], 'a backend feature reads its ceiling too');
         $this->assertFalse($features['receipt_share_links']);

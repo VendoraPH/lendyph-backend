@@ -6,6 +6,7 @@ use App\Models\AccountingAccount;
 use App\Models\AccountingAccountMapping;
 use App\Models\AccountingJournal;
 use App\Models\AccountingOpeningBalance;
+use App\Models\ShareCapitalLedger;
 use App\Services\Accounting\BooksState;
 use App\Services\Accounting\Money;
 use App\Services\Accounting\OpeningBalancePoster;
@@ -42,8 +43,9 @@ use RuntimeException;
  * dated on or before the finalised opening balances' date counts under "No
  * branch" too: its book side is in those opening balances, which carry no
  * branch (finish run round 2, decision 13; lead's standard pick). One dated
- * after them, or while none are finalised, stays in its branch: it genuinely
- * has no book side.
+ * after them, or while none are finalised, stays in its branch: its book side
+ * is its own journal there, or it has none. So does one with a posted journal
+ * of its own, whatever its date (LLMP-7).
  *
  * Integer centavos.
  * Reads only.
@@ -133,8 +135,9 @@ final class ShareCapitalControl
         $bindings = [];
 
         if ($opening !== null) {
-            $branch = "CASE WHEN share_capital_ledger.is_imported = 1 AND share_capital_ledger.date <= ? THEN NULL ELSE {$branch} END";
-            $bindings = [$opening];
+            $posted = "EXISTS (SELECT 1 FROM accounting_journals WHERE postable_type = ? AND postable_id = share_capital_ledger.id AND source = 'share_capital' AND status = 'posted')";
+            $branch = "CASE WHEN share_capital_ledger.is_imported = 1 AND share_capital_ledger.date <= ? AND NOT {$posted} THEN NULL ELSE {$branch} END";
+            $bindings = [$opening, ShareCapitalLedger::class];
         }
 
         // Grouped by its alias: MySQL takes a bound date in the select list and

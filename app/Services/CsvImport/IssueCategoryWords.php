@@ -109,6 +109,7 @@ final class IssueCategoryWords
         'withdrawal_exceeds_balance' => 'Withdrawal above the balance',
         'cash_reference_too_large' => 'Cash reference number too large',
         'share_capital_needs_permission' => 'Share capital needs permission to record entries',
+        'books_refused' => 'Refused by the books',
 
         // Matching members, and what became of the row
         'borrower_not_found' => 'Member not found',

@@ -122,8 +122,8 @@ final class LedgerGapsReport
 
     /**
      * Whether a share capital entry came in through the CSV importer's share
-     * capital file (`is_imported`), which posts no journal, as an imported
-     * loan doesn't (finish run round 2, decision 13).
+     * capital file (`is_imported`). One that posted a journal
+     * (ImportedShareCapitalRule) is no gap and isn't listed.
      */
     private const IMPORTED_SHARE_CAPITAL = '(s.is_imported = 1)';
 

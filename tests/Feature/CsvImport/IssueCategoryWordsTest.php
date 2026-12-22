@@ -43,6 +43,7 @@ class IssueCategoryWordsTest extends TestCase
         'transaction_date_future', 'transaction_date_implausible', 'transaction_type_invalid',
         'transaction_type_required', 'withdrawal_exceeds_balance',
         'loan_no_too_long', 'loan_no_shortened_earlier', 'loan_no_is_lendy_number', 'export_failed',
+        'books_refused',
     ];
 
     public function test_every_code_the_report_carries_has_its_words(): void
