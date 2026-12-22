@@ -77,6 +77,17 @@ class VendorSettingsChangesTest extends TestCase
         $this->assertStringContainsString('Valid ID optional for new members on', AuditLog::query()->where('action', VendorSettingsAudit::CHANGED)->sole()->description);
     }
 
+    public function test_posting_imported_share_capital_reads_off_and_vendora_crm_switches_it_on(): void
+    {
+        $setting = $this->settingsByKey($this->crm('GET'))['feature.share_capital_import_journals'] ?? null;
+        $this->assertSame(['Imported share capital: post to the books', false], [$setting['label'] ?? null, $setting['value'] ?? null]);
+
+        $response = $this->change([['key' => 'feature.share_capital_import_journals', 'value' => true]])->assertOk();
+
+        $this->assertTrue($this->settingsByKey($response)['feature.share_capital_import_journals']['value']);
+        $this->assertTrue(app(FeatureSwitches::class)->enabled('share_capital_import_journals'));
+    }
+
     public function test_changes_are_made_as_the_primary_super_admin(): void
     {
         $this->change([['key' => 'menu.gcash', 'value' => false], ['key' => 'feature.fee_formulas', 'value' => false]])->assertOk();
