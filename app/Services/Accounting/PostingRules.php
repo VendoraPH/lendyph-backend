@@ -1230,13 +1230,7 @@ final class PostingRules
      */
     public static function shareCapitalEntry(int $credit, int $debit, string $method, AccountMap $map): array
     {
-        self::requireComponent($credit, 'A share capital credit');
-        self::requireComponent($debit, 'A share capital debit');
-
-        if (($credit > 0) === ($debit > 0)) {
-            throw CannotPostToTheBooksException::because(
-                'A share capital entry must be either a credit or a debit, with an amount on that side only.');
-        }
+        self::requireOneSide($credit, $debit);
 
         $role = SettlementMethod::assertIsSettlementRole($method);
 
@@ -1247,6 +1241,41 @@ final class PostingRules
                 ? [self::debit($map->accountFor($role), $credit), self::credit($map->accountFor('share_capital'), $credit)]
                 : [self::debit($map->accountFor('share_capital'), $debit), self::credit($map->accountFor($role), $debit)],
         ];
+    }
+
+    /**
+     * A share capital entry brought in by Data Import (LLMP-7): its money
+     * moved before Lendy, so the other side is opening equity, never a
+     * settlement account.
+     *
+     * @param  int  $credit  `share_capital_ledger.credit`, in centavos
+     * @param  int  $debit  `share_capital_ledger.debit`, in centavos
+     * @param  int  $openingEquity  the id of 3050 Opening Balance Equity
+     */
+    public static function importedShareCapital(int $credit, int $debit, int $openingEquity, AccountMap $map): array
+    {
+        self::requireOneSide($credit, $debit);
+
+        $shareCapital = $map->accountFor('share_capital');
+
+        return [
+            'source' => 'share_capital',
+            'description' => $credit > 0 ? 'Imported share capital contribution' : 'Imported share capital withdrawal',
+            'lines' => $credit > 0
+                ? [self::debit($openingEquity, $credit), self::credit($shareCapital, $credit)]
+                : [self::debit($shareCapital, $debit), self::credit($openingEquity, $debit)],
+        ];
+    }
+
+    private static function requireOneSide(int $credit, int $debit): void
+    {
+        self::requireComponent($credit, 'A share capital credit');
+        self::requireComponent($debit, 'A share capital debit');
+
+        if (($credit > 0) === ($debit > 0)) {
+            throw CannotPostToTheBooksException::because(
+                'A share capital entry must be either a credit or a debit, with an amount on that side only.');
+        }
     }
 
     /**

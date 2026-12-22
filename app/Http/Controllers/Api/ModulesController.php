@@ -19,7 +19,7 @@ class ModulesController extends Controller
     #[OA\Get(
         path: '/api/modules',
         summary: 'The runtime feature switches',
-        description: 'Any signed-in staff user. {features: {linda_open_questions, receipt_share_links, fee_formulas, penalty_configs, td_cash_reference, cash_pledge_reference, multi_branch, binhs_amortization, member_valid_id_optional}}, each true or false. member_valid_id_optional has no build flag: Add Member reads it as is.',
+        description: 'Any signed-in staff user. {features: {linda_open_questions, receipt_share_links, fee_formulas, penalty_configs, td_cash_reference, cash_pledge_reference, multi_branch, binhs_amortization, member_valid_id_optional, share_capital_import_journals}}, each true or false. member_valid_id_optional has no build flag: Add Member reads it as is. share_capital_import_journals is read by the server alone.',
         tags: ['Vendora Settings Link'],
         security: [['sanctum' => []]],
         responses: [new OA\Response(response: 200, description: '{features: {key: bool}}')],

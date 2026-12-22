@@ -35,7 +35,8 @@ class ShareCapitalLedger extends Model
         'reference_number',
         'created_by',
         // Brought over from the cooperative's earlier books by Data Import's
-        // share capital file (ShareCapitalRowImporter): posts no journal.
+        // share capital file (ShareCapitalRowImporter): never a cash movement,
+        // and a journal only as ImportedShareCapitalRule says.
         'is_imported',
     ];
 
