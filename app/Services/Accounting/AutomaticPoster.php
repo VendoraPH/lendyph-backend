@@ -1199,6 +1199,26 @@ final class AutomaticPoster
             return null;
         }
 
+        $posting = $this->importedShareCapitalPosting($row);
+
+        return $this->write($posting, $row, [
+            'date' => $row->date,
+            'reference' => $row->reference,
+            'description' => $this->describe($posting['description'], $row->reference),
+            'branch_id' => $row->branch_id ?? BranchAttribution::shareCapitalPostingBranch($row),
+        ], $userId);
+    }
+
+    /**
+     * The lines importedShareCapital() posts, or its refusal, from reads
+     * alone: what a preview asks without posting.
+     *
+     * @return array{source: string, description: string, lines: list<array{account_id: int, debit: int, credit: int}>}
+     *
+     * @throws CannotPostToTheBooksException
+     */
+    public function importedShareCapitalPosting(ShareCapitalLedger $row): array
+    {
         if (! $row->is_imported) {
             throw CannotPostToTheBooksException::because(
                 "{$row->reference} was recorded in Lendy, not imported, so it posts to the account its money moved through.");
@@ -1214,19 +1234,12 @@ final class AutomaticPoster
                 .'Add it in Settings → Accounting → Chart of Accounts, then try again. Nothing has been saved.');
         }
 
-        $posting = PostingRules::importedShareCapital(
+        return PostingRules::importedShareCapital(
             $this->centavos($row->credit ?? 0, 'credit', $row),
             $this->centavos($row->debit ?? 0, 'debit', $row),
             (int) $equity,
             AccountMap::resolve(),
         );
-
-        return $this->write($posting, $row, [
-            'date' => $row->date,
-            'reference' => $row->reference,
-            'description' => $this->describe($posting['description'], $row->reference),
-            'branch_id' => $row->branch_id ?? BranchAttribution::shareCapitalPostingBranch($row),
-        ], $userId);
     }
 
     /** A row a payment, a release or a savings transfer wrote is in that transaction's journal. */
