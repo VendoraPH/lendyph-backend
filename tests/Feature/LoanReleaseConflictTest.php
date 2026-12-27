@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Models\AccountingJournal;
 use App\Models\AuditLog;
+use App\Models\BillableEvent;
 use App\Models\Borrower;
 use App\Models\Collateral;
 use App\Models\Loan;
@@ -16,6 +17,7 @@ use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Database\Events\TransactionBeginning;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use PDOException;
@@ -33,6 +35,10 @@ use Tests\Traits\SetupLendyPH;
  * The deadlock and lock-wait failures are raised on the release journal's
  * INSERT, after the status, account number, fees, schedule and approval step
  * are written, so "nothing behind" is proved by the rollback.
+ *
+ * The usage event Vendora's CRM bills a release from (BillableEvents) is held
+ * to the same rule: one per released loan, none from a release that fails, and
+ * none from anything done to the loan afterwards.
  */
 class LoanReleaseConflictTest extends TestCase
 {
@@ -125,6 +131,105 @@ class LoanReleaseConflictTest extends TestCase
 
         $this->assertSame($afterFirst, $this->state());
         $this->assertSame(1, AccountingJournal::query()->where('source', 'loan_release')->count());
+        $this->assertSame($loan->id, BillableEvent::query()->sole()->loan_id);
+    }
+
+    public function test_a_release_records_one_usage_event_naming_the_loan_its_date_and_a_zero_list_amount(): void
+    {
+        // Half past midnight in Manila is still November in UTC, so a period
+        // taken in UTC would bill the wrong month.
+        $this->travelTo(Carbon::parse('2026-12-01 00:30:00', 'Asia/Manila'));
+        $loan = $this->approvedLoan();
+        $this->assertSame(0, BillableEvent::query()->count());
+
+        $this->patchJson("/api/loans/{$loan->id}/release")->assertOk();
+
+        $event = BillableEvent::query()->sole();
+        $this->assertSame($loan->id, $event->loan_id);
+        $this->assertSame($loan->fresh()->loan_account_number, $event->loan_display_number);
+        $this->assertSame('loan_release', $event->event_type);
+        $this->assertSame('charge', $event->entry);
+        $this->assertSame('release', $event->channel);
+        $this->assertSame('2026-12-01T00:30:00+08:00', $event->occurred_at->toIso8601String());
+        $this->assertSame('2026-12', $event->billing_period);
+        // The CRM prices a release, so Lendy lists it at 0, never the principal.
+        $this->assertSame(0, $event->list_amount_centavos);
+        $this->assertSame('PHP', $event->currency);
+        $this->assertNull($event->restructured_from_loan_id);
+        $this->assertNull($event->reverses_event_id);
+    }
+
+    public function test_a_release_that_fails_part_way_takes_its_usage_event_back(): void
+    {
+        $loan = $this->approvedLoan();
+        $written = 0;
+        DB::listen(function (QueryExecuted $query) use (&$written): void {
+            $written += (int) str_starts_with($query->sql, 'insert into `billable_events`');
+        });
+        $this->failOnReleaseJournal(self::DEADLOCK);
+
+        $this->patchJson("/api/loans/{$loan->id}/release")->assertStatus(409);
+
+        $this->assertSame(1, $written, 'the release failed before its usage event was written, so this test proved no rollback');
+        $this->assertSame(0, BillableEvent::query()->count());
+        $this->assertSame('approved', $loan->fresh()->status);
+    }
+
+    public function test_a_refused_release_records_no_usage_event_and_a_resent_one_no_second(): void
+    {
+        $loan = $this->approvedLoan();
+
+        $loan->update(['status' => 'for_review']);
+        $this->patchJson("/api/loans/{$loan->id}/release")->assertUnprocessable()->assertJsonValidationErrors('status');
+        $this->assertSame(0, BillableEvent::query()->count());
+
+        $loan->update(['status' => 'approved']);
+        $this->patchJson("/api/loans/{$loan->id}/release")->assertOk();
+        $event = BillableEvent::query()->sole()->getAttributes();
+
+        $this->patchJson("/api/loans/{$loan->id}/release")->assertUnprocessable()->assertJsonValidationErrors('status');
+        $this->assertSame($event, BillableEvent::query()->sole()->getAttributes());
+    }
+
+    public function test_extending_or_rescheduling_a_released_loan_records_no_usage_event(): void
+    {
+        $oneMonth = ['product' => ['interest_method' => 'upon_maturity', 'term' => 1]];
+        $deferred = $this->createReleasedLoan($oneMonth);
+        $collected = $this->createReleasedLoan($oneMonth);
+        $lengthened = $this->createReleasedLoan();
+        $rescheduled = $this->createReleasedLoan();
+        $events = $this->usageEvents();
+        $this->assertCount(4, $events);
+
+        $this->postJson("/api/loans/{$deferred->id}/extend", ['interest_option' => 'defer'])->assertOk();
+        $this->postJson("/api/loans/{$collected->id}/extend", ['interest_option' => 'pay'])->assertOk();
+        $this->applyAdjustment($lengthened, 'term_extension', ['additional_terms' => 2]);
+        $this->applyAdjustment($rescheduled, 'restructure', ['term' => 9]);
+
+        $this->assertSame($events, $this->usageEvents());
+    }
+
+    /**
+     * A restructure is a new loan, so its release is billed as one, naming the
+     * loan it replaced for the CRM to price; asking for it bills nothing.
+     */
+    public function test_a_restructure_records_a_usage_event_only_when_its_new_loan_is_released(): void
+    {
+        $source = $this->createReleasedLoan();
+        $sourceEvents = $this->usageEvents();
+        $this->assertCount(1, $sourceEvents);
+
+        $restructure = $this->approvedRestructureOf($source);
+        $this->assertSame($sourceEvents, $this->usageEvents());
+
+        $this->patchJson("/api/loans/{$restructure->id}/release")->assertOk();
+
+        $event = BillableEvent::query()->where('loan_id', $restructure->id)->sole();
+        $this->assertSame('loan_release', $event->event_type);
+        $this->assertSame($source->id, (int) $event->restructured_from_loan_id);
+        $this->assertSame('restructured', $source->fresh()->status);
+        $this->assertSame($sourceEvents, array_slice($this->usageEvents(), 0, 1));
+        $this->assertCount(2, $this->usageEvents());
     }
 
     public function test_a_release_whose_loan_gained_a_collateral_after_its_pledges_were_read_answers_409(): void
@@ -254,6 +359,30 @@ class LoanReleaseConflictTest extends TestCase
         return $restructure->fresh();
     }
 
+    /**
+     * @param  array<string, mixed>  $newValues
+     */
+    private function applyAdjustment(Loan $loan, string $type, array $newValues): void
+    {
+        $id = $this->postJson("/api/loans/{$loan->id}/adjustments", [
+            'adjustment_type' => $type,
+            'new_values' => $newValues,
+        ])->assertCreated()->json('data.id');
+
+        $this->patchJson("/api/loan-adjustments/{$id}/approve")->assertOk();
+        $this->patchJson("/api/loan-adjustments/{$id}/apply")->assertOk();
+    }
+
+    /**
+     * Every usage event as stored, oldest first.
+     *
+     * @return list<array<string, mixed>>
+     */
+    private function usageEvents(): array
+    {
+        return DB::table('billable_events')->orderBy('id')->get()->map(fn (object $row): array => (array) $row)->all();
+    }
+
     private function collateral(?int $borrowerId = null): Collateral
     {
         return Collateral::factory()->create(['borrower_id' => $borrowerId ?? $this->borrower->id, 'amount' => 250000]);
@@ -345,6 +474,7 @@ class LoanReleaseConflictTest extends TestCase
             'steps' => $rows('loan_approval_steps'),
             'journals' => $rows('accounting_journals'),
             'journal_lines' => $rows('accounting_journal_lines'),
+            'usage_events' => $this->usageEvents(),
             'audit' => AuditLog::count(),
         ];
     }
