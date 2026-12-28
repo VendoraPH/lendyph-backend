@@ -3,6 +3,7 @@
 namespace Tests\Unit\Linda;
 
 use App\Services\Linda\LindaPeriod;
+use App\Services\Linda\LindaText;
 use App\Services\Linda\LindaWording;
 use PHPUnit\Framework\Attributes\DataProvider;
 
@@ -64,7 +65,79 @@ class LindaFuturePeriodTest extends LindaTestCase
             'one year ahead to the day' => ['November 17, 2027', '2027-11-17', '2027-11-17'],
             'ISO dates' => ['2026-12-01 to 2027-01-15', '2026-12-01', '2027-01-15'],
             'the past still reads' => ['last month', '2026-10-01', '2026-10-31'],
+            "today's own date" => ['November 17', '2026-11-17', '2026-11-17'],
+            // "To date" ends today, not at the period's end.
+            'week to date' => ['week to date', '2026-11-16', '2026-11-17'],
+            'month to date' => ['month to date', '2026-11-01', '2026-11-17'],
+            'quarter to date' => ['quarter to date', '2026-10-01', '2026-11-17'],
+            'year to date' => ['ytd', '2026-01-01', '2026-11-17'],
+            // "By" a month is from today to that month's end.
+            'by a coming month' => ['by March', '2026-11-17', '2027-03-31'],
+            'by May' => ['by May', '2026-11-17', '2027-05-31'],
+            'by the current month' => ['by November', '2026-11-17', '2026-11-30'],
+            'by a month with its year' => ['by February 2027', '2026-11-17', '2027-02-28'],        ];
+    }
+
+    public function test_by_a_date_is_never_read_as_by_its_month(): void
+    {
+        foreach (['by March 5', 'by 5 March'] as $words) {
+            $found = LindaPeriod::extract(LindaText::clean($words), true);
+            $this->assertSame(['2027-03-05', '2027-03-05', 'by'], [$found['period']?->from->toDateString(), $found['period']?->to->toDateString(), $found['rest']], $words);
+        }
+
+        $this->assertSame(LindaPeriod::REFUSED_INVALID, LindaPeriod::refusal('by October 2026', true));
+        $this->assertSame(LindaPeriod::REFUSED_TOO_FAR, LindaPeriod::refusal('by December 2027', true));
+    }
+
+    public function test_by_a_month_is_that_month_when_no_coming_period_is_asked_for(): void
+    {
+        $found = LindaPeriod::extract('by march');
+
+        $this->assertSame(['2026-03-01', '2026-03-31', 'by'], [$found['period']?->from->toDateString(), $found['period']?->to->toDateString(), $found['rest']]);
+    }
+
+    /** @return array<string, array{string}> */
+    public static function pastWithNoYear(): array
+    {
+        return [
+            'en matured in a month' => ['matured in March'],
+            'en matured in May' => ['matured in May'],
+            'en last March' => ['last March'],
+            'en what did' => ['what did we have in October'],
+            'en matured on a date' => ['matured on November 16'],
+            'en matured in a range' => ['matured from March 1 to 15'],
+            'en matured in a quarter' => ['matured in Q1'],
+            'en matured by a month' => ['matured by March'],
+            'tl a month' => ['noong Marso'],
+            'tl a date' => ['noong Marso 5'],
+            'ceb a month' => ['niadtong Oktubre'],
         ];
+    }
+
+    #[DataProvider('pastWithNoYear')]
+    public function test_past_words_with_no_year_are_left_unread_never_next_year(string $words): void
+    {
+        $clean = LindaText::clean($words);
+
+        $this->assertSame(['period' => null, 'rest' => $clean, 'refused' => true, 'reason' => null], LindaPeriod::extract($clean, true));
+        // A topic that takes no coming period reads them as before.
+        $this->assertNotNull(LindaPeriod::extract($clean)['period']);
+    }
+
+    public function test_past_words_beside_a_period_that_says_which_one_still_read(): void
+    {
+        foreach (['matured last month' => '2026-10-01', 'matured in March 2026' => '2026-03-01', 'matured on 2026-03-05' => '2026-03-05', 'matured in Q1 2026' => '2026-01-01', 'matured this month' => '2026-11-01'] as $words => $from) {
+            $this->assertSame($from, LindaPeriod::extract(LindaText::clean($words), true)['period']?->from->toDateString(), $words);
+        }
+    }
+
+    public function test_dates_that_dont_work_get_words_that_fit_them_all(): void
+    {
+        foreach (['February 29', 'in the next 0 days', 'by October 2026'] as $words) {
+            $this->assertSame(LindaPeriod::REFUSED_INVALID, LindaPeriod::refusal($words, true), $words);
+        }
+
+        $this->assertSame('I couldn\'t work out those dates. Please give the start and end dates.', LindaWording::periodRefused(LindaPeriod::REFUSED_INVALID, true));
     }
 
     #[DataProvider('coming')]

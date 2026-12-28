@@ -22,8 +22,9 @@ use InvalidArgumentException;
  * With $future on (a tool that says so, LindaTool::$takesFuture) it also
  * reads the periods still to come, up to one year ahead: "next month", "in
  * the next 30 days", a coming month or date. The current week, month,
- * quarter and year then run to their ends, and one with no year is the next
- * that hasn't ended. Off, nothing of this is read.
+ * quarter and year then run to their ends, "by March" runs from today to that
+ * month's end, and one with no year is the next that hasn't ended, unless a
+ * word says it has passed. Off, nothing of this is read.
  *
  * Every "today" is the Manila date (`config('app.timezone')`), never UTC's.
  */
@@ -150,6 +151,9 @@ final class LindaPeriod
         'day', 'days', 'week', 'weeks', 'month', 'months', 'quarter', 'quarters', 'quarterly', 'year', 'years', 'ytd',
         'araw', 'linggo', 'buwan', 'taon', 'adlaw', 'semana', 'simana', 'bulan', 'tuig',
     ];
+
+    /** Words that say a period has passed, so with $future on its month is never read as the next one. */
+    private const PAST_WORDS = ['matured', 'last', 'did', 'was', 'were', 'noong', 'nung', 'niadtong', 'sadtong'];
 
     private function __construct(
         public readonly CarbonImmutable $from,
@@ -284,7 +288,9 @@ final class LindaPeriod
      * `rest` is the question with the period's words taken out. `refused` is
      * true when the question names a period that can't be answered (not
      * started yet, impossible, or over 10 years); `period` is then null and
-     * `reason` says why (self::REFUSED_*).
+     * `reason` says why (self::REFUSED_*). With $future, a month or date with
+     * no year beside a word for the past is refused with no reason, and `rest`
+     * keeps its words: which year is meant can't be told.
      *
      * @return array{period: ?self, rest: string, refused: bool, reason: ?string}
      */
@@ -303,6 +309,11 @@ final class LindaPeriod
             }
 
             $rest = trim(preg_replace('/\s+/', ' ', substr_replace($clean, ' ', $found[0][1], strlen($found[0][0]))) ?? '');
+
+            if ($future && self::namesNoYear($groups) && array_intersect(self::PAST_WORDS, LindaText::words($clean)) !== []) {
+                return ['period' => null, 'rest' => $clean, 'refused' => true, 'reason' => null];
+            }
+
             $period = $resolve($groups);
 
             return $period instanceof self
@@ -311,6 +322,16 @@ final class LindaPeriod
         }
 
         return ['period' => null, 'rest' => $clean, 'refused' => false, 'reason' => null];
+    }
+
+    /**
+     * Whether a pattern's groups are a month, date or quarter with no year.
+     *
+     * @param  array<string, string>  $groups
+     */
+    private static function namesNoYear(array $groups): bool
+    {
+        return array_intersect_key($groups, array_flip(['y', 'y0', 'y1', 'y2', 'iso1', 'named', 'n1', 'n2', 'n3'])) === [];
     }
 
     /**
@@ -411,6 +432,11 @@ final class LindaPeriod
                 $edge("{$on}(?<d1>{$day})\s+(?<m1>{$month})(?:\s+(?<y1>{$year}))?"),
                 fn (array $g): self|string => self::singleDay(self::monthNumber($g['m1']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null, $future),
             ],
+            // "By March 5" is that day, read above; "by March" runs to its end.
+            ...($future ? [[
+                $edge("by\s+(?<m1>{$month})(?:\s+(?<y1>{$year}))?"),
+                fn (array $g): self|string => self::byMonth(self::monthNumber($g['m1']), isset($g['y1']) ? (int) $g['y1'] : null),
+            ]] : []),
             [
                 $edge("(?<m1>{$month})\s+(?<y1>{$year})"),
                 fn (array $g): self|string => self::month(self::monthNumber($g['m1']), (int) $g['y1'], $future),
@@ -505,6 +531,14 @@ final class LindaPeriod
         $from = self::date($year ?? ($future ? self::comingYear($month, 31) : self::latestStartedYear($month, 1)), $month, 1);
 
         return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->endOfMonth(), $future);
+    }
+
+    /** "By March", read only with $future: today to the end of that month, the next one when it has no year. */
+    private static function byMonth(int $month, ?int $year): self|string
+    {
+        $first = self::date($year ?? self::comingYear($month, 31), $month, 1);
+
+        return $first === null ? self::REFUSED_INVALID : self::checked(self::today(), $first->endOfMonth(), true);
     }
 
     /**

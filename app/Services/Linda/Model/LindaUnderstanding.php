@@ -91,6 +91,23 @@ final class LindaUnderstanding
     }
 
     /**
+     * Whether the period has to be asked back: its words name none, or the
+     * question is about the past and the model copied only its month ("March"
+     * from "matured in March"), which a topic that takes the future reads as
+     * the next one.
+     */
+    public function periodUnclearIn(#[\SensitiveParameter] string $question): bool
+    {
+        if ($this->periodUnclear || ! $this->intent->takesFuture()) {
+            return $this->periodUnclear;
+        }
+
+        $found = LindaPeriod::extract(LindaText::clean($question), true);
+
+        return $found['refused'] && $found['reason'] === null;
+    }
+
+    /**
      * @return array{?LindaPeriod, ?string} the period, or why it is refused
      */
     private static function readPeriod(string $words, bool $future): array

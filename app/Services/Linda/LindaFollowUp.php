@@ -75,17 +75,17 @@ final class LindaFollowUp
                     $branchOpen = false;
                 }
 
-                if ($match === null) {
-                    if ($periodOpen) {
-                        $period = LindaPeriod::extract(LindaText::clean($entry['question']), $intent->takesFuture())['period'];
-                    }
-
-                    break;
+                // Dates read for a topic that takes the future are never used on
+                // one that doesn't, nor the other way round: the words are read again.
+                if ($periodOpen) {
+                    $period = $match !== null && $match->intent->takesFuture() === $intent->takesFuture()
+                        ? $match->period
+                        : LindaPeriod::extract(LindaText::clean($entry['question']), $intent->takesFuture())['period'];
+                    $periodOpen = $period === null;
                 }
 
-                if ($periodOpen && $match->period !== null) {
-                    $period = $match->period;
-                    $periodOpen = false;
+                if ($match === null) {
+                    break;
                 }
 
                 if (! $match->followUp) {

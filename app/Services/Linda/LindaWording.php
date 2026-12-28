@@ -240,8 +240,13 @@ final class LindaWording
 
     /** @param  string  $reason  "future", or "over_10_years" */
     /** @param  string  $reason  one of LindaPeriod::REFUSED_* */
-    public static function periodRefused(string $reason): string
+    public static function periodRefused(string $reason, bool $future = false): string
     {
+        // On a topic that takes the future, dates fail in more ways than a reversed range.
+        if ($future && $reason === LindaPeriod::REFUSED_INVALID) {
+            return 'I couldn\'t work out those dates. Please give the start and end dates.';
+        }
+
         return match ($reason) {
             LindaPeriod::REFUSED_FUTURE => 'That period is in the future, so there are no figures for it yet. Please ask about today or an earlier date.',
             LindaPeriod::REFUSED_INVALID => 'That period doesn\'t work: its start comes after its end. Try something like "October 1 to 15".',

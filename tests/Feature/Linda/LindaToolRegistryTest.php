@@ -102,6 +102,8 @@ class LindaToolRegistryTest extends LindaTopicTestCase
             'ToolWithBrokenParts shares the phrase "collections" with the matcher',
             'ToolWithBrokenParts has a phrase that names a period: applied next month',
             'ToolWithBrokenParts has a choice called none',
+            'ToolWithBrokenParts has a choice key that isn\'t small letters: Date',
+            'ToolWithBrokenParts has a choice key that isn\'t small letters: 30',
             'ToolWithBrokenParts takes a future period but no period',
         ], $broken(ToolWithBrokenParts::class));
         $this->assertSame(
@@ -116,10 +118,46 @@ class LindaToolRegistryTest extends LindaTopicTestCase
         $this->assertFalse((new ToolWithNoPermission)->allows($this->headOffice()));
     }
 
-    /** @return list<class-string<Answer>> every tool class in the Answers and Tools folders */
+    public function test_a_page_with_no_permission_opens_for_nobody(): void
+    {
+        $this->brokenPack();
+
+        foreach ([$this->admin, $this->headOffice()] as $user) {
+            $this->assertSame([], LindaLinks::for($user, 'open_page'));
+            $this->assertSame([], LindaLinks::forPeriod($user, LindaPeriod::named('this_month'), null, 'open_page'));
+        }
+    }
+
+    public function test_a_faulty_tool_of_a_pack_is_caught_wherever_its_file_is(): void
+    {
+        $this->brokenPack();
+
+        $this->assertContains('ToolWithBrokenParts has a choice called none', self::problems(self::answerClasses(), LindaToolRegistry::classes()));
+    }
+
+    public function test_choice_keys_are_sent_as_text(): void
+    {
+        $this->brokenPack();
+
+        $this->assertSame(['loan_applications' => ['none', 'Date', '30']], LindaToolRegistry::choices());
+    }
+
+    private function brokenPack(): void
+    {
+        $this->app->instance(LindaPacks::class, new class extends LindaPacks
+        {
+            public function all(): array
+            {
+                return ['broken' => PackWithBrokenPages::class];
+            }
+        });
+        config()->set('linda.packs', ['broken']);
+    }
+
+    /** @return list<class-string<Answer>> every tool class in the Answers and Tools folders, and every registered one */
     private static function answerClasses(): array
     {
-        $classes = [];
+        $classes = LindaToolRegistry::classes();
 
         foreach (['Answers', 'Tools'] as $folder) {
             foreach (glob(app_path("Services/Linda/{$folder}/*.php")) ?: [] as $file) {
@@ -131,7 +169,7 @@ class LindaToolRegistryTest extends LindaTopicTestCase
             }
         }
 
-        return $classes;
+        return array_values(array_unique($classes));
     }
 
     /**
@@ -212,6 +250,13 @@ class LindaToolRegistryTest extends LindaTopicTestCase
                 $problems[] = "{$name} has a choice called none";
             }
 
+            // LindaTool::choice() reads small letters, and PHP turns a key of digits into a number.
+            foreach (array_keys($tool->choices) as $key) {
+                if (preg_match('/^[a-z][a-z0-9_]*$/', (string) $key) !== 1) {
+                    $problems[] = "{$name} has a choice key that isn't small letters: {$key}";
+                }
+            }
+
             if ($tool->takesFuture && $tool->period === LindaToolPeriod::None) {
                 $problems[] = "{$name} takes a future period but no period";
             }
@@ -276,6 +321,11 @@ class LindaToolRegistryTest extends LindaTopicTestCase
 
 final class PackWithBrokenPages extends LindaPack
 {
+    public static function tools(): array
+    {
+        return [ToolWithBrokenParts::class];
+    }
+
     public static function pages(): array
     {
         return [
@@ -308,7 +358,7 @@ final class ToolWithBrokenParts extends BrokenTool
     {
         return new LindaTool(
             LindaIntent::LoanApplications, 'loans', ['loans:view'], 'figures', 'A line.',
-            phrases: ['Loan  Queue', 'collections', 'applied next month'], takesFuture: true, choices: ['none' => ['either way']],
+            phrases: ['Loan  Queue', 'collections', 'applied next month'], takesFuture: true, choices: ['none' => ['either way'], 'Date' => ['by day'], '30' => ['by thirty']],
         );
     }
 }

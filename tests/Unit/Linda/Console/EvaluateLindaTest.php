@@ -9,11 +9,17 @@ use App\Services\Linda\LindaMatcher;
 use App\Services\Linda\LindaNameCheck;
 use App\Services\Linda\Model\AnthropicModel;
 use App\Services\Linda\Model\FakeModel;
+use App\Services\Linda\Model\LindaModelFactory;
+use Illuminate\Console\OutputStyle;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
 use LogicException;
+use ReflectionMethod;
+use Symfony\Component\Console\Input\ArrayInput;
+use Symfony\Component\Console\Output\BufferedOutput;
 use Tests\Unit\Linda\LindaTestCase;
 use Tests\Unit\Linda\Model\LindaConfig;
+use Tests\Unit\Linda\Packs\WithSamplePack;
 
 /**
  * `linda:evaluate`: the question set through the production flow (the
@@ -22,7 +28,7 @@ use Tests\Unit\Linda\Model\LindaConfig;
  */
 class EvaluateLindaTest extends LindaTestCase
 {
-    use LindaConfig;
+    use LindaConfig, WithSamplePack;
 
     protected function setUp(): void
     {
@@ -289,6 +295,54 @@ class EvaluateLindaTest extends LindaTestCase
             ->expectsOutputToContain('Bisaya/Cebuano: ')
             ->expectsOutputToContain('Mixed: ')
             ->assertSuccessful();
+    }
+
+    public function test_an_expected_period_it_cant_read_is_a_failed_case_never_the_end_of_the_run(): void
+    {
+        $coming = ['question' => 'field visits next month', 'intent' => 'savings_maturities', 'period' => 'next_month', 'branch' => null];
+        $readAsPast = ['question' => 'collections last month'] + $coming;
+        $typos = [['period' => 'someday'] + $coming, ['period' => ['from' => 'garbage', 'to' => 'today']] + $readAsPast];
+        $last = ['question' => 'collections this month', 'intent' => 'collection_summary', 'period' => 'this_month', 'branch' => null];
+
+        $this->samplePack(false);
+        $output = $this->evaluated([$coming, $readAsPast, ...$typos, $last]);
+        $this->assertStringContainsString('FAIL   1 none    field visits next month', $output);
+        $this->assertStringContainsString('expected: savings_maturities · next_month can\'t be read on this topic', $output);
+        $this->assertStringContainsString('FAIL   2 matcher collections last month', $output);
+        $this->assertStringContainsString('PASS   5 matcher collections this month', $output);
+
+        $this->samplePack();
+        $output = $this->evaluated([$coming, $readAsPast, ...$typos, $last]);
+        $this->assertStringContainsString('PASS   1 matcher field visits next month', $output);
+        $this->assertStringContainsString("FAIL   2 matcher collections last month\n           expected: savings_maturities · 2026-12-01 to 2026-12-31", $output);
+        $this->assertStringContainsString('someday can\'t be read on this topic', $output);
+        $this->assertStringContainsString('garbage to today can\'t be read on this topic', $output);
+        $this->assertStringContainsString('PASS   5 matcher collections this month', $output);
+        $this->assertStringContainsString('Cases run: 5', $output);
+    }
+
+    public function test_a_past_month_with_no_year_on_a_topic_that_takes_the_future_is_unclear(): void
+    {
+        $this->samplePack();
+
+        $this->assertStringContainsString('PASS   1 model   What field visits did we do last October?', $this->evaluated([
+            ['question' => 'What field visits did we do last October?', 'intent' => 'savings_maturities', 'period' => 'unclear', 'branch' => null],
+        ], 'fake'));
+    }
+
+    /**
+     * What the command prints for made-up cases of our own.
+     *
+     * @param  list<array<string, mixed>>  $cases
+     */
+    private function evaluated(array $cases, string $driver = 'none'): string
+    {
+        $command = new EvaluateLinda;
+        $printed = new BufferedOutput;
+        $command->setOutput(new OutputStyle(new ArrayInput([]), $printed));
+        (new ReflectionMethod($command, 'evaluate'))->invoke($command, $cases, LindaModelFactory::make($driver), $driver, 'claude-haiku-5-5', null, false);
+
+        return $printed->fetch();
     }
 
     public function test_the_question_set_is_well_formed(): void

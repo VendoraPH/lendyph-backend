@@ -175,4 +175,24 @@ class LindaSamplePackTest extends LindaAnswersTestCase
 
         $this->assertSame(LindaWording::periodRefused(LindaPeriod::REFUSED_TOO_FAR), $this->chat($this->allowed(), 'field visits in December 2027')['answer']);
     }
+
+    public function test_dates_that_dont_work_get_their_own_words_and_the_eighteen_keep_theirs(): void
+    {
+        $this->samplePack();
+
+        foreach (['field visits in the next 0 days', 'field visits on February 29'] as $question) {
+            $this->assertSame('I couldn\'t work out those dates. Please give the start and end dates.', $this->chat($this->allowed(), $question)['answer'], $question);
+        }
+
+        $this->assertSame(LindaWording::periodRefused(LindaPeriod::REFUSED_INVALID), $this->chat($this->allowed(), 'collections on February 30')['answer']);
+    }
+
+    public function test_a_past_month_with_no_year_is_asked_back_never_answered_for_next_year(): void
+    {
+        $this->samplePack();
+
+        $this->assertSame(LindaWording::unclearPeriod(), $this->chat($this->allowed(), 'How many field visits did we do in October?')['answer']);
+        $this->assertCount(1, $this->fake->requests);
+        $this->assertSame('Field visits, October 1 to 31, 2026, by nothing.', $this->chat($this->allowed(), 'How many field visits did we do in October 2026?')['answer']);
+    }
 }

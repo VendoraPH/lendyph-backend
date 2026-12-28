@@ -207,7 +207,49 @@ class LindaPacksTest extends LindaTestCase
         $this->assertNull($this->understood(LindaIntent::SavingsMaturities, null, 'none')->choice);
         $this->assertNull($this->understood(LindaIntent::SavingsMaturities, null, 'by member')->choice);
         $this->assertNull($this->understood(LindaIntent::CollectionSummary, null, 'method')->choice);
-        $this->assertNull((new SampleAnswer)->choose('by member')->tool()->choice('by member'));
+
+        // choose() is the answer's own gate, whatever it is handed.
+        $chosen = fn (?string $choice): ?string => (fn (): ?string => $this->choice)->call((new SampleAnswer)->choose($choice));
+        $this->assertSame('method', $chosen('method'));
+        $this->assertNull($chosen('by member'));
+        $this->assertNull($chosen(null));
+    }
+
+    public function test_by_a_month_runs_from_today_to_its_end_only_on_a_topic_that_takes_the_future(): void
+    {
+        $this->samplePack();
+        $dates = function (string $question): array {
+            $match = LindaMatcher::match($question);
+
+            return [$match?->intent, $match?->period?->from->toDateString(), $match?->period?->to->toDateString()];
+        };
+
+        $this->assertSame([LindaIntent::SavingsMaturities, '2026-11-17', '2027-03-31'], $dates('How many field visits are planned by March?'));
+        $this->assertSame([LindaIntent::SavingsMaturities, '2026-11-01', '2026-11-30'], $dates('field visits in November'));
+        $this->assertSame([LindaIntent::CollectionSummary, '2026-03-01', '2026-03-31'], $dates('collections by March'));
+
+        $understood = $this->understood(LindaIntent::SavingsMaturities, 'by March');
+        $this->assertSame(['2026-11-17', '2027-03-31'], [$understood->period?->from->toDateString(), $understood->period?->to->toDateString()]);
+    }
+
+    public function test_past_words_with_no_year_go_to_the_model_and_are_never_dated_next_year(): void
+    {
+        $this->samplePack();
+
+        foreach (['field visits noong Marso', 'field visits last March', 'What field visits did we do in May?'] as $question) {
+            $this->assertNull(LindaMatcher::match($question), $question);
+
+            // The model copies the month without the word that says it has passed.
+            foreach (['March', null] as $words) {
+                $this->assertTrue($this->understood(LindaIntent::SavingsMaturities, $words)->periodUnclearIn($question), $question);
+                $this->assertFalse($this->understood(LindaIntent::CollectionSummary, $words)->periodUnclearIn($question), $question);
+            }
+        }
+
+        $this->assertSame('2026-10-01', LindaMatcher::match('What field visits did we do last month?')?->period?->from->toDateString());
+        $this->assertFalse($this->understood(LindaIntent::SavingsMaturities, 'March')->periodUnclearIn('field visits in March'));
+        $this->assertTrue($this->understood(LindaIntent::SavingsMaturities, 'someday')->periodUnclearIn('field visits someday'));
+        $this->assertSame('2026-03-05', LindaMatcher::match('collections noong Marso 5')?->period?->from->toDateString());
     }
 
     public function test_the_help_lists_name_a_tool_only_while_its_pack_is_on_and_shown(): void

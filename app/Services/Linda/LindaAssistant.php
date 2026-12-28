@@ -510,7 +510,7 @@ final class LindaAssistant
                 return $this->finish($log, $started, $this->answerer->periodRefused($understanding->periodRefused, $intent));
             }
 
-            if ($understanding->periodUnclear) {
+            if ($understanding->periodUnclearIn($question)) {
                 return $this->finish($log, $started, $this->answerer->unclearPeriod($intent));
             }
 

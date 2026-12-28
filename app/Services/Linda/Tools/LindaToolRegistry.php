@@ -92,7 +92,8 @@ final class LindaToolRegistry
         $choices = [];
         foreach (self::packTools() as $tool) {
             if ($tool->choices !== []) {
-                $choices[$tool->intent->value] = array_keys($tool->choices);
+                // PHP keeps a key of digits as a number; the answer format takes text.
+                $choices[$tool->intent->value] = array_map(strval(...), array_keys($tool->choices));
             }
         }
 

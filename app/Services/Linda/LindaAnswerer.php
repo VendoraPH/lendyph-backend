@@ -205,7 +205,7 @@ final class LindaAnswerer
     /** @param  string  $reason  one of LindaPeriod::REFUSED_* */
     public function periodRefused(string $reason, ?LindaIntent $intent = null): LindaReply
     {
-        return new LindaReply(($intent ?? LindaIntent::UnsupportedQuestion)->value, LindaWording::periodRefused($reason), 'period_refused');
+        return new LindaReply(($intent ?? LindaIntent::UnsupportedQuestion)->value, LindaWording::periodRefused($reason, $intent?->takesFuture() === true), 'period_refused');
     }
 
     public function unsupported(): LindaReply
