@@ -163,7 +163,7 @@ class LindaOpenQuestionsTest extends LindaAnswersTestCase
     {
         $this->fake->writer = fn (LindaWriteRequest $request): string => 'Collections were '.self::firstFigure($request).'.';
 
-        $this->chat($this->userWith(['reports:view', 'loans:view', 'linda:use'], $this->branch), self::SCOPED);
+        $this->assistantReply($this->userWith(['reports:view', 'loans:view', 'linda:use'], $this->branch), self::SCOPED);
         $branchPack = $this->fake->writeRequests[0]->facts;
         $topics = array_column($branchPack['topics'], 'topic');
 

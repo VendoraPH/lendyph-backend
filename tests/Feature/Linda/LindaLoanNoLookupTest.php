@@ -138,10 +138,10 @@ class LindaLoanNoLookupTest extends LindaAnswersTestCase
     {
         $user = $this->userWith(['loans:view', 'borrowers:view', 'linda:use'], $this->far);
 
-        $response = $this->actingAs($user)->postJson(self::URL, ['message' => 'Status of L-2019-0042'])->assertOk();
+        $reply = $this->assistantReply($user, 'Status of L-2019-0042');
 
         $this->assertSame([], $this->fake->requests);
-        $this->assertSame(LindaWording::noLoanNumbered('L-2019-0042'), $response->json('data.answer'));
+        $this->assertSame(LindaWording::noLoanNumbered('L-2019-0042'), $reply['answer']);
         $this->assertSame('not_found', LindaQuestion::query()->latest('id')->firstOrFail()->outcome);
     }
 

@@ -145,7 +145,7 @@ class LindaCicHowToTest extends LindaAnswersTestCase
 
         // A branch user holding every CIC key still can't open a CIC page.
         $branch = $this->branchUser(['linda:use', 'cic:view', 'cic:prepare', 'cic:settings']);
-        $denied = $this->chat($branch, 'Where is CIC?');
+        $denied = $this->assistantReply($branch, 'Where is CIC?');
         $this->assertSame(LindaWording::menuDenied(), $denied['answer']);
         $this->assertSame([], $denied['links']);
         $this->assertSame([], $this->fake->requests);

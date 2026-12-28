@@ -96,10 +96,10 @@ class LindaLookupRoutingTest extends LindaAnswersTestCase
         $this->member($this->far, 'Rosa', 'Malaya');
         $mainOnly = $this->userWith(['reports:view', 'loans:view', 'borrowers:view', 'payments:view', 'linda:use'], $this->branch);
 
-        $response = $this->actingAs($mainOnly)->postJson(self::URL, ['message' => 'Is Rosa Malaya overdue?'])->assertOk();
+        $reply = $this->assistantReply($mainOnly, 'Is Rosa Malaya overdue?');
 
         $this->assertSame([], $this->fake->requests);
-        $this->assertSame(LindaWording::noMemberNamed('Rosa Malaya'), $response->json('data.answer'));
+        $this->assertSame(LindaWording::noMemberNamed('Rosa Malaya'), $reply['answer']);
         $this->assertSame(LindaQuestion::SOURCE_LOOKUP, LindaQuestion::query()->latest('id')->value('source'));
     }
 

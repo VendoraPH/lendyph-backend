@@ -39,7 +39,7 @@ class LindaHowToAnswerTest extends LindaAnswersTestCase
 
     public function test_a_how_to_question_is_answered_from_the_menu_with_a_link(): void
     {
-        $staff = $this->branchUser(['linda:use', 'borrowers:view', 'borrowers:create']);
+        $staff = $this->headOffice(['linda:use', 'borrowers:view', 'borrowers:create']);
 
         $reply = $this->chat($staff, 'How do I add a member?');
 
@@ -69,7 +69,7 @@ class LindaHowToAnswerTest extends LindaAnswersTestCase
 
     public function test_a_page_the_caller_cant_open_is_refused_and_left_out(): void
     {
-        $viewer = $this->branchUser(['linda:use', 'borrowers:view']);
+        $viewer = $this->headOffice(['linda:use', 'borrowers:view']);
         $reply = $this->chat($viewer, 'How do I add a member?');
 
         $this->assertSame('Your role doesn\'t have access to that page. Please ask your administrator if you need it.', $reply['answer']);
