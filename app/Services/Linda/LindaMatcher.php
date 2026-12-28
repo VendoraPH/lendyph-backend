@@ -356,25 +356,26 @@ final class LindaMatcher
             return null;
         }
 
-        // Read again without the packs' phrases when they leave no answer, so a
-        // pack that is on never takes away what is answered while it is off.
-        return self::readWith($clean, $previous, true)
-            ?? (LindaToolRegistry::packTools() === [] ? null : self::readWith($clean, $previous, false));
-    }
+        // Read again without the packs' phrases when they leave the question
+        // unread, so a pack that is on never takes away an answer from before.
+        foreach (LindaToolRegistry::packTools() === [] ? [true] : [true, false] as $packs) {
+            // A question on a topic that takes coming periods is read with them;
+            // every other one is read as if there were none.
+            $match = LindaToolRegistry::futureTopics() === [] ? null : self::read($clean, $previous, true, $packs);
 
-    private static function readWith(#[\SensitiveParameter] string $clean, ?LindaIntent $previous, bool $packs): ?LindaMatch
-    {
-        // A question on a topic that takes coming periods is read with them;
-        // every other one is read as if there were none.
-        $match = LindaToolRegistry::futureTopics() === [] ? null : self::read($clean, $previous, true, $packs);
+            if ($match?->intent->takesFuture() === true) {
+                return $match;
+            }
 
-        if ($match?->intent->takesFuture() === true) {
-            return $match;
+            $match = self::read($clean, $previous, false, $packs);
+
+            if ($match !== null) {
+                // Such a topic with dates it can't place ("matured in October") goes to the model.
+                return $match->intent->takesFuture() ? null : $match;
+            }
         }
 
-        $match = self::read($clean, $previous, false, $packs);
-
-        return $match?->intent->takesFuture() === true ? null : $match;
+        return null;
     }
 
     private static function read(#[\SensitiveParameter] string $clean, ?LindaIntent $previous, bool $future, bool $packs): ?LindaMatch

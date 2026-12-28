@@ -199,6 +199,15 @@ class LindaPacksTest extends LindaTestCase
         $this->assertSame(LindaIntent::SavingsMaturities, LindaMatcher::match('Pila ang total collections karong bulana?')?->intent);
     }
 
+    public function test_a_packs_topic_with_unclear_dates_is_never_answered_by_an_older_topic(): void
+    {
+        $this->samplePack(false);
+        $this->assertSame(LindaIntent::CollectionSummary, LindaMatcher::match('Pila ang total collections noong Marso 5?')?->intent);
+
+        $this->samplePack();
+        $this->assertNull(LindaMatcher::match('Pila ang total collections noong Marso 5?'));
+    }
+
     public function test_two_topics_and_a_ranking_go_to_the_model(): void
     {
         $this->samplePack();
