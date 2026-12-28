@@ -28,6 +28,11 @@ return [
     $case('Collections by day last week', 'last_week', null, 'date'),
     $case('Pila ang koleksyon niaging bulan matag paagi?', 'last_month', null, 'method', 'ceb'),
     $case('Magkano ang koleksyon ngayong buwan kada petsa?', 'this_month', null, 'date', 'tl'),
+    $case('Kinsa ang nagtala sa pinakabag-ong bayad?', null, null, 'latest', 'ceb'),
+    $case('Sino ang nagtala ng huling bayad?', null, null, 'latest', 'tl'),
+    $case('Kinsa nag encode sa pinakabag-o nga bayad?', null, null, 'latest', 'ceb'),
+    $case('How much did we collect by method this month?', 'this_month', null, 'method'),
+    $case('How much was collected per day this month?', 'this_month', null, 'date'),
     // Words the matcher doesn't know, so the model reads it.
     $case('Kindly chart the collections by method yesterday', 'yesterday', null, 'method'),
     // Near misses: other topics' questions stay theirs.

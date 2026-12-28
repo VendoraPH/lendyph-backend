@@ -8,7 +8,6 @@ use App\Models\User;
 use App\Services\Accounting\Money;
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaLinks;
-use App\Services\Linda\LindaPayments;
 use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
@@ -17,10 +16,9 @@ use App\Services\Linda\Tools\LindaTool;
 use App\Services\Linda\Tools\LindaToolPeriod;
 use Carbon\CarbonImmutable;
 use Illuminate\Database\Eloquent\Builder;
-use RuntimeException;
 
 /**
- * Payment History's Total Collected for the period (LindaPayments), whole, by
+ * Payment History's Total Collected for the period, whole, by
  * date or by payment method, this month by default; or who recorded the
  * latest payment on that page, which lists voided payments too.
  */
@@ -38,10 +36,8 @@ final class PaymentBreakdownAnswer extends Answer
 
     private const LATEST = [
         'most recent payment', 'latest payment', 'last payment',
-        'pinakabagong bayad', 'huling bayad', 'pinakabag ong bayad', 'katapusang bayad',
+        'pinakabagong bayad', 'huling bayad', 'pinakabag ong bayad', 'pinakabag o nga bayad', 'katapusang bayad',
     ];
-
-    public function __construct(private readonly LindaPayments $payments) {}
 
     public static function tool(): LindaTool
     {
@@ -67,13 +63,15 @@ final class PaymentBreakdownAnswer extends Answer
             'breakdown of collections', 'collections breakdown', 'breakdown sa koleksyon', 'breakdown ng koleksyon',
         ];
 
-        foreach (['collections', 'collection', 'koleksyon', 'payments'] as $noun) {
-            foreach ([...self::BY_DATE, ...self::BY_METHOD] as $split) {
+        foreach ([...self::BY_DATE, ...self::BY_METHOD] as $split) {
+            foreach (['collections', 'collection', 'koleksyon', 'payments'] as $noun) {
                 array_push($phrases, "{$noun} {$split}", "breakdown of {$noun} {$split}");
             }
+
+            array_push($phrases, "collect {$split}", "collected {$split}");
         }
 
-        foreach (['recorded the', 'encoded the', 'nag record ng', 'nagrecord ng', 'nag encode ng', 'nag record sa', 'nagrecord sa', 'nag encode sa'] as $recorded) {
+        foreach (['recorded the', 'encoded the', 'nag record ng', 'nagrecord ng', 'nag encode ng', 'nagtala ng', 'nag record sa', 'nagrecord sa', 'nag encode sa', 'nagtala sa'] as $recorded) {
             foreach (self::LATEST as $latest) {
                 $phrases[] = "{$recorded} {$latest}";
             }
@@ -91,23 +89,19 @@ final class PaymentBreakdownAnswer extends Answer
 
     private function total(User $user, LindaScope $scope, LindaPeriod $period): LindaReply
     {
-        $figures = $this->payments->summary($scope->branchIds, $scope->branchId, $period, null, 1);
-        $total = Money::toCentavos($figures['total']);
         [$split, $parts, $insurance] = $this->parts($scope, $period);
-
-        // A payment saved between the two reads: no figure rather than parts that don't add up.
-        if (array_sum(array_column($parts, 'centavos')) !== $total || array_sum(array_column($parts, 'count')) !== $figures['count']) {
-            throw new RuntimeException('The parts of the collections do not add up to their total.');
-        }
+        // The total comes from the parts' own read, so a payment saved meanwhile never sets them apart.
+        $total = array_sum(array_column($parts, 'centavos'));
+        $count = array_sum(array_column($parts, 'count'));
 
         $links = LindaLinks::forPeriod($user, $period, $scope->branchId, 'payment_history', 'repayments_list');
 
-        if ($figures['count'] === 0) {
+        if ($count === 0) {
             return $this->reply('No payments were recorded '.W::during($period).' '.W::forScope($scope).'.', [], $links);
         }
 
-        $stats = [LindaReply::number('Payments', $figures['count']), LindaReply::money('Total Collected', $figures['total'])];
-        $answer = W::centavos($total).' was collected '.W::during($period).' '.W::forScope($scope).', from '.W::count($figures['count'], 'payment').'. ';
+        $stats = [LindaReply::number('Payments', $count), LindaReply::money('Total Collected', $total / 100)];
+        $answer = W::centavos($total).' was collected '.W::during($period).' '.W::forScope($scope).', from '.W::count($count, 'payment').'. ';
 
         if ($insurance > 0) {
             $stats[] = LindaReply::money('Insurance Premium Collected', $insurance / 100);

@@ -8,13 +8,19 @@ use App\Models\Repayment;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\Accounting\Money;
+use App\Services\Linda\Answers\PaymentBreakdownAnswer;
 use App\Services\Linda\LindaAnswerer;
+use App\Services\Linda\LindaFacts;
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\LindaLinks;
 use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaWording;
 use App\Services\Linda\Model\FakeModel;
+use App\Services\Linda\Tools\LindaToolRegistry;
 use App\Services\MenuVisibility\MenuVisibility;
 use Illuminate\Support\Facades\DB;
+use PHPUnit\Framework\Attributes\DataProvider;
+use RuntimeException;
 
 /**
  * The payments pack's tool against its screen, Payment History
@@ -309,19 +315,101 @@ class LindaPaymentBreakdownTest extends LindaTopicTestCase
         $this->assertSame('No payments were recorded from September 1 to 30, 2026 across all branches.', $this->chat($user, 'Pila ang total collections sa Setyembre 2026?')['answer']);
         $this->assertSame('No payments were recorded from September 1 to 30, 2026 across all branches.', $this->chat($user, 'Who recorded the most recent payment in September 2026?')['answer']);
 
-        // A payment that changes between the total and its parts: they no longer add up.
-        $changed = false;
-        DB::beforeExecuting(function (string $query) use (&$changed): void {
-            if (! $changed && str_contains($query, 'group by') && str_contains($query, 'repayments')) {
-                $changed = true;
-                Repayment::query()->where('amount_paid', '200.20')->update(['amount_paid' => '200.21']);
-            }
-        });
-
+        $this->beforeTheSum(fn () => throw new RuntimeException('The database is away.'));
         $response = $this->actingAs($user)->postJson(self::URL, ['message' => 'collections by method this month'])
             ->assertStatus(503)->assertJsonPath('error_code', 'data_unavailable');
-        $this->assertTrue($changed);
         $this->assertStringNotContainsString('₱', $response->getContent());
+    }
+
+    /** Run $then once, just before the answer sums the payments. */
+    private function beforeTheSum(\Closure $then): void
+    {
+        $done = false;
+        DB::beforeExecuting(function (string $query) use (&$done, $then): void {
+            if (! $done && str_contains($query, 'group by') && str_contains($query, 'repayments')) {
+                $done = true;
+                $then();
+            }
+        });
+    }
+
+    public function test_a_payment_saved_while_the_answer_is_read_is_in_the_total_and_its_part(): void
+    {
+        $user = $this->asker();
+        $this->beforeTheSum(fn () => $this->paid($this->main, '2026-11-11', '50.05', 'maya'));
+
+        $data = $this->chat($user, 'collections by method this month');
+        $screen = $this->screen($user, ['status' => 'posted', 'date_from' => '2026-11-01', 'date_to' => '2026-11-17']);
+        $stats = array_column($data['blocks'][0]['items'], 'value', 'label');
+
+        $this->assertSame(['amount' => 5005, 'payments' => 1], $this->parts($data)['Maya']);
+        $this->assertEquals([1584.38, 5], [$stats['Total Collected'], $stats['Payments']]);
+        $this->assertEquals([$screen['meta']['totals']['collected'], $screen['meta']['total']], [$stats['Total Collected'], $stats['Payments']]);
+        $this->assertSame([158438, 5], [Money::sum(array_column($this->parts($data), 'amount')), array_sum(array_column($this->parts($data), 'payments'))]);
+    }
+
+    public function test_the_first_and_last_days_of_a_period_count(): void
+    {
+        $user = $this->headOffice(['payments:view']);
+
+        foreach (['November 3 to 10, 2026' => [153433, 4], 'November 4 to 10, 2026' => [33403, 2], 'November 3 to 9, 2026' => [120030, 2]] as $words => [$centavos, $payments]) {
+            $period = LindaPeriod::parse($words);
+            $totals = $this->screen($user, ['status' => 'posted', 'date_from' => $period->from->toDateString(), 'date_to' => $period->to->toDateString()])['meta'];
+            $stats = $this->stats($this->ask($user, LindaIntent::PaymentBreakdown, $period));
+
+            $this->assertSame([$centavos, $payments], [Money::toCentavos($stats['Total Collected']), $stats['Payments']], $words);
+            $this->assertEquals([$totals['totals']['collected'], $totals['total']], [$stats['Total Collected'], $stats['Payments']], $words);
+        }
+
+        $recorder = fn (string $words): string => app(LindaAnswerer::class)->answer($user, LindaIntent::PaymentBreakdown, LindaPeriod::parse($words), null, null, 'latest')->answer;
+        $this->assertStringContainsString('dated November 12, 2026.', $recorder('November 1 to 12, 2026'));
+        $this->assertStringContainsString('dated November 10, 2026.', $recorder('November 1 to 11, 2026'));
+    }
+
+    public function test_days_are_listed_up_to_31_and_months_up_to_366(): void
+    {
+        $user = $this->headOffice(['payments:view']);
+
+        foreach ([
+            'October 18 to November 17, 2026' => 'date',
+            'October 17 to November 17, 2026' => 'month',
+            'November 17, 2025 to November 17, 2026' => 'month',
+            'November 16, 2025 to November 17, 2026' => 'year',
+        ] as $words => $split) {
+            $this->assertStringEndsWith("It is split by {$split} below.", $this->askSplit($user, LindaPeriod::parse($words), null, 'date')['answer'], $words);
+        }
+    }
+
+    public function test_methods_are_listed_from_the_largest_amount(): void
+    {
+        $reply = $this->askSplit($this->headOffice(['payments:view']), LindaPeriod::named('this_month'), null, 'method');
+
+        $this->assertSame(['Cash', 'Bank Transfer', 'GCash'], array_keys($this->parts($reply)));
+    }
+
+    public function test_a_recorder_with_no_name_is_said_in_words(): void
+    {
+        $this->cashier->update(['first_name' => '', 'last_name' => '']);
+        $data = $this->chat($this->asker(), self::RECORDER);
+
+        $this->assertSame('The most recent payment across all branches, dated November 12, 2026, doesn\'t show who recorded it. That payment has been voided.', $data['answer']);
+        $this->assertSame('—', array_column($data['blocks'][0]['items'][0]['fields'], 'value', 'label')['Recorded By']);
+    }
+
+    /** An open question's facts go to the AI provider, so this topic's figures must never be among them. */
+    public function test_an_open_question_never_reads_this_topic(): void
+    {
+        $this->assertFalse(PaymentBreakdownAnswer::tool()->inOpenQuestions);
+        $this->assertNotContains(LindaIntent::PaymentBreakdown, LindaToolRegistry::openQuestionTopics());
+
+        $facts = app(LindaFacts::class)->build($this->asker(), LindaPeriod::named('this_month'), null, [LindaIntent::PaymentBreakdown])['facts'];
+        $this->assertNotContains('payment_breakdown', array_column($facts['topics'], 'topic'));
+    }
+
+    public function test_the_payment_history_link_needs_the_screens_permission(): void
+    {
+        $this->assertSame([], LindaLinks::for($this->headOffice(['reports:view', 'loans:view']), 'payment_history'));
+        $this->assertSame([['label' => 'Open Payment History', 'url' => '/payments/history']], LindaLinks::for($this->headOffice(['payments:view']), 'payment_history'));
     }
 
     public function test_a_hidden_payments_menu_turns_it_off(): void
@@ -334,6 +422,39 @@ class LindaPaymentBreakdownTest extends LindaTopicTestCase
         }
 
         $this->assertSame([], $this->fake->requests);
+    }
+
+    /** @return array<string, array{string, string}> */
+    public static function olderTopicsQuestions(): array
+    {
+        return [
+            'branches, Bisaya' => ['Pila ang total collections matag branch karong bulana?', 'branch_performance'],
+            'branches, Tagalog' => ['Magkano ang total collections bawat branch ngayong buwan?', 'branch_performance'],
+            'officers, Bisaya' => ['Pila ang total collections matag officer karong bulana?', 'officer_performance'],
+            'officers, Tagalog' => ['Magkano ang total collection ng bawat collector ngayong buwan?', 'officer_performance'],
+            'collection rate' => ['Pila ang total collection rate karong bulana?', 'collection_efficiency'],
+            'best branch per day' => ['Which branch has the highest collections per day this month?', 'branch_performance'],
+        ];
+    }
+
+    #[DataProvider('olderTopicsQuestions')]
+    public function test_an_older_topics_question_keeps_its_answer_with_the_ai_off(string $question, string $topic): void
+    {
+        config()->set('linda.driver', 'none');
+        $user = $this->asker();
+
+        foreach ([[], ['payments']] as $hidden) {
+            app(MenuVisibility::class)->save($hidden, $this->admin);
+
+            config()->set('linda.packs', []);
+            $before = $this->chat($user, $question);
+            config()->set('linda.packs', ['payments']);
+            $after = $this->chat($user, $question);
+
+            $this->assertSame($topic, $before['intent']);
+            $this->assertNotSame(LindaWording::turnedOff(), $before['answer']);
+            $this->assertSame([$before['intent'], $before['answer'], $before['blocks']], [$after['intent'], $after['answer'], $after['blocks']]);
+        }
     }
 
     public function test_with_the_pack_off_each_question_is_answered_as_today(): void
