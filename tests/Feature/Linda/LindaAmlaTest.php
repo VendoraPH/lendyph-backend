@@ -518,7 +518,9 @@ class LindaAmlaTest extends LindaAnswersTestCase
 
     public function test_none_of_the_evaluation_questions_speaks_of_amla(): void
     {
-        $cases = require base_path('tests/Fixtures/linda/evaluation.php');
+        $files = [base_path('tests/Fixtures/linda/evaluation.php'), ...glob(base_path('tests/Fixtures/linda/packs/*.evaluation.php'))];
+        $cases = array_merge(...array_map(fn (string $file): array => array_values(require $file), $files));
+        $this->assertGreaterThan(1, count($files));
 
         foreach ($cases as $case) {
             $this->assertNull($this->direct($this->admin, $case['question']), $case['question']);
