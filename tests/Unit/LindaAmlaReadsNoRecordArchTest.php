@@ -3,7 +3,8 @@
 /**
  * Linda speaks of AMLA only in fixed texts, so none of the files that hold
  * them can reach an AMLA record: no AMLA model, nothing under
- * App\Services\Amla, no AMLA table and no database call.
+ * App\Services\Amla, no AMLA table and no database call. Nor do they write an
+ * audit trail or a log, send anything or read the environment.
  *
  * Every file under app/Services/Linda whose name or code names AMLA must be
  * listed here, so a new one can't go unnoticed. The scan reads tokens, so
@@ -55,6 +56,72 @@ $reaches = function (string $code): array {
 
     return array_keys(array_filter($ways, fn (string $pattern): bool => preg_match($pattern, $code) === 1));
 };
+
+/**
+ * The channels AmlaConfidentialityArchTest keeps AMLA code out of, all but
+ * Linda, with its patterns. That test finds its files by path, and a guide's
+ * path doesn't name AMLA.
+ *
+ * @return list<string>
+ */
+$channelsOf = function (string $code): array {
+    $channels = [
+        'the main audit trail' => '/\bAuditable\b|\bAuditLog\b|\bAuditLogService\b|\baudit_logs\b/',
+        'the member portal' => '/\\\\Portal\w*\\\\|\bPortal[A-Z]\w*|\bportal_\w+|\bauth:portal\b|\bguard\s*\(\s*[\'"]portal[\'"]|(?<![\w>:$\\\\])auth\s*\(\s*[\'"]portal[\'"]/',
+        'reminders' => '/\bReminder\w*|\breminders?:/i',
+        'SMS' => '/\bSms\w*|\bsemaphore\b|\btwilio\b/i',
+        'mail' => '/\bMail::|Illuminate\\\\Support\\\\Facades\\\\Mail\b|\bMailable\b|\bMailer\b|Illuminate\\\\Contracts\\\\Mail\\\\|(?<![\w>:$\\\\])mail\s*\(/i',
+        'notifications' => '/\bNotification::|\bStaffNotification\b|\bStaffRecipients\b|->notify(?:Now)?\s*\(|Illuminate\\\\Notifications\\\\|Services\\\\Notifications\b|\bNotifications::|\b\w+Notices\b/',
+        'the application log' => '/\bLog::|Illuminate\\\\Support\\\\Facades\\\\Log\b|(?<![\w>:$\\\\])logger\s*\(|\bLoggerInterface\b|\bLogManager\b|\b(?:app|resolve)\s*\(\s*[\'"]log[\'"]\s*\)|->\s*make\s*\(\s*[\'"]log[\'"]\s*\)/',
+        'the environment' => '/(?<![\w>:$\\\\])env\s*\(|\bgetenv\s*\(|\$_ENV\b|\$_SERVER\b/',
+        'outbound calls' => '/\bHttp::|Illuminate\\\\Http\\\\Client\\\\|GuzzleHttp\\\\|\bcurl_\w+\s*\(/',
+    ];
+    $found = array_keys(array_filter($channels, fn (string $pattern): bool => preg_match($pattern, $code) === 1));
+
+    // The log helpers are looked for outside the strings: "transaction report (CTR)" is wording, not report().
+    $withoutStrings = implode('', array_map(
+        fn (array|string $token): string => is_array($token) ? (in_array($token[0], [T_CONSTANT_ENCAPSED_STRING, T_ENCAPSED_AND_WHITESPACE], true) ? "''" : $token[1]) : $token,
+        token_get_all(str_starts_with(ltrim($code), '<?php') ? $code : '<?php '.$code),
+    ));
+
+    if (preg_match('/(?<![\w>:$\\\\])(?:info|report|report_if|report_unless|rescue|logs|error_log)\s*\(/', $withoutStrings) === 1) {
+        $found[] = 'the global log helpers';
+    }
+
+    return $found;
+};
+
+// Not the two shared files: LindaAssistant serves Linda's other topics too, reminders and SMS among them.
+it('keeps the fixed texts out of the audit trail, outbound channels, notices, logs and the environment', function () use ($texts, $codeOf, $channelsOf) {
+    $found = [];
+
+    foreach ($texts as $file) {
+        foreach ($channelsOf($codeOf($file)) as $channel) {
+            $found[] = "{$file} uses {$channel}";
+        }
+    }
+
+    expect($found)->toBe([]);
+});
+
+it('catches every channel', function (string $code, string $channel) use ($channelsOf) {
+    expect($channelsOf($code))->toBe([$channel]);
+})->with([
+    'audit trail' => ['AuditLog::query()->create([]);', 'the main audit trail'],
+    'portal' => ["Auth::guard('portal')->user();", 'the member portal'],
+    'reminders' => ['ReminderDispatcher::send();', 'reminders'],
+    'SMS' => ['SmsDriver::send();', 'SMS'],
+    'mail' => ["Mail::raw('x', fn () => null);", 'mail'],
+    'notifications' => ['$user->notify($notice);', 'notifications'],
+    'application log' => ["Log::info('x');", 'the application log'],
+    'log helper' => ['report($exception);', 'the global log helpers'],
+    'environment' => ["env('AMLA_MONITORING_ENABLED');", 'the environment'],
+    'outbound call' => ["Http::post('https://x.test');", 'outbound calls'],
+]);
+
+it('lets the wording about reports through', function () use ($channelsOf) {
+    expect($channelsOf("'in a covered transaction report (CTR).'"))->toBe([]);
+});
 
 it('knows every Linda file that names AMLA', function () use ($root, $texts, $shared, $codeOf) {
     $found = [];
