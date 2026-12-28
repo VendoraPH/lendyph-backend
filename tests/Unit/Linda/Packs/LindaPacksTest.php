@@ -167,6 +167,38 @@ class LindaPacksTest extends LindaTestCase
         $this->assertNull(LindaMatcher::match('how about next month?', LindaIntent::CollectionSummary));
     }
 
+    /** @return array<string, array{string}> questions that hold a phrase or a word of the sample pack, each answered without it */
+    public static function answeredBefore(): array
+    {
+        return array_map(fn (string $question): array => [$question], [
+            'a branch ranking' => 'Pila ang total collections matag branch karong bulana?',
+            'an officer ranking' => 'Magkano ang total collections bawat officer ngayong buwan?',
+            'another topic of the same words' => 'Pila ang total collection rate karong bulana?',
+            'a branch name with a word of a phrase' => 'collections in Santa Ana this month',
+            'the same, as a follow-up' => 'how about Santa Ana branch?',
+        ]);
+    }
+
+    #[DataProvider('answeredBefore')]
+    public function test_a_pack_never_takes_away_an_answer_from_before(string $question): void
+    {
+        $this->samplePack(false);
+        $before = LindaMatcher::match($question, LindaIntent::CollectionSummary);
+        $this->assertNotNull($before);
+
+        $this->samplePack();
+        $this->assertEquals($before, LindaMatcher::match($question, LindaIntent::CollectionSummary));
+    }
+
+    public function test_the_longer_phrase_of_a_pack_still_wins_where_it_reads_the_whole_question(): void
+    {
+        $this->samplePack(false);
+        $this->assertSame(LindaIntent::CollectionSummary, LindaMatcher::match('Pila ang total collections karong bulana?')?->intent);
+
+        $this->samplePack();
+        $this->assertSame(LindaIntent::SavingsMaturities, LindaMatcher::match('Pila ang total collections karong bulana?')?->intent);
+    }
+
     public function test_two_topics_and_a_ranking_go_to_the_model(): void
     {
         $this->samplePack();
