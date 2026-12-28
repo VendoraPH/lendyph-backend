@@ -47,7 +47,7 @@ final class LindaAnswerer
      */
     public function answer(User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] ?string $question = null): LindaReply
     {
-        if ($intent === LindaIntent::UnsupportedQuestion) {
+        if ($intent === LindaIntent::UnsupportedQuestion || $intent->isReserved()) {
             return $this->unsupported();
         }
 

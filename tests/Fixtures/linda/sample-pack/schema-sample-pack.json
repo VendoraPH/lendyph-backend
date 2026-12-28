@@ -1,0 +1,60 @@
+{
+    "type": "object",
+    "properties": {
+        "intent": {
+            "type": "string",
+            "enum": [
+                "collection_summary",
+                "collection_details",
+                "loan_summary",
+                "loan_details",
+                "borrower_lookup",
+                "borrower_summary",
+                "overdue_accounts",
+                "disbursement_summary",
+                "transaction_lookup",
+                "income_summary",
+                "expense_summary",
+                "branch_performance",
+                "officer_performance",
+                "collection_efficiency",
+                "portfolio_summary",
+                "general_lending_summary",
+                "savings_summary",
+                "share_capital_summary",
+                "cda_summary",
+                "reminder_summary",
+                "credit_scoring_summary",
+                "savings_maturities",
+                "how_to",
+                "unsupported_question"
+            ],
+            "description": "What the question is about."
+        },
+        "period": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The period words from the question in plain English, such as \"last month\", \"October\", \"November 1 to 5\" or \"today\"; null when it names none."
+        },
+        "branch": {
+            "type": [
+                "string",
+                "null"
+            ],
+            "description": "The branch name as written, without the word \"branch\"; null when it names none."
+        },
+        "follow_up": {
+            "type": "boolean",
+            "description": "Whether the question follows on from the latest earlier question."
+        }
+    },
+    "required": [
+        "intent",
+        "period",
+        "branch",
+        "follow_up"
+    ],
+    "additionalProperties": false
+}

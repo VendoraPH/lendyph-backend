@@ -2,6 +2,8 @@
 
 namespace App\Services\Linda;
 
+use App\Services\Linda\Tools\LindaToolRegistry;
+
 /**
  * The deterministic matcher: answers the five suggested questions, collection
  * efficiency, branch and officer performance and the other topics, in English, Tagalog/Taglish
@@ -16,6 +18,9 @@ namespace App\Services\Linda;
  * CDA, reminders: "net growth", "why", "failed"); one unknown word ("from
  * GCash", "interest", "weather") and it returns null, so the question goes
  * to the model or gets the help text.
+ *
+ * A pack's tool brings its own subject phrases (LindaTool), read only while
+ * its pack is on.
  *
  * A branch is returned as the text the user wrote ("san jose"), never looked
  * up here: the caller matches it among the user's own branches.
@@ -624,6 +629,8 @@ final class LindaMatcher
             }
         }
 
+        $phrases += self::packPhrases();
+
         uksort($phrases, fn (string $a, string $b) => substr_count($b, ' ') <=> substr_count($a, ' ') ?: strlen($b) <=> strlen($a));
 
         $found = [];
@@ -638,6 +645,22 @@ final class LindaMatcher
         }
 
         return array_map(fn (string $intent) => LindaIntent::from($intent), array_keys($found));
+    }
+
+    /**
+     * The subject phrases of the packs that are on (LindaTool::$phrases), each
+     * with its topic. Added after the matcher's own, never in place of one.
+     *
+     * @return array<string, string>
+     */
+    private static function packPhrases(): array
+    {
+        $phrases = [];
+        foreach (LindaToolRegistry::packTools() as $tool) {
+            $phrases += array_fill_keys($tool->phrases, $tool->intent->value);
+        }
+
+        return $phrases;
     }
 
     /**
@@ -675,6 +698,8 @@ final class LindaMatcher
                 }
             }
         }
+        $packPhrases = self::packPhrases();
+        $phrases += array_map(fn (string $intent): array => [$intent, false], $packPhrases);
         uksort($phrases, fn (string $a, string $b) => substr_count($b, ' ') <=> substr_count($a, ' ') ?: strlen($b) <=> strlen($a));
 
         $intents = [];
@@ -700,7 +725,10 @@ final class LindaMatcher
                 }
             }
 
-            return [$words, $performance];
+            // A pack's topic beside a ranking is a second subject, for the model.
+            $ranked = array_intersect(array_unique(array_values($packPhrases)), array_keys($intents));
+
+            return [$words, [...$performance, ...array_map(fn (string $intent) => LindaIntent::from($intent), array_values($ranked))]];
         }
 
         if (isset($intents[LindaIntent::CollectionEfficiency->value])) {
@@ -769,7 +797,7 @@ final class LindaMatcher
             }
         }
 
-        foreach (self::FOLLOW_UP_PHRASES as $phrase) {
+        foreach ([...self::FOLLOW_UP_PHRASES, ...array_keys(self::packPhrases())] as $phrase) {
             if (in_array($word, explode(' ', $phrase), true)) {
                 return false;
             }

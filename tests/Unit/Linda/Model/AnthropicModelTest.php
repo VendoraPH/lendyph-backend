@@ -295,6 +295,14 @@ class AnthropicModelTest extends LindaTestCase
         $this->assertTrue($understanding->followUp);
     }
 
+    public function test_a_topic_whose_pack_is_off_reads_as_unsupported(): void
+    {
+        foreach (['loan_applications', 'savings_maturities', 'payment_breakdown', 'loan_setting_changes'] as $topic) {
+            $understanding = $this->model($this->reply($this->answer($topic, 'last month', null)))->understand($this->request());
+            $this->assertSame(LindaIntent::UnsupportedQuestion, $understanding->intent);
+        }
+    }
+
     public function test_usage_and_the_answering_model_are_kept(): void
     {
         $usage = $this->model($this->reply($this->answer()))->understand($this->request())->usage;

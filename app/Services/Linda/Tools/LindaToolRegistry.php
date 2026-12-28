@@ -22,10 +22,12 @@ use App\Services\Linda\Answers\ReminderSummaryAnswer;
 use App\Services\Linda\Answers\SavingsSummaryAnswer;
 use App\Services\Linda\Answers\ShareCapitalSummaryAnswer;
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\Tools\Packs\LindaPacks;
 
 /**
- * Every tool Linda answers a topic with. A new one is its class, its line here
- * and its LindaIntent case; LindaToolRegistryTest fails when one is missing.
+ * Every tool Linda answers a topic with: her own, and those of the packs that
+ * are on (LindaPacks). A new one is its class, its line in its pack and its
+ * LindaIntent case; LindaToolRegistryTest fails when one is missing.
  *
  * Lookups, how-to, open and unsupported questions are not tools: they have no
  * figures of their own to describe (LindaPrompt::OTHER_INTENTS).
@@ -60,13 +62,19 @@ final class LindaToolRegistry
         CreditScoringSummaryAnswer::class,
     ];
 
-    /** @var array<string, class-string<Answer>>|null the classes by topic, built once: descriptions never change at runtime */
+    /** @var array<string, class-string<Answer>>|null self::TOOLS by topic, built once: only the packs' tools change with the switch */
     private static ?array $byTopic = null;
 
-    /** @return list<class-string<Answer>> */
+    /** @return list<class-string<Answer>> Linda's own tools, then those of the packs that are on */
     public static function classes(): array
     {
-        return self::TOOLS;
+        return [...self::TOOLS, ...self::packClasses()];
+    }
+
+    /** @return list<LindaTool> the tools of the packs that are on */
+    public static function packTools(): array
+    {
+        return array_map(fn (string $class): LindaTool => $class::tool(), self::packClasses());
     }
 
     /** @return class-string<Answer>|null the class that answers $intent, or null when it isn't a tool's */
@@ -74,14 +82,24 @@ final class LindaToolRegistry
     {
         if (self::$byTopic === null) {
             $byTopic = [];
-            foreach (self::classes() as $class) {
+            foreach (self::TOOLS as $class) {
                 $byTopic[$class::tool()->intent->value] = $class;
             }
 
             self::$byTopic = $byTopic;
         }
 
-        return self::$byTopic[$intent->value] ?? null;
+        return self::$byTopic[$intent->value]
+            ?? array_find(self::packClasses(), fn (string $class): bool => $class::tool()->intent === $intent);
+    }
+
+    /** @return list<class-string<Answer>> */
+    private static function packClasses(): array
+    {
+        return array_merge(...array_map(
+            fn (string $pack): array => $pack::tools(),
+            array_values(app(LindaPacks::class)->active()),
+        ));
     }
 
     public static function tool(LindaIntent $intent): ?LindaTool

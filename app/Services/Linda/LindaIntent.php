@@ -39,6 +39,10 @@ enum LindaIntent: string
     case CdaSummary = 'cda_summary';
     case ReminderSummary = 'reminder_summary';
     case CreditScoringSummary = 'credit_scoring_summary';
+    case LoanApplications = 'loan_applications';
+    case SavingsMaturities = 'savings_maturities';
+    case PaymentBreakdown = 'payment_breakdown';
+    case LoanSettingChanges = 'loan_setting_changes';
     case HowTo = 'how_to';
     case OpenQuestion = 'open_question';
     case UnsupportedQuestion = 'unsupported_question';
@@ -48,8 +52,8 @@ enum LindaIntent: string
      * round 6): while that module is hidden, Linda answers the topic with a
      * short local answer and no figure or link. A tool names its own
      * (LindaTool::$module). Null for how-to, open and unsupported questions,
-     * which have none. No default: a topic with no tool must fail, not show
-     * a hidden module.
+     * which have none, and for a reserved topic, which is never answered. No
+     * default: any other topic with no tool must fail, not show a hidden module.
      */
     public function module(): ?string
     {
@@ -58,7 +62,27 @@ enum LindaIntent: string
             self::LoanDetails => 'loans',
             self::BorrowerLookup => 'members',
             self::HowTo, self::OpenQuestion, self::UnsupportedQuestion => null,
+            self::LoanApplications, self::SavingsMaturities, self::PaymentBreakdown, self::LoanSettingChanges => null,
         };
+    }
+
+    /**
+     * Whether this topic is only kept for a pack's tool, which is missing or
+     * off: it is never offered or answered, and naming it is an unsupported
+     * question.
+     */
+    public function isReserved(): bool
+    {
+        return in_array($this, [self::LoanApplications, self::SavingsMaturities, self::PaymentBreakdown, self::LoanSettingChanges], true)
+            && LindaToolRegistry::classFor($this) === null;
+    }
+
+    /** The topic with this name, or null when there is none or it is reserved (isReserved()). */
+    public static function known(string $name): ?self
+    {
+        $intent = self::tryFrom($name);
+
+        return $intent?->isReserved() === true ? null : $intent;
     }
 
     /**
@@ -124,15 +148,18 @@ enum LindaIntent: string
     }
 
     /**
-     * The intents a model may return: every one, except open_question while
-     * open questions (LINDA_OPEN_QUESTIONS) are off, so with the switch off
-     * the model is asked exactly as before.
+     * The intents a model may return: every one, except the reserved topics,
+     * and open_question while open questions (LINDA_OPEN_QUESTIONS) are off,
+     * so with both switches off the model is asked exactly as before.
      *
      * @return list<self>
      */
     public static function offered(): array
     {
-        return array_values(array_filter(self::cases(), fn (self $intent) => $intent !== self::OpenQuestion || self::openQuestionsOn()));
+        return array_values(array_filter(
+            self::cases(),
+            fn (self $intent) => ! $intent->isReserved() && ($intent !== self::OpenQuestion || self::openQuestionsOn()),
+        ));
     }
 
     /**

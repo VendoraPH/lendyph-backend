@@ -21,6 +21,8 @@ final readonly class LindaTool
      * @param  bool  $anyPermission  one of $permissions is enough, for a tool two screens share: build() must then check which
      * @param  bool  $takesBranch  false when it always covers the whole cooperative, so a named branch is never credited with it
      * @param  bool  $inOpenQuestions  whether an open question's facts pack may read its summary figures
+     * @param  list<string>  $phrases  a pack tool's question phrases for the free matcher, in cleaned text (LindaText::clean()); the longest one found wins, and no two tools share one
+     * @param  ?string  $help  a pack tool's words in the help lists ("loan applications"), shown while its pack is on and its module isn't hidden
      */
     public function __construct(
         public LindaIntent $intent,
@@ -32,5 +34,7 @@ final readonly class LindaTool
         public bool $anyPermission = false,
         public bool $takesBranch = true,
         public bool $inOpenQuestions = false,
+        public array $phrases = [],
+        public ?string $help = null,
     ) {}
 }

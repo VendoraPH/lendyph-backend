@@ -423,8 +423,8 @@ final class AnthropicModel implements LindaModel, LindaWriter
 
         $intent = is_string($data['intent']) ? LindaIntent::tryFrom(strtolower(trim($data['intent']))) : null;
 
-        // Not offered while open questions are off.
-        if ($intent === LindaIntent::OpenQuestion && ! LindaIntent::openQuestionsOn()) {
+        // Not offered: open questions while they are off, a topic whose pack is off.
+        if (($intent === LindaIntent::OpenQuestion && ! LindaIntent::openQuestionsOn()) || $intent?->isReserved() === true) {
             $intent = LindaIntent::UnsupportedQuestion;
         }
 
