@@ -19,6 +19,7 @@ use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaWording;
 use App\Services\Linda\Model\FakeModel;
 use App\Services\MenuVisibility\MenuVisibility;
+use Illuminate\Support\Facades\DB;
 use ReflectionClass;
 use RuntimeException;
 
@@ -143,7 +144,8 @@ class LindaLoanSettingChangesTest extends LindaTopicTestCase
                 continue;
             }
 
-            $this->assertSame(
+            // Linda lists the interest fields first, so only the order may differ.
+            $this->assertEqualsCanonicalizing(
                 array_map(fn (array $change): string => ($change['old'] ?? '—').' → '.($change['new'] ?? '—'), $screen[$at]['changes']),
                 array_column($item['fields'], 'value'),
             );
@@ -215,8 +217,78 @@ class LindaLoanSettingChangesTest extends LindaTopicTestCase
         $this->assertStringContainsString('12 changes to', $reply->answer);
         $this->assertStringContainsString('The latest 10 are listed below.', $reply->answer);
         $this->assertCount(10, $reply->blocks[0]['items']);
-        // Written in the same second: the newest entry still comes first.
         $this->assertSame([['Value', '₱12.00 → ₱13.00']], self::fieldsOf($reply->blocks[0]['items'][0]));
+    }
+
+    public function test_entries_of_the_same_second_are_listed_newest_first(): void
+    {
+        $fees = Fee::factory()->count(6)->create();
+        $this->travelTo('2026-11-18 09:00:00');
+        foreach ($fees as $fee) {
+            AuditLogService::log('updated', $fee, ['value' => 1], ['value' => 2]);
+        }
+
+        DB::enableQueryLog();
+        $titles = array_column($this->changes($this->auditor(), LindaPeriod::parse('today'))->blocks[0]['items'], 'title');
+        $listed = array_filter(array_column(DB::getQueryLog(), 'query'), fn (string $sql): bool => str_starts_with($sql, 'select * from `audit_logs`'));
+        DB::disableQueryLog();
+
+        $this->assertSame($fees->reverse()->map(fn (Fee $fee): string => "Fee: {$fee->name}")->values()->all(), $titles);
+        // MySQL may return ties in this order by chance, so the order asked for is checked too.
+        $this->assertCount(1, $listed);
+        $this->assertStringContainsString('order by `created_at` desc, `id` desc', implode($listed));
+    }
+
+    public function test_exactly_as_many_as_are_listed_is_not_called_the_latest(): void
+    {
+        $fee = Fee::factory()->create(['type' => 'fixed', 'value' => 1]);
+        $this->travelTo('2026-11-18 09:00:00');
+        foreach (range(2, 11) as $value) {
+            $fee->update(['value' => $value]);
+        }
+
+        $reply = $this->changes($this->auditor(), LindaPeriod::parse('today'));
+
+        $this->assertStringContainsString('10 changes to', $reply->answer);
+        $this->assertStringContainsString('They are listed below, newest first.', $reply->answer);
+        $this->assertStringNotContainsString('The latest 10', $reply->answer);
+        $this->assertCount(10, $reply->blocks[0]['items']);
+    }
+
+    public function test_it_says_how_to_find_the_same_entries_on_the_screen(): void
+    {
+        $this->changeEachSetting();
+        $user = $this->auditor();
+
+        // A branch picked on the screen leaves these entries out: they carry none.
+        $this->assertNotEmpty($this->screen($user));
+        $this->assertSame([], $this->screen($user, "&branch_id={$this->branch->id}"));
+
+        $toFind = 'To see them there, choose All branches and the Loans or Penalties module';
+        $alsoThere = "The Loans module also lists each loan's own entries.";
+        $this->assertStringContainsString("{$toFind}. {$alsoThere}", $this->changes($user)->answer);
+        $this->assertStringContainsString("{$toFind}, and pick the same dates. {$alsoThere}", $this->changes($user, LindaPeriod::parse('2026-11-18'))->answer);
+    }
+
+    public function test_it_is_understood_without_the_model(): void
+    {
+        $questions = [
+            'What are the latest changes to loan fees?',
+            'Who updated the interest rate?',
+            'Show changes made to loan products',
+            'loan product change history',
+            'May pagbabago ba sa mga fees ngayong buwan?',
+            'Sino ang nagpalit ng interest rate?',
+            'Kinsa ang nag-usab sa interest rate?',
+            'Kinsay nagbag-o sa interest rate?',
+            'Ipakita ang bag-ong kausaban sa loan interest settings',
+        ];
+        $user = $this->auditor();
+
+        $asked = array_map(fn (string $question): string => $this->chat($user, $question)['intent'] ?? 'none', array_combine($questions, $questions));
+
+        $this->assertSame(array_fill_keys($questions, 'loan_setting_changes'), $asked);
+        $this->assertSame([], $this->fake->requests);
     }
 
     public function test_a_named_branch_is_told_the_settings_are_for_all_branches(): void
@@ -329,6 +401,66 @@ class LindaLoanSettingChangesTest extends LindaTopicTestCase
 
         $this->assertCount(9, $fields);
         $this->assertSame(['label' => 'More', 'value' => (count($shown) - 8).' more in the Audit Trail', 'format' => 'text'], $fields[8]);
+    }
+
+    public function test_a_long_entry_shows_its_interest_fields_first(): void
+    {
+        $product = LoanProduct::factory()->create();
+        $this->travelTo('2026-11-18 09:00:00');
+        $old = ['name' => 'A', 'description' => 'A', 'min_term' => 1, 'max_term' => 2, 'min_amount' => 1, 'max_amount' => 2, 'min_scb' => 1, 'max_scb' => 2, 'interest_method' => 'straight', 'interest_rate' => 3];
+        $new = ['name' => 'B', 'description' => 'B', 'min_term' => 2, 'max_term' => 3, 'min_amount' => 2, 'max_amount' => 3, 'min_scb' => 2, 'max_scb' => 3, 'interest_method' => 'diminishing', 'interest_rate' => 2.5];
+        AuditLogService::log('updated', $product, $old, $new);
+
+        $fields = self::fieldsOf($this->changes($this->auditor(), LindaPeriod::parse('today'))->blocks[0]['items'][0]);
+
+        // The rest keep the order the Audit Trail lists them in.
+        $this->assertSame(
+            ['Interest Rate', 'Interest Method', 'Product Name', 'Maximum Share Capital Build-Up', 'Minimum Share Capital Build-Up', 'Maximum Term', 'Minimum Term', 'Maximum Amount', 'More'],
+            array_column($fields, 0),
+        );
+        $this->assertSame(['Interest Rate', '3% → 2.5%'], $fields[0]);
+        $this->assertSame(['More', '2 more in the Audit Trail'], $fields[8]);
+    }
+
+    public function test_an_entry_that_names_no_record_reads_as_its_kind(): void
+    {
+        foreach ([null, 0] as $id) {
+            AuditLog::query()->create([
+                'user_id' => $this->admin->id,
+                'action' => 'updated',
+                'auditable_type' => Fee::class,
+                'auditable_id' => $id,
+                'old_values' => ['value' => 1],
+                'new_values' => ['value' => 2],
+            ]);
+        }
+
+        $items = $this->chat($this->auditor(), 'Show changes to loan fees today')['blocks'][0]['items'];
+
+        $this->assertSame(['Fee', 'Fee'], array_column($items, 'title'));
+    }
+
+    public function test_a_described_deletion_does_not_list_its_values_too(): void
+    {
+        $fee = Fee::factory()->create(['name' => 'Passbook Fee']);
+        $this->travelTo('2026-11-18 09:00:00');
+        AuditLogService::log('deleted', $fee, ['name' => 'Passbook Fee', 'value' => 100], description: 'Removed the passbook fee');
+
+        $item = $this->changes($this->auditor(), LindaPeriod::parse('today'))->blocks[0]['items'][0];
+
+        $this->assertSame([['Details', 'Removed the passbook fee']], self::fieldsOf($item));
+    }
+
+    public function test_the_products_a_setting_covers_are_labelled_in_words(): void
+    {
+        $fee = Fee::factory()->create();
+        $products = LoanProduct::factory()->count(2)->sequence(['name' => 'Harvest Loan'], ['name' => 'Tricycle Loan'])->create();
+        $this->travelTo('2026-11-18 09:00:00');
+        AuditLogService::log('updated', $fee, ['applicable_product_ids' => [$products[0]->id]], ['applicable_product_ids' => [$products[1]->id]]);
+
+        $item = $this->changes($this->auditor(), LindaPeriod::parse('today'))->blocks[0]['items'][0];
+
+        $this->assertSame([['Applicable products', 'Harvest Loan → Tricycle Loan']], self::fieldsOf($item));
     }
 
     public function test_a_trail_that_cant_be_read_gives_the_polite_error(): void

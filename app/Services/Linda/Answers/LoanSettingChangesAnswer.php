@@ -44,9 +44,15 @@ final class LoanSettingChangesAnswer extends Answer
     private const ASKS = [
         'changes to %s', 'changes in %s', 'changes to the %s', 'changes in the %s', 'changes to our %s', 'changes in our %s',
         'recent changes to %s', 'recent changes in %s', 'recent changes to the %s', 'recent changes in the %s', 'recent changes to our %s', 'recent changes in our %s',
-        '%s changes', 'recent %s changes', 'changed the %s', 'changed our %s', 'changed in the %s',
-        'nagbago sa %s', 'nagbago sa mga %s', 'nagbago ng %s', 'binago sa %s', 'binago sa mga %s', 'pagbabago sa %s', 'pagbabago sa mga %s',
+        'latest changes to %s', 'latest changes in %s', 'latest changes to the %s', 'latest changes to our %s',
+        'changes made to %s', 'changes made to the %s', 'changes made to our %s',
+        '%s changes', 'recent %s changes', 'latest %s changes', '%s change history',
+        'changed the %s', 'changed our %s', 'changed in the %s', 'updated the %s', 'updated our %s',
+        'nagbago sa %s', 'nagbago sa mga %s', 'nagbago ng %s', 'nagpalit ng %s', 'binago sa %s', 'binago sa mga %s',
+        'pagbabago sa %s', 'pagbabago sa mga %s', 'pagbabago ba sa %s', 'pagbabago ba sa mga %s',
         'giusab sa %s', 'giusab sa mga %s', 'nausab sa %s', 'nausab sa mga %s', 'kausaban sa %s', 'kausaban sa mga %s',
+        // "nag-usab", "nagbag-o" and "bag-ong": a cleaned question has a space for the dash.
+        'nag usab sa %s', 'kinsay nag usab sa %s', 'nagbag o sa %s', 'kinsay nagbag o sa %s', 'bag ong kausaban sa %s',
     ];
 
     private const SETTINGS = [
@@ -106,7 +112,9 @@ final class LoanSettingChangesAnswer extends Answer
             ? "No changes to loan products, fees or penalties were recorded{$when}."
             : 'The Audit Trail has '.W::count($count, 'change').' to loan products, fees and penalties'.($when === '' ? ' to date' : $when).'. '
                 .($count > $max ? "The latest {$max} are listed below." : ($count === 1 ? 'It is listed below.' : 'They are listed below, newest first.'))
-                .' To see them there, choose the Loans or Penalties module'.($period === null ? '.' : ' and pick the same dates.');
+                // The screen opens on the user's working branch, and these entries carry none.
+                .' To see them there, choose All branches and the Loans or Penalties module'.($period === null ? '.' : ', and pick the same dates.')
+                ." The Loans module also lists each loan's own entries.";
 
         if ($scope->branchId !== null) {
             $answer .= ' These settings are for the whole cooperative, so these are for all branches.';
@@ -132,12 +140,13 @@ final class LoanSettingChangesAnswer extends Answer
     {
         $entry = (new AuditLogResource($log))->toArray($asUser);
         $kind = AuditLogResource::typeInWords($entry['auditable_type']);
-        $label = $entry['target']['label'];
+        // An entry that names no record has no target.
+        $label = $entry['target']['label'] ?? $kind;
         $who = $entry['actor_label'] ?? $log->user?->full_name ?? 'System';
 
         return [
             // A setting with no name left reads "Fee #12" already.
-            'title' => $label === "{$kind} #{$log->auditable_id}" ? $label : "{$kind}: {$label}",
+            'title' => in_array($label, [$kind, "{$kind} #{$log->auditable_id}"], true) ? $label : "{$kind}: {$label}",
             'subtitle' => self::words($entry['action'])." by {$who}, ".$log->created_at->timezone(LindaPeriod::timezone())->format('F j, Y, g:i A'),
             'fields' => self::fields($entry),
         ];
@@ -152,9 +161,11 @@ final class LoanSettingChangesAnswer extends Answer
         $description = trim((string) $entry['description']);
         $deleted = $entry['action'] === 'deleted';
         $fields = [];
+        // Interest first, so a long entry never cuts it off; the rest keep their order.
+        $changes = collect($entry['changes'])->sortBy(fn (array $change): bool => ! str_contains($change['field'], 'interest'));
 
         // A deletion lists what was removed, unless its description already says it.
-        foreach ($deleted && $description !== '' ? [] : $entry['changes'] as ['field' => $field, 'old' => $old, 'new' => $new]) {
+        foreach ($deleted && $description !== '' ? [] : $changes as ['field' => $field, 'old' => $old, 'new' => $new]) {
             if ($deleted && ($field === 'id' || str_ends_with($field, '_at') || blank($old))) {
                 continue;
             }
