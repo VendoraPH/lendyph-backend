@@ -5,6 +5,7 @@ namespace Tests\Feature\Linda;
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaWording;
 use PHPUnit\Framework\Attributes\DataProvider;
+use Spatie\Permission\Models\Permission;
 
 /**
  * Who may ask about each topic, written out by hand: the permissions, the
@@ -55,9 +56,9 @@ class LindaTopicAccessTest extends LindaTopicTestCase
 
         $this->assertSame($module, $intent->module());
 
-        // Every other topic's permission together still opens nothing here.
-        $others = array_diff(array_merge(...array_merge(...array_column(self::topics(), 1))), array_merge(...$opens));
-        $this->assertRefused($refusal, $logged, $intent, array_values(array_unique($others)));
+        // Every other permission of the app together still opens nothing here.
+        $others = array_diff(Permission::query()->pluck('name')->all(), array_merge(...$opens));
+        $this->assertRefused($refusal, $logged, $intent, array_values($others));
 
         foreach ($opens as $permissions) {
             $this->assertNotSame($refusal, $this->ask($this->userWith($permissions), $intent)->answer);
