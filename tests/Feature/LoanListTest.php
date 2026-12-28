@@ -7,6 +7,7 @@ use App\Models\Borrower;
 use App\Models\Branch;
 use App\Models\Loan;
 use App\Models\LoanProduct;
+use App\Models\User;
 use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 use Tests\Traits\SetupLendyPH;
@@ -734,6 +735,41 @@ class LoanListTest extends TestCase
         $this->assertSame(1, $stats['completed']);
         // 2 released + 1 ongoing.
         $this->assertSame(3, $stats['active']);
+    }
+
+    public function test_the_whole_stats_block_for_every_scope_the_screen_sends(): void
+    {
+        $far = Branch::factory()->create();
+        $other = Borrower::factory()->create(['branch_id' => $this->branch->id]);
+
+        foreach (['draft' => 2, 'for_review' => 4, 'approved' => 3, 'rejected' => 1, 'released' => 2, 'ongoing' => 1, 'completed' => 2, 'defaulted' => 1, 'restructured' => 1, 'void' => 1] as $status => $count) {
+            for ($made = 0; $made < $count; $made++) {
+                $this->createLoan(['status' => $status]);
+            }
+        }
+        $this->createPastDueLoan();
+        $this->createPastDueLoan(['status' => 'defaulted']);
+        $this->createLoan(['status' => 'for_review', 'borrower_id' => $other->id]);
+        $this->createPastDueLoan(['branch_id' => $far->id]);
+        $this->createLoan(['status' => 'for_review', 'branch_id' => $far->id]);
+
+        $block = fn (int ...$counts): array => array_combine(
+            ['draft', 'for_review', 'approved', 'rejected', 'released', 'ongoing', 'completed', 'defaulted', 'restructured', 'void', 'active', 'past_due', 'current'],
+            $counts,
+        );
+        $stats = fn (string $query = ''): array => $this->getJson('/api/loans'.$query)->assertOk()->json('meta.stats');
+
+        $main = $block(2, 5, 3, 1, 2, 2, 2, 2, 1, 1, 4, 2, 3);
+        $this->assertSame($block(2, 6, 3, 1, 2, 3, 2, 2, 1, 1, 5, 3, 3), $stats());
+        $this->assertSame($main, $stats("?branch_id={$this->branch->id}&status=draft&search=nothing"));
+        $this->assertSame($block(0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 1, 0), $stats("?branch_id={$far->id}"));
+        $this->assertSame($block(0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0), $stats("?borrower_id={$other->id}"));
+
+        $limited = User::factory()->inBranches($this->branch)->create();
+        $limited->givePermissionTo('loans:view');
+        $this->actingAs($limited->fresh());
+        $this->assertSame($main, $stats());
+        $this->getJson("/api/loans?branch_id={$far->id}")->assertForbidden();
     }
 
     public function test_stats_stay_global_while_the_filters_narrow_the_page(): void

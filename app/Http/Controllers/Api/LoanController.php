@@ -45,6 +45,7 @@ use App\Services\LoanDocumentPrints;
 use App\Services\LoanListTotals;
 use App\Services\LoanReleaseFeeService;
 use App\Services\LoanService;
+use App\Services\LoanStatusCounts;
 use App\Services\PersistedScheduleFigures;
 use App\Services\Savings\IdempotentWrite;
 use Carbon\Carbon;
@@ -406,58 +407,15 @@ DESC,
 
         /**
          * Status counts so the frontend can render its tabs and KPI cards
-         * without a second request. Intentionally global — branch- and
-         * borrower-scoped only, never narrowed by `search`, `status`,
-         * `loan_product_id` or the date range, exactly as
-         * BorrowerController::index() does it and for the same reason. These
-         * are KPI figures: scoping them to the active filter would make each
-         * tab report the size of the page already on screen.
-         *
-         * The two scopes it DOES honour are gated on filled() for the same
-         * reason the page is, and the two must agree: fixing one alone would
-         * sit a borrower-filtered page underneath whole-book counts.
+         * without a second request (LoanStatusCounts). They follow the branch
+         * and the borrower only, gated on filled() as the page is: the two must
+         * agree, or a borrower-filtered page would sit under whole-book counts.
          */
-        $stats = Loan::visibleTo($viewer)
-            ->when(filled($branchId), fn ($q) => $q->forBranch($branchId))
-            ->when(filled($borrowerId), fn ($q) => $q->where('loans.borrower_id', $borrowerId))
-            ->selectRaw('status, COUNT(*) as count')
-            ->groupBy('status')
-            ->pluck('count', 'status')
-            ->toArray();
-
-        /**
-         * Past due cannot come out of the GROUP BY above.
-         *
-         * It is not a status but a property of the loan's schedule, so it cuts
-         * ACROSS `released` and `ongoing` rather than partitioning alongside
-         * them: folding it into that result set would count those loans twice
-         * and leave the tab badges summing to more than the book.
-         *
-         * One extra aggregate, unconditional, so the request stays at a fixed
-         * query count no matter how many rows the page returns. It repeats the
-         * two filled() scopes above deliberately — the count and the page it
-         * sits over must narrow together, or a branch-filtered Past Due tab
-         * would open under a whole-book badge. Same scope rules as the rest of
-         * meta.stats: branch and borrower only, never `search`, `status`,
-         * `loan_product_id` or the date range.
-         */
-        $pastDueCount = Loan::visibleTo($viewer)
-            ->when(filled($branchId), fn ($q) => $q->forBranch($branchId))
-            ->when(filled($borrowerId), fn ($q) => $q->where('loans.borrower_id', $borrowerId))
-            ->pastDue()
-            ->count();
-
-        /**
-         * The Current tab, the active loans that are not past due. Like the past
-         * due count it cuts across `released` and `ongoing`, so it is its own
-         * aggregate through the scope `status=current` filters on, with the same
-         * two scopes.
-         */
-        $currentCount = Loan::visibleTo($viewer)
-            ->when(filled($branchId), fn ($q) => $q->forBranch($branchId))
-            ->when(filled($borrowerId), fn ($q) => $q->where('loans.borrower_id', $borrowerId))
-            ->current()
-            ->count();
+        $stats = app(LoanStatusCounts::class)->for(
+            $viewer,
+            filled($branchId) ? (int) $branchId : null,
+            filled($borrowerId) ? (int) $borrowerId : null,
+        );
 
         /**
          * Money totals over every loan the filters match, not just this page:
@@ -474,41 +432,7 @@ DESC,
                     'overdue_amount' => $totals['overdue_amount'],
                     'overdue_count' => $totals['overdue_count'],
                 ],
-                'stats' => [
-                    'draft' => (int) ($stats['draft'] ?? 0),
-                    'for_review' => (int) ($stats['for_review'] ?? 0),
-                    'approved' => (int) ($stats['approved'] ?? 0),
-                    'rejected' => (int) ($stats['rejected'] ?? 0),
-                    'released' => (int) ($stats['released'] ?? 0),
-                    'ongoing' => (int) ($stats['ongoing'] ?? 0),
-                    'completed' => (int) ($stats['completed'] ?? 0),
-                    'defaulted' => (int) ($stats['defaulted'] ?? 0),
-                    // Loans closed because their balance moved to a restructure.
-                    // Omitting this made them vanish from the frontend's tab counts.
-                    'restructured' => (int) ($stats['restructured'] ?? 0),
-                    'void' => (int) ($stats['void'] ?? 0),
-                    // The Active Loans KPI card: everything out the door and not
-                    // yet closed. Summed from the same constant `status=active`
-                    // filters on, so the card and the tab it opens cannot disagree
-                    // — including when that set changes, as it just did.
-                    'active' => array_sum(array_map(
-                        fn (string $status) => (int) ($stats[$status] ?? 0),
-                        Loan::ACTIVE_STATUSES,
-                    )),
-                    // The Past Due tab. NOT a status — `past_due` is not in the
-                    // enum and must never be added to it — but a real filter: a
-                    // collectible loan holding an unpaid schedule that is past both
-                    // its due date and the loan's grace period. Counted through the
-                    // same Loan::scopePastDue() that `?status=past_due` filters on,
-                    // so this badge and the page that tab opens cannot disagree.
-                    // It overlaps `released`, `ongoing` and `defaulted` by design,
-                    // and is not a subset of `active`.
-                    'past_due' => $pastDueCount,
-                    // The Current tab. Not a status either: a released or ongoing
-                    // loan that is not past due (Loan::scopeCurrent()), the row
-                    // count `?status=current` returns.
-                    'current' => $currentCount,
-                ],
+                'stats' => $stats,
             ]]);
     }
 
