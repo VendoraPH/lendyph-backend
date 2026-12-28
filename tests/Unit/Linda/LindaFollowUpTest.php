@@ -145,7 +145,7 @@ class LindaFollowUpTest extends LindaTestCase
     public function test_borrowers_covered_are_those_of_the_loan_total_before_it(): void
     {
         config()->set('linda.packs', ['loans']);
-        $carried = fn (string $choice, bool $followUp, array ...$earlier): array => array_slice(LindaFollowUp::carry(
+        $carried = fn (?string $choice, bool $followUp, array ...$earlier): array => array_slice(LindaFollowUp::carry(
             LindaIntent::LoanApplications, null, null, $followUp,
             array_map(fn (array $entry): array => ['question' => $entry[0], 'intent' => $entry[1]], $earlier), null, $choice,
         ), 1);
@@ -154,19 +154,23 @@ class LindaFollowUpTest extends LindaTestCase
         $rejected = ['How many rejected loans are there?', 'loan_applications'];
 
         // It follows by itself, over a lookup and over another "that", with the total's branch.
-        $this->assertSame(['main', 'borrowers_with_loans'], $carried('borrowers', false, $active));
-        $this->assertSame(['main', 'borrowers_with_loans'], $carried('borrowers', false, $active, $covers, ['Find member code M-0012', 'borrower_lookup']));
+        $this->assertSame(['main', 'borrowers'], $carried('borrowers', false, $active));
+        $this->assertSame(['main', 'borrowers'], $carried('borrowers', false, $active, $covers, ['Find member code M-0012', 'borrower_lookup']));
+        $this->assertSame(['main', 'borrowers'], $carried('borrowers', false, $active, ['how about outstanding?', 'loan_summary']));
         $this->assertSame([null, 'rejected'], $carried('borrowers', false, $active, $rejected));
         $this->assertSame([null, 'for_approval'], $carried('borrowers', false, ['Show the loan applications', 'loan_applications']));
+        // A follow-up may bring the applications in; only their branch is then further back.
+        $this->assertSame(['main', 'for_approval'], $carried('borrowers', false, $active, ['how about loan applications?', 'loan_applications']));
 
-        // No loan total before it, or one that can't be read: left open, never guessed.
-        $this->assertSame([null, 'borrowers'], $carried('borrowers', false));
-        $this->assertSame([null, 'borrowers'], $carried('borrowers', false, $active, ['How much have we collected?', 'collection_summary']));
-        $this->assertSame([null, 'borrowers'], $carried('borrowers', false, ['Kindly tabulate the queue', 'loan_applications']));
+        // No loan total before it, or one that can't be read: no choice, never a guess.
+        $this->assertSame([null, null], $carried('borrowers', false));
+        $this->assertSame([null, null], $carried('borrowers', false, $active, ['How much have we collected?', 'collection_summary']));
+        $this->assertSame([null, null], $carried('borrowers', false, ['Kindly tabulate the queue', 'loan_applications']));
+        $this->assertSame([null, null], $carried('borrowers', false, ['how about rejected?', 'loan_applications']));
 
-        // The model's own pick is settled by the conversation on a follow-up, and kept on a question that stands alone.
-        $this->assertSame([null, 'rejected'], $carried('borrowers_with_loans', true, $rejected));
-        $this->assertSame([null, 'borrowers_with_loans'], $carried('borrowers_with_loans', false, $rejected));
+        // A question that names no status is about those waiting for approval.
+        $this->assertSame([null, 'for_approval'], $carried(null, false, $rejected));
+        $this->assertSame([null, 'rejected'], $carried(null, true, $rejected));
     }
 
     public function test_a_choice_is_never_carried_over_a_change_of_subject(): void

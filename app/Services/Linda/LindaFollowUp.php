@@ -35,8 +35,8 @@ use App\Services\Linda\Tools\LindaToolRegistry;
  * of the turn before it that wasn't a lookup.
  *
  * "How many borrowers does that cover?" always follows the question before it,
- * though it names a topic of its own: it keeps that question's branch, and its
- * choice becomes the loan total it follows (self::covered()).
+ * though it names a topic of its own: its loans and branch are exactly those of
+ * the total it follows (self::covered()), or none when they aren't certain.
  *
  * A question with no period whose intent defaults to this month then gets
  * this month, and an intent that takes no period has none.
@@ -47,6 +47,19 @@ final class LindaFollowUp
     private const LOAN_TOTALS = [LindaIntent::LoanSummary, LindaIntent::PortfolioSummary];
 
     /**
+     * The only words a question on a loan total may hold to clearly name no
+     * branch, when the matcher can't read it: any other may be a branch.
+     */
+    private const NAMES_NO_BRANCH = [
+        'how', 'much', 'many', 'what', 'whats', 'is', 'are', 'the', 'a', 'of', 'our', 'we', 'us', 'do', 'have', 'as',
+        'total', 'overall', 'current', 'currently', 'now', 'today', 'outstanding', 'active', 'unpaid', 'owed', 'remaining',
+        'loan', 'loans', 'balance', 'balances', 'amount', 'principal', 'portfolio', 'please', 'show', 'me', 'tell', 'give',
+        'for', 'across', 'all', 'branches',
+        'magkano', 'ilan', 'ang', 'ng', 'mga', 'natin', 'nating', 'namin', 'kabuuan', 'kabuuang', 'balanse', 'utang', 'lahat', 'po',
+        'pila', 'nga', 'nato', 'atong', 'among', 'tanan',
+    ];
+
+    /**
      * @param  list<array{question: string, intent: ?string}>  $earlier  oldest first
      * @param  ?string  $choice  the question's own choice; a follow-up without one keeps the earlier one of the same subject
      * @return array{0: ?LindaPeriod, 1: ?string, 2: ?string} the period, the branch and the choice
@@ -54,6 +67,9 @@ final class LindaFollowUp
     public static function carry(LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, bool $followUp, #[\SensitiveParameter] array $earlier, ?User $user = null, ?string $choice = null): array
     {
         $followUp = $followUp || self::asksCovered($intent, $choice);
+        $ownBranch = $branchName;
+        // With the history full, the oldest question kept may have followed one that wasn't.
+        $cut = count($earlier) >= (int) config('linda.limits.history_max');
 
         if ($followUp) {
             $tool = LindaToolRegistry::tool($intent);
@@ -102,11 +118,13 @@ final class LindaFollowUp
                     break;
                 }
             }
+        }
 
-            // The model sees only the earlier topics, so on a follow-up its own pick of a total is settled here too.
-            if (self::asksCovered($intent, $choice) || ($intent === LindaIntent::LoanApplications && $choice === LoanApplicationsAnswer::BORROWERS_WITH_LOANS)) {
-                $choice = self::covered($earlier);
-            }
+        if (self::asksCovered($intent, $choice)) {
+            [$choice, $branchName] = self::covered($earlier, $ownBranch, $user, $cut);
+        } elseif ($intent === LindaIntent::LoanApplications) {
+            // Said here, so that no choice is left to mean only "which loans?".
+            $choice ??= LoanApplicationsAnswer::FOR_APPROVAL;
         }
 
         if (! $intent->takesPeriod()) {
@@ -127,40 +145,108 @@ final class LindaFollowUp
     }
 
     /**
-     * The loans "that" stands for, as a choice of LoanApplicationsAnswer: the
-     * status of the newest question on applications, or the loan totals. Left
-     * as "that", which the answer asks about, when the question before it gave
-     * no loan total or can't be read.
+     * The loans "that" stands for: the choice of LoanApplicationsAnswer (a
+     * status, or BORROWERS for the loan totals) and the branch of the total it
+     * follows. Never a wider or another set of loans: no choice, which the
+     * answer asks about, when there is no loan total before it or its branch
+     * isn't certain.
      *
      * @param  list<array{question: string, intent: ?string}>  $earlier  oldest first, without lookups
+     * @param  ?string  $branchName  the branch the question itself names, kept over the total's
+     * @return array{0: ?string, 1: ?string}
      */
-    private static function covered(#[\SensitiveParameter] array $earlier): string
+    private static function covered(#[\SensitiveParameter] array $earlier, ?string $branchName, ?User $user, bool $cut): array
     {
         for ($i = count($earlier) - 1; $i >= 0; $i--) {
-            $topic = LindaIntent::tryFrom((string) $earlier[$i]['intent']);
+            $topic = self::topicAt($earlier, $i);
+            $match = self::read($earlier, $i);
+            $branchName ??= $match?->branchName;
 
-            if ($topic !== LindaIntent::LoanApplications) {
-                return in_array($topic, self::LOAN_TOTALS, true) ? LoanApplicationsAnswer::BORROWERS_WITH_LOANS : LoanApplicationsAnswer::BORROWERS;
+            if (in_array($topic, self::LOAN_TOTALS, true)) {
+                $choice = LoanApplicationsAnswer::BORROWERS;
+            } elseif ($topic !== LindaIntent::LoanApplications || $match === null) {
+                break;
+            } elseif ($match->choice === LoanApplicationsAnswer::BORROWERS || ($match->choice === null && $match->followUp && ($i === 0 || self::topicAt($earlier, $i - 1) === $topic))) {
+                // Another "that", or only a new branch: the total is further back.
+                continue;
+            } else {
+                $choice = $match->choice ?? LoanApplicationsAnswer::FOR_APPROVAL;
             }
 
-            $before = $i > 0 ? LindaIntent::tryFrom((string) $earlier[$i - 1]['intent']) : null;
-            $match = LindaMatcher::match($earlier[$i]['question'], $before);
+            $branchName ??= match (true) {
+                $match === null => self::branchOfUnread($earlier, $i, $user, $cut),
+                $match->followUp => self::kept(array_slice($earlier, 0, $i), $user, $cut),
+                default => null,
+            };
 
-            if ($match === null) {
-                return LoanApplicationsAnswer::BORROWERS;
+            return $branchName === false ? [null, null] : [$choice, $branchName];
+        }
+
+        return [null, null];
+    }
+
+    /**
+     * The branch of a loan total only the model could read: one visible branch
+     * found in its words, or none when its words clearly name none. It may
+     * then stand alone or follow the question before it, so that one must have
+     * no branch to keep. False when it isn't certain.
+     *
+     * @param  list<array{question: string, intent: ?string}>  $earlier
+     */
+    private static function branchOfUnread(#[\SensitiveParameter] array $earlier, int $i, ?User $user, bool $cut): string|false|null
+    {
+        $question = $earlier[$i]['question'];
+        $found = self::branchOf(null, $question, $user);
+
+        if ($found !== null) {
+            return $found;
+        }
+
+        $alone = $i === 0 ? ! $cut : self::kept(array_slice($earlier, 0, $i), $user, $cut) === null;
+
+        return $alone && array_diff(LindaText::words(LindaText::clean($question)), self::NAMES_NO_BRANCH) === [] ? null : false;
+    }
+
+    /**
+     * The branch a follow-up after $earlier keeps, by carry()'s own walk: null
+     * for none, false when the question it follows is no longer kept.
+     *
+     * @param  list<array{question: string, intent: ?string}>  $earlier
+     */
+    private static function kept(#[\SensitiveParameter] array $earlier, ?User $user, bool $cut): string|false|null
+    {
+        for ($i = count($earlier) - 1; $i >= 0; $i--) {
+            $match = self::read($earlier, $i);
+            $found = self::branchOf($match, $earlier[$i]['question'], $user);
+
+            if ($found !== null) {
+                return $found;
             }
 
-            if ($match->choice !== null && $match->choice !== LoanApplicationsAnswer::BORROWERS) {
-                return $match->choice;
-            }
-
-            // Another "that", or only a new branch: the total is further back.
-            if ($match->choice === null && ! $match->followUp) {
-                return LoanApplicationsAnswer::FOR_APPROVAL;
+            // The first question of a conversation follows nothing, unless its words say so.
+            if ($match === null || (! $match->followUp && ! (self::asksCovered($match->intent, $match->choice) && ($i > 0 || $cut)))) {
+                return null;
             }
         }
 
-        return LoanApplicationsAnswer::BORROWERS;
+        return false;
+    }
+
+    /**
+     * An earlier question as the matcher reads it. The oldest is read as if
+     * one on its own topic came before, so its words still show a follow-up.
+     *
+     * @param  list<array{question: string, intent: ?string}>  $earlier
+     */
+    private static function read(#[\SensitiveParameter] array $earlier, int $i): ?LindaMatch
+    {
+        return LindaMatcher::match($earlier[$i]['question'], self::topicAt($earlier, max($i - 1, 0)));
+    }
+
+    /** @param  list<array{question: string, intent: ?string}>  $earlier */
+    private static function topicAt(#[\SensitiveParameter] array $earlier, int $i): ?LindaIntent
+    {
+        return LindaIntent::tryFrom((string) $earlier[$i]['intent']);
     }
 
     /** The branch an earlier question names, by the rule in the class comment. */

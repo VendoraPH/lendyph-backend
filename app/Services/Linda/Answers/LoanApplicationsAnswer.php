@@ -22,16 +22,14 @@ use App\Services\LoanStatusCounts;
  * waiting on the asker's own role are the menu badge's figure, not this one.
  *
  * It also answers "How many borrowers does that cover?" after a loan total:
- * LindaFollowUp turns self::BORROWERS into the total it follows, and people
- * are counted once over exactly that total's loans.
+ * LindaFollowUp finds the total, and people are counted once over exactly its
+ * loans. It leaves no choice when it can't be sure which total that is, and
+ * the answer then asks.
  */
 final class LoanApplicationsAnswer extends Answer
 {
-    /** The borrowers of a total named by "that": LindaFollowUp finds which. */
+    /** The borrowers of the total "that" names: here, the loan summary's Outstanding and Active Loans. */
     public const BORROWERS = 'borrowers';
-
-    /** The borrowers of the loan summary's two totals, Outstanding and Active Loans. */
-    public const BORROWERS_WITH_LOANS = 'borrowers_with_loans';
 
     public const FOR_APPROVAL = 'for_approval';
 
@@ -45,12 +43,14 @@ final class LoanApplicationsAnswer extends Answer
 
     /** "How many borrowers does that cover?", in cleaned text. */
     private const COVERS = [
-        'borrowers does that cover', 'borrowers does it cover', 'borrowers does this cover', 'borrowers is that',
-        'borrowers are covered', 'members does that cover', 'members does it cover', 'members does this cover',
-        'members is that', 'members are covered',
+        'borrowers does that cover', 'borrowers does it cover', 'borrowers does this cover',
+        'members does that cover', 'members does it cover', 'members does this cover',
         'borrowers ang sakop niyan', 'members ang sakop niyan', 'miyembro ang sakop niyan',
         'borrowers ang sakop ana', 'members ang sakop ana', 'miyembro ang sakop ana',
     ];
+
+    /** Words that ask for the applications that came in, which the screen has no count of. */
+    private const ASKS_RECEIVED = '/(?<![\pL\pN])(did we get|did we receive|received|submitted|natanggap|nadawat)(?![\pL\pN])/u';
 
     public function __construct(private readonly LoanStatusCounts $counts) {}
 
@@ -84,32 +84,32 @@ final class LoanApplicationsAnswer extends Answer
                 'approved' => ['approved', 'aprubado'],
                 'rejected' => ['rejected', 'tinanggihan'],
                 self::BORROWERS => self::COVERS,
-                self::BORROWERS_WITH_LOANS => [],
             ],
         );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply
     {
-        if ($this->choice === self::BORROWERS) {
+        if ($this->choice === null) {
             return new LindaReply(
                 $this->intent()->value,
-                'Which loans do you mean? Ask for a loan total first, such as "How much is outstanding?" or "How many loan applications are waiting for approval?", then ask how many borrowers it covers.',
+                'Which loans do you mean? I can count the members behind the outstanding and active loans, or behind the loan applications of one status. '
+                    .'First ask "How many active loans do we have?" or "How many loan applications are waiting for approval?", with the full branch name if you want one branch, then ask how many members that covers.',
                 'not_yet',
                 answerFunction: $this->name(),
             );
         }
 
-        $reply = $this->choice === self::BORROWERS_WITH_LOANS
-            ? $this->borrowersWithLoans($user, $scope)
-            : $this->applications($user, $scope, $this->choice ?? self::FOR_APPROVAL);
+        $dated = $period !== null && $period->key !== 'today';
 
-        return $period === null || $period->key === 'today'
-            ? $reply
-            : $this->reply($reply->answer.' '.W::todayOnly(), $reply->blocks, $reply->links);
+        if ($this->choice === self::BORROWERS) {
+            return $this->membersWithLoans($user, $scope, $dated);
+        }
+
+        return $this->applications($user, $scope, $this->choice, $dated || preg_match(self::ASKS_RECEIVED, mb_strtolower((string) $question)) === 1);
     }
 
-    private function applications(User $user, LindaScope $scope, string $asked): LindaReply
+    private function applications(User $user, LindaScope $scope, string $asked, bool $received): LindaReply
     {
         $counts = $this->counts->for($user, $scope->branchId);
         [$status, , $one, $many] = self::STATUSES[$asked];
@@ -119,12 +119,17 @@ final class LoanApplicationsAnswer extends Answer
             $answer = "No loan applications {$many} ".W::forScope($scope).' as of today, '.W::today().'.';
         } else {
             $answer = W::asOfToday().', '.W::count($count, 'loan application').' from '
-                .W::count($this->counts->borrowers($user, [$status], $scope->branchId), 'borrower')
+                .W::count($this->counts->borrowers($user, [$status], $scope->branchId), 'member')
                 .' '.($count === 1 ? $one : $many).' '.W::forScope($scope).'.';
 
             if ($asked === self::FOR_APPROVAL) {
                 $answer .= ' This is every loan under For Approval on the Loans screen, whoever approves it next.';
             }
+        }
+
+        // Said first, so today's count is never read as the count of a period.
+        if ($received) {
+            $answer = 'I can\'t count the loan applications received in a period, only where they stand today. '.$answer;
         }
 
         $items = array_map(
@@ -140,19 +145,22 @@ final class LoanApplicationsAnswer extends Answer
      * loans and Active Loans over the active ones, side by side, so the people
      * behind each are given apart rather than one of them being guessed.
      */
-    private function borrowersWithLoans(User $user, LindaScope $scope): LindaReply
+    private function membersWithLoans(User $user, LindaScope $scope, bool $dated): LindaReply
     {
         $outstanding = $this->counts->borrowers($user, Loan::COLLECTIBLE_STATUSES, $scope->branchId);
         $active = $this->counts->borrowers($user, Loan::ACTIVE_STATUSES, $scope->branchId);
+        $covered = W::asOfToday().', the outstanding amount covers '.W::count($outstanding, 'member');
 
-        $answer = $outstanding === 0
-            ? 'No borrowers have outstanding or active loans '.W::forScope($scope).' as of today, '.W::today().'.'
-            : W::asOfToday().', the outstanding amount covers '.W::count($outstanding, 'borrower').' and the active loans cover '
-                .number_format($active).' '.W::forScope($scope).'. Each borrower is counted once. Outstanding includes defaulted loans.';
+        $answer = match (true) {
+            $outstanding === 0 => 'No members have outstanding or active loans '.W::forScope($scope).' as of today, '.W::today().'.',
+            $active === 0 => $covered.' '.W::forScope($scope).', all with defaulted loans. There are no active loans. Each member is counted once.',
+            default => $covered.' and the active loans cover '.number_format($active).' '.W::forScope($scope)
+                .'. Each member is counted once. Outstanding includes defaulted loans.',
+        };
 
-        return $this->reply($answer, [LindaReply::stats([
-            LindaReply::number('Borrowers With Outstanding Loans', $outstanding),
-            LindaReply::number('Borrowers With Active Loans', $active),
+        return $this->reply($dated ? $answer.' '.W::todayOnly() : $answer, [LindaReply::stats([
+            LindaReply::number('Members With Outstanding Loans', $outstanding),
+            LindaReply::number('Members With Active Loans', $active),
         ], W::asOfToday())], LindaLinks::for($user, 'active_loans'));
     }
 }

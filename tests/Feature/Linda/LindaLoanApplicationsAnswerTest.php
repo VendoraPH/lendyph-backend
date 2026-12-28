@@ -11,6 +11,7 @@ use App\Models\Role;
 use App\Models\User;
 use App\Services\Linda\LindaWording;
 use App\Services\Linda\Model\FakeModel;
+use App\Services\Linda\Tools\LindaToolRegistry;
 use App\Services\LoanStatusCounts;
 use App\Services\MenuVisibility\MenuVisibility;
 use App\Services\ReportService;
@@ -113,7 +114,7 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
 
         $this->assertSame('loan_applications', $data['intent']);
         $this->assertSame(
-            'As of today, November 17, 2026, 4 loan applications from 3 borrowers are waiting for approval across all branches. '
+            'As of today, November 17, 2026, 4 loan applications from 3 members are waiting for approval across all branches. '
             .'This is every loan under For Approval on the Loans screen, whoever approves it next.',
             $data['answer'],
         );
@@ -121,7 +122,7 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
         $this->assertScreenFigures($data, $this->screen($user));
         $this->assertSame([['label' => 'Open For Approval', 'url' => '/loans?tab=for_review']], $data['links']);
 
-        foreach ([[$this->branch, 'Main', '3 loan applications from 2 borrowers are'], [$this->far, 'Riverside', '1 loan application from 1 borrower is']] as [$branch, $name, $words]) {
+        foreach ([[$this->branch, 'Main', '3 loan applications from 2 members are'], [$this->far, 'Riverside', '1 loan application from 1 member is']] as [$branch, $name, $words]) {
             $data = $this->chat($user, "How many loan applications are waiting for approval in {$name} branch?");
             $this->assertStringContainsString("{$words} waiting for approval for {$branch->name}.", $data['answer']);
             $this->assertScreenFigures($data, $this->screen($user, $branch));
@@ -155,9 +156,9 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
         $user = $this->officer();
 
         foreach ([
-            'How many approved loans are there?' => ['3 loan applications from 2 borrowers are approved and not yet released', 'approved'],
-            'How many rejected loans do we have?' => ['3 loan applications from 1 borrower are rejected', 'rejected'],
-            'Show the draft loans' => ['1 loan application from 1 borrower is still in draft', 'draft'],
+            'How many approved loans are there?' => ['3 loan applications from 2 members are approved and not yet released', 'approved'],
+            'How many rejected loans do we have?' => ['3 loan applications from 1 member are rejected', 'rejected'],
+            'Show the draft loans' => ['1 loan application from 1 member is still in draft', 'draft'],
         ] as $question => [$words, $tab]) {
             $data = $this->chat($user, $question);
             $this->assertSame("As of today, November 17, 2026, {$words} across all branches.", $data['answer']);
@@ -173,15 +174,27 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
 
     public function test_a_count_of_none_says_so_and_a_period_is_never_passed_off_as_covered(): void
     {
+        $note = 'I can\'t count the loan applications received in a period, only where they stand today. ';
+
+        foreach (['How many loan applications did we get this month?', 'How many loan applications did we get today?'] as $received) {
+            $this->assertStringStartsWith("{$note}As of today, November 17, 2026, 4 loan applications", $this->chat($this->officer(), $received)['answer']);
+        }
+
         Loan::query()->where('status', 'for_review')->update(['status' => 'draft']);
+        $none = 'No loan applications are waiting for approval across all branches as of today, November 17, 2026.';
 
-        $data = $this->chat($this->officer(), 'How many loan applications are waiting for approval last month?');
-        $this->assertSame(
-            'No loan applications are waiting for approval across all branches as of today, November 17, 2026. '.LindaWording::todayOnly(),
-            $data['answer'],
-        );
+        $this->assertSame($note.$none, $this->chat($this->officer(), 'How many loan applications are waiting for approval last month?')['answer']);
+        $this->assertSame($none, $this->chat($this->officer(), 'How many loan applications are waiting for approval today?')['answer']);
+    }
 
-        $this->assertStringNotContainsString(LindaWording::todayOnly(), $this->chat($this->officer(), 'How many loan applications are waiting for approval today?')['answer']);
+    public function test_how_many_members_is_that_is_not_taken_after_another_topic(): void
+    {
+        $this->assertNotSame('loan_applications', $this->chat($this->officer(), 'How many members is that?', [['How much have we collected this month?', 'collection_summary']])['intent']);
+    }
+
+    public function test_the_model_is_offered_only_choices_a_question_can_name(): void
+    {
+        $this->assertSame(['loan_applications' => ['for_approval', 'draft', 'approved', 'rejected', 'borrowers']], LindaToolRegistry::choices());
     }
 
     public function test_every_seeded_role_is_answered_or_refused_as_the_loans_screen_does(): void
@@ -221,11 +234,11 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
 
         // Outstanding: Ana's 2 loans, Ben's defaulted one and Fe's 2. Active leaves Ben out.
         $this->assertSame(
-            'As of today, November 17, 2026, the outstanding amount covers 3 borrowers and the active loans cover 2 across all branches. '
-            .'Each borrower is counted once. Outstanding includes defaulted loans.',
+            'As of today, November 17, 2026, the outstanding amount covers 3 members and the active loans cover 2 across all branches. '
+            .'Each member is counted once. Outstanding includes defaulted loans.',
             $data['answer'],
         );
-        $this->assertSame(['Borrowers With Outstanding Loans' => 3, 'Borrowers With Active Loans' => 2], array_column($data['blocks'][0]['items'], 'value', 'label'));
+        $this->assertSame(['Members With Outstanding Loans' => 3, 'Members With Active Loans' => 2], array_column($data['blocks'][0]['items'], 'value', 'label'));
         $this->assertSame([], $this->fake->requests);
 
         // The same people the Member Report counts, over the summary's own loans.
@@ -236,6 +249,14 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
         // After the active loans, and after the portfolio, whose figures are over the same loans.
         $this->assertSame($data['answer'], $this->chat($user, self::COVERS, [['How many active loans do we have?', 'loan_summary']])['answer']);
         $this->assertSame($data['answer'], $this->chat($user, self::COVERS, [['What is our PAR 30?', 'portfolio_summary']])['answer']);
+
+        // Only defaulted loans left: said so, never "the active loans cover 0".
+        Loan::query()->whereIn('status', Loan::ACTIVE_STATUSES)->update(['status' => 'completed']);
+        $this->assertSame(
+            'As of today, November 17, 2026, the outstanding amount covers 1 member across all branches, all with defaulted loans. '
+            .'There are no active loans. Each member is counted once.',
+            $this->chat($user, self::COVERS, [$total])['answer'],
+        );
     }
 
     public function test_the_borrower_count_keeps_the_totals_branch_and_can_move_to_another(): void
@@ -257,10 +278,10 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
         $user = $this->officer();
 
         $data = $this->chat($user, self::COVERS, [[self::OUTSTANDING, 'loan_summary'], [self::ASKED, 'loan_applications']]);
-        $this->assertStringContainsString('4 loan applications from 3 borrowers are waiting for approval across all branches', $data['answer']);
+        $this->assertStringContainsString('4 loan applications from 3 members are waiting for approval across all branches', $data['answer']);
 
         $data = $this->chat($user, self::COVERS, [['How many rejected loans are there in Main branch?', 'loan_applications']]);
-        $this->assertStringContainsString('3 loan applications from 1 borrower are rejected for Main Branch', $data['answer']);
+        $this->assertStringContainsString('3 loan applications from 1 member are rejected for Main Branch', $data['answer']);
     }
 
     public function test_with_no_loan_total_before_it_asks_instead_of_guessing(): void
@@ -272,11 +293,94 @@ class LindaLoanApplicationsAnswerTest extends LindaTopicTestCase
         }
     }
 
+    /**
+     * "That" after $earlier: which loans it stands for isn't certain, so no
+     * figure is shown. Asked again with the branch in full, it is counted.
+     *
+     * @param  list<array{string, string}>  $earlier
+     */
+    private function assertAsksWhichLoans(array $earlier): void
+    {
+        $data = $this->chat($this->officer(), self::COVERS, $earlier);
+
+        $this->assertStringStartsWith('Which loans do you mean?', $data['answer']);
+        $this->assertSame([[], []], [$data['blocks'], $data['links']]);
+    }
+
+    public function test_a_total_for_part_of_a_branch_name_is_never_followed_by_a_count_of_every_branch(): void
+    {
+        $this->far->update(['name' => 'Cabadbaran City Branch']);
+        $asked = 'How much is our total outstanding loan balance in Cabadbaran';
+
+        $this->assertStringContainsString('is outstanding for Cabadbaran City Branch', $this->chat($this->officer(), $asked)['answer']);
+        $this->assertAsksWhichLoans([[$asked, 'loan_summary']]);
+
+        // The full name is found in the words, so it is counted.
+        $data = $this->chat($this->officer(), self::COVERS, [["{$asked} City", 'loan_summary']]);
+        $this->assertSame([1, 1], array_column($data['blocks'][0]['items'], 'value'));
+    }
+
+    public function test_a_branch_with_no_place_word_before_it_is_never_dropped(): void
+    {
+        $this->assertAsksWhichLoans([['How much is our total outstanding loan balance, Main', 'loan_summary']]);
+    }
+
+    public function test_a_follow_up_only_the_model_could_read_may_have_kept_an_earlier_branch(): void
+    {
+        $main = ['How many active loans are there in Main branch?', 'loan_summary'];
+
+        $this->assertAsksWhichLoans([$main, ['And the outstanding balance?', 'loan_summary']]);
+        // The owner's words may stand alone or follow: after a branch, that isn't certain either.
+        $this->assertAsksWhichLoans([$main, [self::OUTSTANDING, 'loan_summary']]);
+    }
+
+    public function test_after_a_branch_that_isnt_the_users_there_is_no_total_to_follow(): void
+    {
+        $asked = 'How much is our total outstanding loan balance in Riverview?';
+        $this->assertStringContainsString('not among your branches', $this->chat($this->officer(), $asked)['answer']);
+        $this->assertAsksWhichLoans([[$asked, 'loan_summary']]);
+
+        // A name the matcher read is said to be wrong again, which gives no figure either.
+        $data = $this->chat($this->officer(), self::COVERS, [['How many active loans are there in Riverview branch?', 'loan_summary']]);
+        $this->assertSame(['"Riverview" is not among your branches. Please check the branch name and ask again.', []], [$data['answer'], $data['blocks']]);
+
+        // A branch that exists but isn't theirs reads the same.
+        $covered = $this->assistantReply($this->branchUser(['loans:view', 'linda:use']), self::COVERS, [
+            ['role' => 'user', 'content' => 'How much is our total outstanding loan balance in Riverside?'],
+            ['role' => 'assistant', 'content' => '', 'intent' => 'loan_summary'],
+        ]);
+        $this->assertStringStartsWith('Which loans do you mean?', $covered['answer']);
+    }
+
+    public function test_a_follow_up_whose_first_question_is_no_longer_kept_may_have_lost_its_branch(): void
+    {
+        $this->assertAsksWhichLoans([['how about active loans?', 'loan_summary']]);
+
+        // Five are kept, so the oldest may itself have followed one that wasn't.
+        $covers = [self::COVERS, 'loan_applications'];
+        $this->assertAsksWhichLoans([[self::OUTSTANDING, 'loan_summary'], $covers, $covers, $covers, $covers]);
+    }
+
+    public function test_the_owners_two_questions_are_counted_over_every_branch_whatever_was_asked_before(): void
+    {
+        foreach ([
+            [],
+            [['How much have we collected this month?', 'collection_summary']],
+            [['Will it rain tomorrow?', 'unsupported_question']],
+            // She had asked which loans, so the total was asked for next.
+            [[self::COVERS, 'loan_applications']],
+        ] as $before) {
+            $data = $this->chat($this->officer(), self::COVERS, [...$before, [self::OUTSTANDING, 'loan_summary']]);
+            $this->assertSame([3, 2], array_column($data['blocks'][0]['items'], 'value'));
+            $this->assertStringContainsString('across all branches', $data['answer']);
+        }
+    }
+
     public function test_a_question_the_model_reads_follows_the_same_total_and_sends_no_record(): void
     {
         $data = $this->chat($this->officer(), 'Kindly specify how many borrowers does that cover', [[self::OUTSTANDING, 'loan_summary']]);
 
-        $this->assertSame(['Borrowers With Outstanding Loans', 'Borrowers With Active Loans'], array_column($data['blocks'][0]['items'], 'label'));
+        $this->assertSame(['Members With Outstanding Loans', 'Members With Active Loans'], array_column($data['blocks'][0]['items'], 'label'));
         $this->assertCount(1, $this->fake->requests);
         $sent = serialize($this->fake->requests[0]);
         foreach (['Alcantarilla', 'Bustamantillo', $this->ana->borrower_code, self::OUTSTANDING, $this->branch->name] as $private) {

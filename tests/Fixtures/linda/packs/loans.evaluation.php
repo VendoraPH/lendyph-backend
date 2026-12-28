@@ -24,7 +24,7 @@ return [
     $case('How many pending loans do we have?'),
     $case('Kindly tabulate the loan applications awaiting approval'),
     $case('loans for approval in Main branch', 'for_approval', 'main'),
-    $case('Show the loan applications', null),
+    $case('Show the loan applications'),
     $case('How many approved loans are there?', 'approved'),
     $case('How many rejected loans this month?', 'rejected', null, 'en', [], 'this_month'),
     $case('how about drafts?', 'draft', null, 'en', [$applications]),
@@ -33,14 +33,15 @@ return [
     $case('Ilang loan applications ang tinanggihan?', 'rejected', null, 'tl'),
     $case('Pila ka loan applications ang naghulat og approval?', 'for_approval', null, 'ceb'),
 
-    // "How many borrowers does that cover?" takes the total before it, and its branch.
-    $case('How many borrowers does that cover?', 'borrowers_with_loans', null, 'en', [$outstanding]),
-    $case('How many members does that cover?', 'borrowers_with_loans', 'main', 'en', [$inMain]),
+    // "How many borrowers does that cover?" takes the total before it, and its branch; no choice asks which loans.
+    $case('How many borrowers does that cover?', 'borrowers', null, 'en', [$outstanding]),
+    $case('How many members does that cover?', 'borrowers', 'main', 'en', [$inMain]),
     $case('How many borrowers does that cover?', 'for_approval', null, 'en', [$outstanding, $applications]),
-    $case('how about Main branch?', 'borrowers_with_loans', 'main', 'en', [$outstanding, $covers]),
-    $case('How many borrowers does that cover?', 'borrowers'),
-    $case('Ilang borrowers ang sakop niyan?', 'borrowers_with_loans', null, 'tl', [$outstanding]),
-    $case('Pila ka borrowers ang sakop ana?', 'borrowers_with_loans', null, 'ceb', [$outstanding]),
+    $case('how about Main branch?', 'borrowers', 'main', 'en', [$outstanding, $covers]),
+    $case('How many borrowers does that cover?', null),
+    $case('How many borrowers does that cover?', null, null, 'en', [$inMain, $outstanding]),
+    $case('Ilang borrowers ang sakop niyan?', 'borrowers', null, 'tl', [$outstanding]),
+    $case('Pila ka borrowers ang sakop ana?', 'borrowers', null, 'ceb', [$outstanding]),
 
     // Near misses: the loans already out stay with their own topics.
     $core('How many active loans do we have?', 'loan_summary'),
