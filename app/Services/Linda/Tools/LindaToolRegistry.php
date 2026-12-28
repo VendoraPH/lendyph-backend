@@ -1,0 +1,106 @@
+<?php
+
+namespace App\Services\Linda\Tools;
+
+use App\Services\Linda\Answers\Answer;
+use App\Services\Linda\Answers\BranchPerformanceAnswer;
+use App\Services\Linda\Answers\CdaSummaryAnswer;
+use App\Services\Linda\Answers\CollectionEfficiencyAnswer;
+use App\Services\Linda\Answers\CollectionSummaryAnswer;
+use App\Services\Linda\Answers\CreditScoringSummaryAnswer;
+use App\Services\Linda\Answers\DisbursementSummaryAnswer;
+use App\Services\Linda\Answers\ExpenseSummaryAnswer;
+use App\Services\Linda\Answers\GeneralLendingSummaryAnswer;
+use App\Services\Linda\Answers\IncomeSummaryAnswer;
+use App\Services\Linda\Answers\LoanSummaryAnswer;
+use App\Services\Linda\Answers\MemberSummaryAnswer;
+use App\Services\Linda\Answers\OfficerPerformanceAnswer;
+use App\Services\Linda\Answers\OverdueAccountsAnswer;
+use App\Services\Linda\Answers\PaymentsAnswer;
+use App\Services\Linda\Answers\PortfolioSummaryAnswer;
+use App\Services\Linda\Answers\ReminderSummaryAnswer;
+use App\Services\Linda\Answers\SavingsSummaryAnswer;
+use App\Services\Linda\Answers\ShareCapitalSummaryAnswer;
+use App\Services\Linda\LindaIntent;
+
+/**
+ * Every tool Linda answers a topic with. A new one is its class, its line here
+ * and its LindaIntent case; LindaToolRegistryTest fails when one is missing.
+ *
+ * Lookups, how-to, open and unsupported questions are not tools: they have no
+ * figures of their own to describe (LindaPrompt::OTHER_INTENTS).
+ */
+final class LindaToolRegistry
+{
+    /**
+     * In the order an open question's facts pack reads its topics. The answer
+     * format lists those topics in this order too, so moving a line changes
+     * what the provider is sent.
+     *
+     * @var list<class-string<Answer>>
+     */
+    private const TOOLS = [
+        GeneralLendingSummaryAnswer::class,
+        CollectionSummaryAnswer::class,
+        PaymentsAnswer::class,
+        CollectionEfficiencyAnswer::class,
+        DisbursementSummaryAnswer::class,
+        LoanSummaryAnswer::class,
+        OverdueAccountsAnswer::class,
+        PortfolioSummaryAnswer::class,
+        BranchPerformanceAnswer::class,
+        OfficerPerformanceAnswer::class,
+        MemberSummaryAnswer::class,
+        IncomeSummaryAnswer::class,
+        ExpenseSummaryAnswer::class,
+        SavingsSummaryAnswer::class,
+        ShareCapitalSummaryAnswer::class,
+        CdaSummaryAnswer::class,
+        ReminderSummaryAnswer::class,
+        CreditScoringSummaryAnswer::class,
+    ];
+
+    /** @var array<string, class-string<Answer>>|null the classes by topic, built once: descriptions never change at runtime */
+    private static ?array $byTopic = null;
+
+    /** @return list<class-string<Answer>> */
+    public static function classes(): array
+    {
+        return self::TOOLS;
+    }
+
+    /** @return class-string<Answer>|null the class that answers $intent, or null when it isn't a tool's */
+    public static function classFor(LindaIntent $intent): ?string
+    {
+        if (self::$byTopic === null) {
+            $byTopic = [];
+            foreach (self::classes() as $class) {
+                $byTopic[$class::tool()->intent->value] = $class;
+            }
+
+            self::$byTopic = $byTopic;
+        }
+
+        return self::$byTopic[$intent->value] ?? null;
+    }
+
+    public static function tool(LindaIntent $intent): ?LindaTool
+    {
+        $class = self::classFor($intent);
+
+        return $class === null ? null : $class::tool();
+    }
+
+    /** @return list<LindaIntent> the topics an open question's facts pack may read, in order */
+    public static function openQuestionTopics(): array
+    {
+        $topics = [];
+        foreach (self::classes() as $class) {
+            if ($class::tool()->inOpenQuestions) {
+                $topics[] = $class::tool()->intent;
+            }
+        }
+
+        return $topics;
+    }
+}

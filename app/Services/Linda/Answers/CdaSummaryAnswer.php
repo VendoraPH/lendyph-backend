@@ -6,6 +6,7 @@ use App\Models\CdaOfficer;
 use App\Models\CdaReport;
 use App\Models\CdaReportingPeriod;
 use App\Models\User;
+use App\Services\BranchAccess;
 use App\Services\Cda\CdaAccess;
 use App\Services\Cda\Pesos\PesosAssessment;
 use App\Services\Cda\Pesos\PesosEngine;
@@ -21,6 +22,7 @@ use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaText;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
 
 /**
  * CDA questions, from the CDA screens' own code for the newest reporting
@@ -111,19 +113,18 @@ final class CdaSummaryAnswer extends Answer
         private readonly PesosAssessment $pesos,
     ) {}
 
-    public function intent(): LindaIntent
+    /** The permissions are CdaAccess::allows()'s two, which every CDA screen needs. */
+    public static function tool(): LindaTool
     {
-        return LindaIntent::CdaSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $this->access->allows($user, CdaAccess::VIEW);
-    }
-
-    protected function subject(): string
-    {
-        return 'CDA reports';
+        return new LindaTool(
+            intent: LindaIntent::CdaSummary,
+            module: 'cda',
+            permissions: [BranchAccess::VIEW_ALL, CdaAccess::VIEW],
+            subject: 'CDA reports',
+            promptLine: 'CDA (Cooperative Development Authority) reporting: the next deadline, readiness overall or for one report (CAPR, financial statements, social audit and the others), which reports are incomplete and why, officers missing required trainings, missing documents and the Enhanced PESOS rating. "When is the next CDA deadline?", "Are we ready for CAPR?", "Which officer trainings are missing?", "Handa na ba tayo sa CDA?", "Kanus-a ang sunod nga deadline sa CDA?"',
+            takesBranch: false,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

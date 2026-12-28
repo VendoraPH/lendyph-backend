@@ -167,7 +167,7 @@ final class FakeModel implements LindaModel, LindaWriter
     {
         $topics = [];
         foreach (self::RULES as [$intent, $keywords]) {
-            if (! in_array(LindaIntent::from($intent), LindaFacts::TOPICS, true)) {
+            if (! in_array(LindaIntent::from($intent), LindaFacts::topics(), true)) {
                 continue;
             }
 

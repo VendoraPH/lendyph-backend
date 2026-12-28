@@ -3,6 +3,8 @@
 namespace App\Services\Linda\Answers;
 
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -12,9 +14,16 @@ use Illuminate\Database\Eloquent\Builder;
  */
 final class BranchPerformanceAnswer extends PerformanceAnswer
 {
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::BranchPerformance;
+        return new LindaTool(
+            intent: LindaIntent::BranchPerformance,
+            module: 'reports',
+            permissions: ['reports:view'],
+            subject: 'performance figures',
+            promptLine: 'Comparing or ranking branches on loans: collections, releases, outstanding or past due. A branch ranking of savings is savings_summary. "Which branch collected the most?", "Ikumpara ang mga branch", "Unsang branch ang pinakadaghan og nakolekta?"',
+            period: LindaToolPeriod::ThisMonth,
+        );
     }
 
     protected function dimension(): string

@@ -9,6 +9,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\ReportService;
 
 /**
@@ -24,19 +26,17 @@ final class DisbursementSummaryAnswer extends Answer
 {
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::DisbursementSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'disbursement figures';
+        return new LindaTool(
+            intent: LindaIntent::DisbursementSummary,
+            module: 'loans',
+            permissions: ['reports:view'],
+            subject: 'disbursement figures',
+            promptLine: 'How much was released or disbursed as loans in a period. "How much did we release this week?", "Magkano ang nailabas noong isang buwan?", "Pila ang na-release niaging semana?"',
+            period: LindaToolPeriod::ThisMonth,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply
