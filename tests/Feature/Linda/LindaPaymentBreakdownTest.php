@@ -457,6 +457,26 @@ class LindaPaymentBreakdownTest extends LindaTopicTestCase
         }
     }
 
+    /** The collection questions the pack moves from the older answer, and the English one it leaves there. */
+    public function test_which_collection_questions_move_with_the_pack_on(): void
+    {
+        $user = $this->asker();
+
+        foreach ([
+            self::TOTAL => 'payment_breakdown',
+            'Magkano ang total collections ngayong buwan?' => 'payment_breakdown',
+            'Collections by day this month' => 'payment_breakdown',
+            'How much are the total collections this month?' => 'collection_summary',
+        ] as $question => $topic) {
+            config()->set('linda.packs', []);
+            $this->assertSame('collection_summary', $this->chat($user, $question)['intent'], $question);
+            config()->set('linda.packs', ['payments']);
+            $this->assertSame($topic, $this->chat($user, $question)['intent'], $question);
+        }
+
+        $this->assertSame([], $this->fake->requests);
+    }
+
     public function test_with_the_pack_off_each_question_is_answered_as_today(): void
     {
         config()->set('linda.packs', []);
