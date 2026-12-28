@@ -6,15 +6,20 @@ use App\Models\User;
 use App\Services\Linda\Answers\Answer;
 use App\Services\Linda\Answers\CollectionSummaryAnswer;
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\LindaMatcher;
 use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
+use App\Services\Linda\LindaText;
 use App\Services\Linda\Tools\LindaTool;
 use App\Services\Linda\Tools\LindaToolRegistry;
+use App\Services\Linda\Tools\Packs\LindaPacks;
 use App\Services\MenuVisibility\MenuModules;
 use Error;
+use Illuminate\Support\Arr;
 use ReflectionClass;
 use Spatie\Permission\Models\Permission;
+use Tests\Unit\Linda\Packs\SampleAnswer;
 
 /**
  * Every tool is whole: its class is registered, it has a LindaIntent case of
@@ -25,6 +30,15 @@ class LindaToolRegistryTest extends LindaTopicTestCase
 {
     /** The intents no tool answers: the lookups, how-to, open and unsupported questions. */
     private const NOT_TOOLS = ['loan_details', 'borrower_lookup', 'transaction_lookup', 'how_to', 'open_question', 'unsupported_question'];
+
+    /** The topics kept for the packs' tools: none has a tool while its pack is off. */
+    private const RESERVED = ['loan_applications', 'savings_maturities', 'payment_breakdown', 'loan_setting_changes'];
+
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config()->set('linda.packs', array_keys(app(LindaPacks::class)->all()));
+    }
 
     public function test_every_answer_class_is_a_registered_whole_tool(): void
     {
@@ -37,9 +51,17 @@ class LindaToolRegistryTest extends LindaTopicTestCase
 
     public function test_every_intent_is_a_tool_or_a_known_other_kind(): void
     {
+        config()->set('linda.packs', []);
         $withoutTool = array_values(array_filter(LindaIntent::cases(), fn (LindaIntent $intent) => LindaToolRegistry::classFor($intent) === null));
 
-        $this->assertEqualsCanonicalizing(self::NOT_TOOLS, array_map(fn (LindaIntent $intent) => $intent->value, $withoutTool));
+        $this->assertEqualsCanonicalizing([...self::NOT_TOOLS, ...self::RESERVED], array_map(fn (LindaIntent $intent) => $intent->value, $withoutTool));
+    }
+
+    public function test_every_pack_tool_answers_a_topic_kept_for_a_pack(): void
+    {
+        $topics = array_map(fn (LindaTool $tool) => $tool->intent->value, LindaToolRegistry::packTools());
+
+        $this->assertSame([], array_values(array_diff($topics, self::RESERVED)));
     }
 
     public function test_every_tool_has_its_hand_written_access_row(): void
@@ -61,6 +83,16 @@ class LindaToolRegistryTest extends LindaTopicTestCase
         $this->assertSame(['ToolWithUnknownNames names an unknown permission: loans:veiw', 'ToolWithUnknownNames names an unknown module: laons'], $broken(ToolWithUnknownNames::class));
         $this->assertSame(['ToolWithATakenCase shares collection_summary with CollectionSummaryAnswer'], $broken(ToolWithATakenCase::class));
         $this->assertSame(['ToolWithATakenCase is not registered'], self::problems([CollectionSummaryAnswer::class, ToolWithATakenCase::class], $registered));
+        $this->assertSame([], $broken(SampleAnswer::class));
+        $this->assertSame([
+            'ToolWithBrokenParts has a phrase that isn\'t cleaned text: Loan  Queue',
+            'ToolWithBrokenParts shares the phrase "collections" with the matcher',
+            'ToolWithBrokenParts has a phrase that names a period: applied last month',
+        ], $broken(ToolWithBrokenParts::class));
+        $this->assertSame(
+            ['ToolWithATakenPhrase shares the phrase "field visits" with SampleAnswer'],
+            self::problems([SampleAnswer::class, ToolWithATakenPhrase::class], [SampleAnswer::class, ToolWithATakenPhrase::class]),
+        );
     }
 
     public function test_a_tool_with_no_permission_opens_for_nobody(): void
@@ -98,6 +130,7 @@ class LindaToolRegistryTest extends LindaTopicTestCase
     {
         $problems = [];
         $owners = [];
+        $phraseOwners = self::matcherPhrases();
 
         foreach ($classes as $class) {
             $name = class_basename($class);
@@ -135,9 +168,44 @@ class LindaToolRegistryTest extends LindaTopicTestCase
             }
 
             $owners[$tool->intent->value] ??= $name;
+
+            foreach ($tool->phrases as $phrase) {
+                if ($phrase === '' || LindaText::clean($phrase) !== $phrase) {
+                    $problems[] = "{$name} has a phrase that isn't cleaned text: {$phrase}";
+                }
+            }
+
+            foreach ($tool->phrases as $phrase) {
+                if (isset($phraseOwners[$phrase])) {
+                    $problems[] = "{$name} shares the phrase \"{$phrase}\" with {$phraseOwners[$phrase]}";
+                }
+
+                $phraseOwners[$phrase] ??= $name;
+
+                // The period is taken out first, so such a phrase would never be found.
+                $period = LindaPeriod::extract($phrase);
+
+                if ($period['refused'] || $period['period'] !== null) {
+                    $problems[] = "{$name} has a phrase that names a period: {$phrase}";
+                }
+            }
         }
 
         return $problems;
+    }
+
+    /** @return array<string, string> every phrase and word in the matcher's own lists */
+    private static function matcherPhrases(): array
+    {
+        $phrases = [];
+
+        foreach ((new ReflectionClass(LindaMatcher::class))->getConstants() as $list) {
+            foreach (is_array($list) ? Arr::flatten($list) : [] as $phrase) {
+                $phrases[$phrase] = 'the matcher';
+            }
+        }
+
+        return $phrases;
     }
 }
 
@@ -154,6 +222,25 @@ final class ToolWithNoCase extends BrokenTool
     public static function tool(): LindaTool
     {
         return new LindaTool(constant(LindaIntent::class.'::NoSuchTopic'), 'loans', ['loans:view'], 'figures', 'A line.');
+    }
+}
+
+final class ToolWithBrokenParts extends BrokenTool
+{
+    public static function tool(): LindaTool
+    {
+        return new LindaTool(
+            LindaIntent::LoanApplications, 'loans', ['loans:view'], 'figures', 'A line.',
+            phrases: ['Loan  Queue', 'collections', 'applied last month'],
+        );
+    }
+}
+
+final class ToolWithATakenPhrase extends BrokenTool
+{
+    public static function tool(): LindaTool
+    {
+        return new LindaTool(LindaIntent::LoanApplications, 'loans', ['loans:view'], 'figures', 'A line.', phrases: ['field visits']);
     }
 }
 

@@ -6,6 +6,8 @@ use App\Services\Linda\LindaFacts;
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaText;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolRegistry;
 
 /**
  * The `fake` driver, for tests and local runs: it walks the model path with
@@ -127,7 +129,7 @@ final class FakeModel implements LindaModel, LindaWriter
         $clean = LindaText::clean($request->question);
         [$periodWords, $rest] = self::periodWords($clean);
         $intent = self::intent($clean);
-        $branch = self::branch($rest);
+        $branch = self::branch(self::withoutPhrases($rest, $intent === null ? null : LindaToolRegistry::tool($intent)));
         $followUp = false;
 
         if ($intent === null) {
@@ -141,6 +143,25 @@ final class FakeModel implements LindaModel, LindaWriter
         }
 
         return LindaUnderstanding::fromAnswer($intent, $periodWords, $branch, $followUp, $usage, $intent === LindaIntent::OpenQuestion ? self::topics($clean) : []);
+    }
+
+    /**
+     * The keyword rules, with each pack tool's own phrases right after the
+     * refusals and how-to, before the broader topics.
+     *
+     * @return list<array{string, list<string>}>
+     */
+    private static function rules(): array
+    {
+        $packs = array_map(fn (LindaTool $tool): array => [$tool->intent->value, $tool->phrases], LindaToolRegistry::packTools());
+
+        return [...array_slice(self::RULES, 0, 2), ...$packs, ...array_slice(self::RULES, 2)];
+    }
+
+    /** The question without a pack tool's own words, so none is read as a branch ("bisita sa field"). */
+    private static function withoutPhrases(string $clean, ?LindaTool $tool): string
+    {
+        return trim(array_reduce($tool->phrases ?? [], fn (string $rest, string $phrase): string => str_replace(" {$phrase} ", ' ', $rest), " {$clean} "));
     }
 
     public function write(#[\SensitiveParameter] LindaWriteRequest $request): LindaWriting
@@ -166,7 +187,7 @@ final class FakeModel implements LindaModel, LindaWriter
     private static function topics(string $clean): array
     {
         $topics = [];
-        foreach (self::RULES as [$intent, $keywords]) {
+        foreach (self::rules() as [$intent, $keywords]) {
             if (! in_array(LindaIntent::from($intent), LindaFacts::topics(), true)) {
                 continue;
             }
@@ -192,7 +213,7 @@ final class FakeModel implements LindaModel, LindaWriter
             }
         }
 
-        foreach (self::RULES as [$intent, $keywords]) {
+        foreach (self::rules() as [$intent, $keywords]) {
             foreach ($keywords as $keyword) {
                 if (preg_match('/(?<![\pL\pN])'.preg_quote($keyword, '/').'(?![\pL\pN])/u', $clean) === 1) {
                     return LindaIntent::from($intent);

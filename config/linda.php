@@ -20,6 +20,9 @@ return [
     // Round 3: a question no fixed topic covers may be written by the model
     // from a pack of summary figures (LindaFacts). Off by default.
     'open_questions' => filter_var(env('LINDA_OPEN_QUESTIONS', false), FILTER_VALIDATE_BOOL),
+    // The tool packs that are on (LindaPacks), comma-separated: loans, savings,
+    // payments, settings, guides. None by default; an unknown name does nothing.
+    'packs' => array_values(array_filter(array_map('trim', explode(',', strtolower((string) env('LINDA_PACKS', '')))))),
     'driver' => env('LINDA_DRIVER', 'none'),
     'model' => env('LINDA_MODEL', 'claude-haiku-5-5'),
     'anthropic' => [

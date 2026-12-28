@@ -4,6 +4,7 @@ namespace Tests\Feature\Linda;
 
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaWording;
+use App\Services\Linda\Tools\Packs\LindaPacks;
 use PHPUnit\Framework\Attributes\DataProvider;
 use Spatie\Permission\Models\Permission;
 
@@ -11,10 +12,17 @@ use Spatie\Permission\Models\Permission;
  * Who may ask about each topic, written out by hand: the permissions, the
  * refusal's words, the name the question log records and the menu module. The
  * table is typed here and not read from the code, so a change to a topic's
- * access can't pass unnoticed.
+ * access can't pass unnoticed. A pack's rows are in its own file,
+ * tests/Fixtures/linda/packs/<pack>.access.php, and every pack is on here.
  */
 class LindaTopicAccessTest extends LindaTopicTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config()->set('linda.packs', array_keys(app(LindaPacks::class)->all()));
+    }
+
     /**
      * Each topic: the sets of permissions that open it (holding any one whole
      * set is enough), its words in a refusal, its logged name and its module.
@@ -43,6 +51,10 @@ class LindaTopicAccessTest extends LindaTopicTestCase
             ['reminder_summary', [['reminders:view']], 'reminder figures', 'ReminderSummaryAnswer', 'loans.reminders'],
             ['credit_scoring_summary', [['credit_scoring:view']], 'credit scoring figures', 'CreditScoringSummaryAnswer', 'credit_scoring'],
         ];
+
+        foreach (glob(dirname(__DIR__, 2).'/Fixtures/linda/packs/*.access.php') ?: [] as $file) {
+            array_push($topics, ...require $file);
+        }
 
         return array_combine(array_column($topics, 0), $topics);
     }

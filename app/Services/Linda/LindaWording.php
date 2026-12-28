@@ -3,6 +3,8 @@
 namespace App\Services\Linda;
 
 use App\Services\Accounting\Money;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolRegistry;
 use Carbon\CarbonImmutable;
 
 /**
@@ -168,6 +170,15 @@ final class LindaWording
         return implode("\n", array_map(fn (string $question): string => '- '.$question, $shown));
     }
 
+    /** @return list<array{string, string}> the help words of each tool of a pack that is on, with its module */
+    private static function packHelp(): array
+    {
+        return array_values(array_map(
+            fn (LindaTool $tool): array => [(string) $tool->help, $tool->module],
+            array_filter(LindaToolRegistry::packTools(), fn (LindaTool $tool): bool => $tool->help !== null),
+        ));
+    }
+
     /**
      * What Linda can answer, never naming a module hidden in Menu Visibility.
      *
@@ -176,7 +187,7 @@ final class LindaWording
     public static function unmatched(array $hidden = []): string
     {
         $suggested = self::suggestions($hidden);
-        $topics = array_column(array_filter(self::ALSO_ANSWERS, fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
+        $topics = array_column(array_filter([...self::ALSO_ANSWERS, ...self::packHelp()], fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
         $lookups = array_values(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)));
 
         $also = [
@@ -258,7 +269,7 @@ final class LindaWording
      */
     public static function helpsWith(array $hidden = []): string
     {
-        $topics = array_column(array_filter(self::HELPS_WITH, fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
+        $topics = array_column(array_filter([...self::HELPS_WITH, ...self::packHelp()], fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
         $lookups = array_column(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)), 0);
 
         return 'I can help with '
