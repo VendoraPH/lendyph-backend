@@ -290,7 +290,7 @@ class CountFirstThrottleTest extends TestCase
         config()->set('linda.driver', 'none');
 
         $role = Role::create(['name' => 'linda_'.Str::lower(Str::random(10)), 'guard_name' => 'web']);
-        $role->givePermissionTo(['linda:use']);
+        $role->givePermissionTo(['linda:use', 'branches:view_all']);
         app(PermissionRegistrar::class)->forgetCachedPermissions();
         $user = User::factory()->inBranches(Branch::query()->orderBy('id')->firstOrFail())->create();
         $user->assignRole($role);

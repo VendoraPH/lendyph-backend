@@ -9,6 +9,7 @@ use App\Models\LoanProduct;
 use App\Models\Role;
 use App\Models\User;
 use App\Services\BranchAccess;
+use App\Services\Linda\LindaAssistant;
 use App\Services\LoanService;
 use Illuminate\Routing\Middleware\ThrottleRequests;
 use Tests\TestCase;
@@ -120,6 +121,20 @@ abstract class LindaAnswersTestCase extends TestCase
     protected function branchUser(array $permissions = ['reports:view', 'loans:view', 'borrowers:view']): User
     {
         return $this->userWith($permissions, $this->branch);
+    }
+
+    /**
+     * The assistant's own reply, without the route: for a user limited to some
+     * branches, whom the route refuses.
+     *
+     * @param  list<array<string, mixed>>  $history
+     * @return array<string, mixed>
+     */
+    protected function assistantReply(User $user, string $question, array $history = []): array
+    {
+        $this->actingAs($user);
+
+        return app(LindaAssistant::class)->ask($user, $question, $history)->toArray();
     }
 
     /**

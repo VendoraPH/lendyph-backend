@@ -39,7 +39,7 @@ class LindaExistingLoansHowToTest extends LindaAnswersTestCase
 
     public function test_it_answers_with_the_page_and_its_link(): void
     {
-        $staff = $this->branchUser(['linda:use', 'loans:view', 'existing_loans:view']);
+        $staff = $this->headOffice(['linda:use', 'loans:view', 'existing_loans:view']);
 
         foreach (['How do I register an existing loan?', 'Where are the existing loans?', 'Paano mag-add ng existing loan?', 'Unsaon pag-register og existing loan?'] as $question) {
             $reply = $this->chat($staff, $question);
@@ -54,7 +54,7 @@ class LindaExistingLoansHowToTest extends LindaAnswersTestCase
 
     public function test_a_caller_without_the_permission_is_refused(): void
     {
-        $reply = $this->chat($this->branchUser(['linda:use', 'loans:view']), 'How do I register an existing loan?');
+        $reply = $this->chat($this->headOffice(['linda:use', 'loans:view']), 'How do I register an existing loan?');
 
         $this->assertSame('Your role doesn\'t have access to that page. Please ask your administrator if you need it.', $reply['answer']);
         $this->assertSame([], $reply['links']);
@@ -62,7 +62,7 @@ class LindaExistingLoansHowToTest extends LindaAnswersTestCase
 
     public function test_switched_off_or_hidden_it_is_never_named_or_linked(): void
     {
-        $staff = $this->branchUser(['linda:use', 'loans:view', 'existing_loans:view']);
+        $staff = $this->headOffice(['linda:use', 'loans:view', 'existing_loans:view']);
 
         config()->set('existing_loans.enabled', false);
         $off = $this->chat($staff, 'How do I register an existing loan?');
