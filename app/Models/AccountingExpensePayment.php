@@ -21,6 +21,7 @@ use Illuminate\Database\Eloquent\Relations\BelongsTo;
  * @property string $date
  * @property int $amount
  * @property int $payment_account_id
+ * @property string|null $reference
  * @property int|null $journal_id
  * @property int|null $created_by
  */
@@ -36,6 +37,7 @@ class AccountingExpensePayment extends Model
         'date',
         'amount',
         'payment_account_id',
+        'reference',
         'journal_id',
         'created_by',
     ];

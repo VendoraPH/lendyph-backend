@@ -48,7 +48,7 @@ class RoleAndPermissionSeeder extends Seeder
         'accounting:view', 'accounting:reconcile', 'accounting:close', 'accounting:settings', 'accounting:allowance',
         'chart_of_accounts:view', 'chart_of_accounts:create', 'chart_of_accounts:update', 'chart_of_accounts:delete',
         'journals:view', 'journals:create', 'journals:post', 'journals:reverse',
-        'expenses:view', 'expenses:create', 'expenses:update', 'expenses:pay',
+        'expenses:view', 'expenses:create', 'expenses:update', 'expenses:pay', 'expenses:post',
         'cash_accounts:view', 'cash_accounts:transfer',
         BranchAccess::VIEW_ALL,
         'dashboard:view', 'reports:view', 'reports:export',
@@ -229,6 +229,7 @@ class RoleAndPermissionSeeder extends Seeder
             // 2026_09_18_210002_add_expense_payment_permission, which is what
             // grants it on the already-migrated deployments.
             'expenses:pay',
+            'expenses:post',
             'cash_accounts:view', 'cash_accounts:transfer',
             // Posting the allowance for credit losses. Its own permission, so a
             // bookkeeper can't post one: super_admin and admin (through

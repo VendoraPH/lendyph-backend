@@ -6,6 +6,7 @@ use App\Models\AccountingAccount;
 use App\Models\AccountingAccountMapping;
 use App\Models\AccountingAllowancePosting;
 use App\Models\AccountingExpense;
+use App\Models\AccountingExpenseCategory;
 use App\Models\AccountingExpensePayment;
 use App\Models\AccountingJournal;
 use App\Models\AccountingJournalLine;
@@ -173,6 +174,7 @@ class AuditLogModules
         AccountingAccount::class => 'accounting',
         AccountingAccountMapping::class => 'accounting',
         AccountingExpense::class => 'accounting',
+        AccountingExpenseCategory::class => 'accounting',
         AccountingExpensePayment::class => 'accounting',
         AccountingJournal::class => 'accounting',
         AccountingJournalLine::class => 'accounting',

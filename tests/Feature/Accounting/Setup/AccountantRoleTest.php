@@ -85,7 +85,7 @@ class AccountantRoleTest extends TestCase
             'accounting:view', 'accounting:reconcile', 'accounting:close', 'accounting:settings', 'accounting:allowance',
             'chart_of_accounts:view', 'chart_of_accounts:create', 'chart_of_accounts:update', 'chart_of_accounts:delete',
             'journals:view', 'journals:create', 'journals:post', 'journals:reverse',
-            'expenses:view', 'expenses:create', 'expenses:update', 'expenses:pay',
+            'expenses:view', 'expenses:create', 'expenses:update', 'expenses:pay', 'expenses:post',
             'cash_accounts:view', 'cash_accounts:transfer',
             'branches:view_all',
             'dashboard:view', 'reports:view', 'reports:export',
@@ -131,7 +131,7 @@ class AccountantRoleTest extends TestCase
         $this->assertTrue($role->is_active);
         $this->assertSame('Accountant', $role->display_name);
         $this->assertSame(self::DESCRIPTION, $role->description);
-        $this->assertSame($this->sorted(RoleAndPermissionSeeder::ACCOUNTANT_PERMISSIONS), $this->grants('accountant'));
+        $this->assertSame($this->grantedByTheMigration(), $this->grants('accountant'));
         $this->assertSame(0, DB::table('model_has_roles')->where('role_id', $role->id)->count());
 
         $rows = AuditLog::query()->where('id', '>', $before)->orderBy('id')->get();
@@ -154,7 +154,7 @@ class AccountantRoleTest extends TestCase
         $this->assertSame(Role::class, $created->auditable_type);
         $this->assertSame($role->id, (int) $created->auditable_id);
         $this->assertSame('accountant', $created->new_values['name']);
-        $this->assertSame($this->sorted(RoleAndPermissionSeeder::ACCOUNTANT_PERMISSIONS), $created->new_values['permissions']);
+        $this->assertSame($this->grantedByTheMigration(), $created->new_values['permissions']);
         $this->assertStringContainsString(self::MIGRATION, (string) $created->description);
     }
 
@@ -246,7 +246,7 @@ class AccountantRoleTest extends TestCase
             UniqueRoleDisplayName::normalise('  ACCOUNTANT '),
             UniqueRoleDisplayName::normalise($role->display_name),
         );
-        $this->assertSame($this->sorted(RoleAndPermissionSeeder::ACCOUNTANT_PERMISSIONS), $this->grants('accountant'));
+        $this->assertSame($this->grantedByTheMigration(), $this->grants('accountant'));
 
         $created = AuditLog::query()->where('id', '>', $before)->where('action', 'created')->where('auditable_id', $role->id)->sole();
         $this->assertNull($created->user_id);
@@ -380,6 +380,17 @@ class AccountantRoleTest extends TestCase
         }
 
         app(PermissionRegistrar::class)->forgetCachedPermissions();
+    }
+
+    /**
+     * What this migration gives the role: the seeder's list without
+     * `expenses:post`, which 2026_12_28_100200 adds (ExpensePostPermissionTest).
+     *
+     * @return list<string>
+     */
+    private function grantedByTheMigration(): array
+    {
+        return $this->sorted(array_diff(RoleAndPermissionSeeder::ACCOUNTANT_PERMISSIONS, ['expenses:post']));
     }
 
     /** @return list<string> */

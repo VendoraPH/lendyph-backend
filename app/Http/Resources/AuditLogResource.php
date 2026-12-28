@@ -126,6 +126,7 @@ class AuditLogResource extends JsonResource
         'AccountingAccountMapping' => 'Account mapping',
         'AccountingAllowancePosting' => 'Allowance for credit losses posting',
         'AccountingExpense' => 'Expense',
+        'AccountingExpenseCategory' => 'Expense category',
         'AccountingExpensePayment' => 'Expense payment',
         'AccountingOpeningBalance' => 'Opening balance',
         'AccountingYearClose' => 'Year-end close',

@@ -140,6 +140,23 @@ class LindaIncomeExpenseAnswerTest extends LindaTopicTestCase
         $this->assertStringContainsString('3 expenses were recorded across all branches, totalling ₱2,699.50: ₱1,500.00 paid and ₱1,199.50 still due.', $reply->answer);
     }
 
+    /** A draft isn't an expense yet and a voided one no longer is; one the opening balances hold still is. */
+    public function test_drafts_and_voided_expenses_count_in_no_expense_answer(): void
+    {
+        $row = ['date' => now()->toDateString(), 'branch_id' => $this->branch->id, 'amount' => 500000];
+        AccountingExpense::factory()->draft()->create($row);
+        AccountingExpense::factory()->draft()->create([...$row, 'payment_account_id' => $this->account('1010')]);
+        AccountingExpense::factory()->voided()->create($row);
+        AccountingExpense::factory()->inOpeningBalances()->create([...$row, 'amount' => 100000]);
+
+        $head = $this->headOffice(['expenses:view', 'accounting:view']);
+        $this->actingAs($head);
+        $reply = $this->ask($head, LindaIntent::ExpenseSummary);
+
+        $this->assertSame(['count' => 4, 'amount' => 369950, 'amount_paid' => 150000, 'amount_due' => 219950], $this->expenseTotals());
+        $this->assertStringContainsString('4 expenses were recorded across all branches, totalling ₱3,699.50: ₱1,500.00 paid and ₱2,199.50 still due.', $reply->answer);
+    }
+
     /**
      * A reversed payment doesn't count as paid, so its amount is still due in
      * the answer, as on the Expenses & Payables list (finish run round 5).

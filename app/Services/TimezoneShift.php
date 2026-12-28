@@ -152,7 +152,10 @@ class TimezoneShift
         // reporting periods, which is the accounting equivalent of moving a
         // payment to the wrong day.
         'accounting_expense_payments' => ['created_at', 'updated_at'],
-        'accounting_expenses' => ['created_at', 'updated_at'],
+        // `voided_at` and the categories came with the Expenses module, added
+        // 2026-12-28: only ever written in Manila time.
+        'accounting_expenses' => ['created_at', 'updated_at', 'voided_at'],
+        'accounting_expense_categories' => ['created_at', 'updated_at'],
         // Added 2026-11-09 with the opening balances screen (Phase 2), well
         // after the cutover completed (2026-08-06 on every deployment), so
         // neither table can hold a row written by the old UTC application.

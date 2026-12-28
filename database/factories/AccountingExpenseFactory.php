@@ -81,4 +81,22 @@ class AccountingExpenseFactory extends Factory
     {
         return $this->state(['due_date' => '2020-01-01', 'settlement_status' => 'unpaid']);
     }
+
+    /** Prepared and not recorded yet: in no figure. */
+    public function draft(): static
+    {
+        return $this->state(['state' => 'draft']);
+    }
+
+    /** Kept for the record; the opening balances already hold it. */
+    public function inOpeningBalances(): static
+    {
+        return $this->state(['state' => 'in_opening_balances']);
+    }
+
+    /** Taken back without a journal. */
+    public function voided(): static
+    {
+        return $this->state(['voided_at' => '2026-10-01 09:00:00', 'void_reason' => 'Entered twice']);
+    }
 }

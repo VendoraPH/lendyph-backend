@@ -49,6 +49,10 @@ final class FeatureSwitches
      * after the opening balances posts a journal. It ships off, because a site
      * needs its chart and finalised opening balances first.
      *
+     * expenses_module (LLMP-230): the Expenses module's screens and routes. It
+     * ships off, so Expenses & Payables works as it does without the module
+     * until a site turns it on.
+     *
      * @var array<string, array{label: string, ceiling: string|null, store: 'switch'|'vendor_usage', default?: bool}>
      */
     public const EDITABLE = [
@@ -64,6 +68,7 @@ final class FeatureSwitches
         'billing_amounts' => ['label' => 'Billing: share loan amounts', 'ceiling' => 'vendor_usage.enabled', 'store' => 'vendor_usage'],
         'member_valid_id_optional' => ['label' => 'Valid ID optional for new members', 'ceiling' => null, 'store' => 'switch', 'default' => false],
         'share_capital_import_journals' => ['label' => 'Imported share capital: post to the books', 'ceiling' => null, 'store' => 'switch', 'default' => false],
+        'expenses_module' => ['label' => 'Expenses module', 'ceiling' => null, 'store' => 'switch', 'default' => false],
     ];
 
     /** Each billing feature's column on the usage feed setting. */
