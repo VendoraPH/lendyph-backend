@@ -8,6 +8,7 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use App\Services\BranchAccess;
 use App\Services\Diagnostics\ErrorDigest;
+use App\Services\Linda\Guides\LindaAmla;
 use App\Services\Linda\Guides\LindaGuides;
 use App\Services\Linda\Model\LindaModelFactory;
 use App\Services\Linda\Model\LindaModelRequest;
@@ -39,7 +40,9 @@ use Throwable;
  *    A "How do I…" or "Where is…" question whose every word names a page in
  *    the menu is answered from the menu (LindaMenu), also on the server.
  *    While the `guides` pack is on, a question one of the guides covers
- *    (LindaGuides) gets its steps before the matcher is asked.
+ *    (LindaGuides) gets its steps before the matcher is asked. While the
+ *    `amla` pack is on, any question that speaks of AMLA ends before both, in
+ *    a fixed text (LindaAmla): it never reaches a lookup or the model.
  * 2. Right after a lookup turn ("Which member?"), a short reply (a record
  *    number, or a name) is that lookup's target (LindaLookup::reply()).
  * 3. With no match and the none driver, the reply lists what Linda can
@@ -117,6 +120,16 @@ final class LindaAssistant
             $log->source = LindaQuestion::SOURCE_MATCHER;
 
             return $this->finish($log, $started, new LindaReply(LindaIntent::HowTo->value, LindaWording::capabilities($this->visibility->hidden()), 'answered', answerFunction: 'LindaHelp'));
+        }
+
+        // AMLA comes before every lookup, figure and the model: such a question
+        // is answered from fixed texts, whoever or whatever it names.
+        $amla = app(LindaAmla::class)->answer($user, $question);
+
+        if ($amla !== null) {
+            $log->source = LindaQuestion::SOURCE_MATCHER;
+
+            return $this->finish($log, $started, $amla);
         }
 
         // A guide comes before the figures: "How do I release a loan?" asks for
