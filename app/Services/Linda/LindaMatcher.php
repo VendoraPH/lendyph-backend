@@ -356,20 +356,29 @@ final class LindaMatcher
             return null;
         }
 
-        // A question on a topic that takes coming periods is read with them;
-        // every other one is read as if there were none.
-        $match = LindaToolRegistry::futureTopics() === [] ? null : self::read($clean, $previous, true);
+        // Read again without the packs' phrases when they leave the question
+        // unread, so a pack that is on never takes away an answer from before.
+        foreach (LindaToolRegistry::packTools() === [] ? [true] : [true, false] as $packs) {
+            // A question on a topic that takes coming periods is read with them;
+            // every other one is read as if there were none.
+            $match = LindaToolRegistry::futureTopics() === [] ? null : self::read($clean, $previous, true, $packs);
 
-        if ($match?->intent->takesFuture() === true) {
-            return $match;
+            if ($match?->intent->takesFuture() === true) {
+                return $match;
+            }
+
+            $match = self::read($clean, $previous, false, $packs);
+
+            if ($match !== null) {
+                // Such a topic with dates it can't place ("matured in October") goes to the model.
+                return $match->intent->takesFuture() ? null : $match;
+            }
         }
 
-        $match = self::read($clean, $previous, false);
-
-        return $match?->intent->takesFuture() === true ? null : $match;
+        return null;
     }
 
-    private static function read(#[\SensitiveParameter] string $clean, ?LindaIntent $previous, bool $future): ?LindaMatch
+    private static function read(#[\SensitiveParameter] string $clean, ?LindaIntent $previous, bool $future, bool $packs): ?LindaMatch
     {
         $found = LindaPeriod::extract($clean, $future);
 
@@ -382,10 +391,10 @@ final class LindaMatcher
 
         [$words, $followUpPhrase] = self::takeFollowUpPhrase($words);
         $words = self::takeTrainingOfficers($words);
-        [$words, $performance] = self::takePerformance($words);
-        [$words, $branchName] = self::takeBranch($words);
+        [$words, $performance] = self::takePerformance($words, $packs);
+        [$words, $branchName] = self::takeBranch($words, $packs);
         $named = implode(' ', $words);
-        [$words, $subjects] = self::takeSubjects($words, $performance);
+        [$words, $subjects] = self::takeSubjects($words, $performance, $packs);
 
         $canFollow = $previous !== null && $previous !== LindaIntent::UnsupportedQuestion && ! $previous->isLookup();
         $topic = $subjects === [] && $canFollow ? $previous : (count($subjects) === 1 ? $subjects[0] : null);
@@ -512,7 +521,7 @@ final class LindaMatcher
      * @param  list<string>  $words
      * @return array{list<string>, list<LindaIntent>}
      */
-    private static function takePerformance(array $words): array
+    private static function takePerformance(array $words, bool $packs): array
     {
         $words = array_map(fn (string $word) => in_array($word, ['sanga', 'sangay'], true) ? 'branch' : $word, $words);
         $intents = [];
@@ -547,7 +556,7 @@ final class LindaMatcher
 
         foreach ($words as $at => $word) {
             $plural = $word === 'branches';
-            $ranked = $word === 'branch' && $ranks && ($at === 0 || ! self::isNameWord($words[$at - 1]));
+            $ranked = $word === 'branch' && $ranks && ($at === 0 || ! self::isNameWord($words[$at - 1], $packs));
 
             if ($plural || $ranked) {
                 unset($words[$at]);
@@ -573,7 +582,7 @@ final class LindaMatcher
      * @param  list<string>  $words
      * @return array{list<string>, ?string}
      */
-    private static function takeBranch(array $words): array
+    private static function takeBranch(array $words, bool $packs): array
     {
         $branchAt = array_search('branch', $words, true);
 
@@ -581,7 +590,7 @@ final class LindaMatcher
             // A ligature between the name and "branch": "Main nga branch", "Main na branch".
             $nameEnd = $branchAt > 0 && in_array($words[$branchAt - 1], ['nga', 'na', 'ng'], true) ? $branchAt - 1 : $branchAt;
             $start = $nameEnd;
-            while ($start > 0 && $nameEnd - $start < self::MAX_BRANCH_WORDS && self::isNameWord($words[$start - 1])) {
+            while ($start > 0 && $nameEnd - $start < self::MAX_BRANCH_WORDS && self::isNameWord($words[$start - 1], $packs)) {
                 $start--;
             }
 
@@ -597,7 +606,7 @@ final class LindaMatcher
                 $at++;
             }
             $end = $at;
-            while ($end < count($words) && $end - $at < self::MAX_BRANCH_WORDS && self::isNameWord($words[$end])) {
+            while ($end < count($words) && $end - $at < self::MAX_BRANCH_WORDS && self::isNameWord($words[$end], $packs)) {
                 $end++;
             }
 
@@ -618,7 +627,7 @@ final class LindaMatcher
             }
 
             $end = $at + 1;
-            while ($end < count($words) && $end - $at - 1 < self::MAX_BRANCH_WORDS && self::isNameWord($words[$end])) {
+            while ($end < count($words) && $end - $at - 1 < self::MAX_BRANCH_WORDS && self::isNameWord($words[$end], $packs)) {
                 $end++;
             }
 
@@ -709,7 +718,7 @@ final class LindaMatcher
      * @param  list<LindaIntent>  $performance  the performance subjects already taken
      * @return array{list<string>, list<LindaIntent>}
      */
-    private static function takeSubjects(array $words, array $performance = []): array
+    private static function takeSubjects(array $words, array $performance, bool $packs): array
     {
         $phrases = [];
         foreach ([self::SUBJECTS, self::WEAK_SUBJECTS] as $weak => $subjects) {
@@ -719,7 +728,7 @@ final class LindaMatcher
                 }
             }
         }
-        $packPhrases = self::packPhrases();
+        $packPhrases = $packs ? self::packPhrases() : [];
         $phrases += array_map(fn (string $intent): array => [$intent, false], $packPhrases);
         uksort($phrases, fn (string $a, string $b) => substr_count($b, ' ') <=> substr_count($a, ' ') ?: strlen($b) <=> strlen($a));
 
@@ -788,7 +797,7 @@ final class LindaMatcher
      * otherwise know, and never a period's word ("in Q3 2026", "sa quarter"),
      * so a period Linda can't read is never repeated back as a branch.
      */
-    private static function isNameWord(string $word): bool
+    private static function isNameWord(string $word, bool $packs): bool
     {
         if (in_array($word, self::FILLERS, true) || in_array($word, self::BRANCH_WORDS, true) || in_array($word, self::RANKING_WORDS, true)) {
             return false;
@@ -824,7 +833,7 @@ final class LindaMatcher
             }
         }
 
-        foreach (LindaToolRegistry::packTools() as $tool) {
+        foreach ($packs ? LindaToolRegistry::packTools() : [] as $tool) {
             foreach ([...$tool->phrases, ...$tool->choicePhrases()] as $phrase) {
                 if (in_array($word, explode(' ', $phrase), true)) {
                     return false;
