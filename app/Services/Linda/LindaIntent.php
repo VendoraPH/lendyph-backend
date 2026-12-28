@@ -85,6 +85,12 @@ enum LindaIntent: string
         return $intent?->isReserved() === true ? null : $intent;
     }
 
+    /** Whether its tool answers periods still to come (LindaTool::$takesFuture). */
+    public function takesFuture(): bool
+    {
+        return LindaToolRegistry::tool($this)?->takesFuture === true;
+    }
+
     /**
      * Whether a question of this kind is read for a period at all. Overdue
      * accounts, active loans and the portfolio are as of today, so any period words a

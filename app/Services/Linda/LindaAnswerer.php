@@ -44,8 +44,9 @@ final class LindaAnswerer
 
     /**
      * @param  ?string  $question  the question as typed, read only to rank or name rows (performance); never stored
+     * @param  ?string  $choice  one of the tool's own choices (LindaTool::$choices); anything else is dropped
      */
-    public function answer(User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] ?string $question = null): LindaReply
+    public function answer(User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] ?string $question = null, ?string $choice = null): LindaReply
     {
         if ($intent === LindaIntent::UnsupportedQuestion || $intent->isReserved()) {
             return $this->unsupported();
@@ -96,10 +97,10 @@ final class LindaAnswerer
         }
 
         if ($period === null && $intent->defaultsToThisMonth()) {
-            $period = LindaPeriod::named('this_month');
+            $period = LindaPeriod::named('this_month', $intent->takesFuture());
         }
 
-        return $answer->build($user, $scope, $period, $question);
+        return $answer->choose($choice)->build($user, $scope, $period, $question);
     }
 
     /**
@@ -201,10 +202,10 @@ final class LindaAnswerer
         return new LindaReply(($intent ?? LindaIntent::UnsupportedQuestion)->value, LindaWording::unclearPeriod(), 'unclear_period');
     }
 
-    /** @param  string  $reason  LindaPeriod::REFUSED_FUTURE, REFUSED_TOO_LONG or REFUSED_INVALID */
+    /** @param  string  $reason  one of LindaPeriod::REFUSED_* */
     public function periodRefused(string $reason, ?LindaIntent $intent = null): LindaReply
     {
-        return new LindaReply(($intent ?? LindaIntent::UnsupportedQuestion)->value, LindaWording::periodRefused($reason), 'period_refused');
+        return new LindaReply(($intent ?? LindaIntent::UnsupportedQuestion)->value, LindaWording::periodRefused($reason, $intent?->takesFuture() === true), 'period_refused');
     }
 
     public function unsupported(): LindaReply

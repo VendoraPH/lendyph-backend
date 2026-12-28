@@ -77,6 +77,29 @@ final class LindaToolRegistry
         return array_map(fn (string $class): LindaTool => $class::tool(), self::packClasses());
     }
 
+    /** @return list<string> the topics that take a period still to come */
+    public static function futureTopics(): array
+    {
+        return array_values(array_map(
+            fn (LindaTool $tool): string => $tool->intent->value,
+            array_filter(self::packTools(), fn (LindaTool $tool): bool => $tool->takesFuture),
+        ));
+    }
+
+    /** @return array<string, list<string>> the choices of each topic that has some */
+    public static function choices(): array
+    {
+        $choices = [];
+        foreach (self::packTools() as $tool) {
+            if ($tool->choices !== []) {
+                // PHP keeps a key of digits as a number; the answer format takes text.
+                $choices[$tool->intent->value] = array_map(strval(...), array_keys($tool->choices));
+            }
+        }
+
+        return $choices;
+    }
+
     /** @return class-string<Answer>|null the class that answers $intent, or null when it isn't a tool's */
     public static function classFor(LindaIntent $intent): ?string
     {

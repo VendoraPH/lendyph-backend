@@ -23,6 +23,7 @@ use Anthropic\Messages\TextBlock;
 use Anthropic\RequestOptions;
 use App\Services\Diagnostics\ErrorDigest;
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\Tools\LindaToolRegistry;
 use Exception;
 use GuzzleHttp\Client as GuzzleClient;
 use GuzzleHttp\Exception\ConnectTimeoutException;
@@ -356,7 +357,7 @@ final class AnthropicModel implements LindaModel, LindaWriter
             throw new LindaModelUnavailable('bad_output', $usage);
         }
 
-        return LindaUnderstanding::fromAnswer($answer['intent'], $answer['period'], $answer['branch'], $answer['follow_up'], $usage, $answer['topics']);
+        return LindaUnderstanding::fromAnswer($answer['intent'], $answer['period'], $answer['branch'], $answer['follow_up'], $usage, $answer['topics'], $answer['choice']);
     }
 
     /** Whether ANTHROPIC_CUSTOM_HEADERS is set anywhere the SDK or PHP reads it. */
@@ -395,7 +396,7 @@ final class AnthropicModel implements LindaModel, LindaWriter
     /**
      * The model's JSON, checked against the schema.
      *
-     * @return array{intent: LindaIntent, period: ?string, branch: ?string, follow_up: bool, topics: list<mixed>}
+     * @return array{intent: LindaIntent, period: ?string, branch: ?string, follow_up: bool, topics: list<mixed>, choice: ?string}
      *
      * @throws LindaModelUnavailable
      */
@@ -410,6 +411,8 @@ final class AnthropicModel implements LindaModel, LindaWriter
         $keys = ['intent', 'period', 'branch', 'follow_up'];
         // While open questions are on, the schema adds the topics an open question needs.
         $allowed = LindaIntent::openQuestionsOn() ? [...$keys, 'topics'] : $keys;
+        // While a pack's tool with choices is on, it adds the choice.
+        $allowed = LindaToolRegistry::choices() === [] ? $allowed : [...$allowed, 'choice'];
 
         if (! is_array($data) || array_is_list($data) || array_diff(array_keys($data), $allowed) !== [] || array_diff($keys, array_keys($data)) !== []) {
             throw new LindaModelUnavailable('bad_output');
@@ -437,7 +440,9 @@ final class AnthropicModel implements LindaModel, LindaWriter
             throw new LindaModelUnavailable('bad_output');
         }
 
-        return ['intent' => $intent, 'period' => $data['period'], 'branch' => $data['branch'], 'follow_up' => $data['follow_up'], 'topics' => $topics];
+        $choice = $data['choice'] ?? null;
+
+        return ['intent' => $intent, 'period' => $data['period'], 'branch' => $data['branch'], 'follow_up' => $data['follow_up'], 'topics' => $topics, 'choice' => is_string($choice) ? $choice : null];
     }
 
     /**

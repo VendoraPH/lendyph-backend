@@ -5,6 +5,7 @@ namespace Tests\Unit\Linda;
 use App\Services\Linda\LindaFollowUp;
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaPeriod;
+use Tests\Unit\Linda\Packs\WithSamplePack;
 
 /**
  * What a follow-up keeps from the conversation (money review M1): it walks
@@ -15,6 +16,8 @@ use App\Services\Linda\LindaPeriod;
  */
 class LindaFollowUpTest extends LindaTestCase
 {
+    use WithSamplePack;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -104,5 +107,51 @@ class LindaFollowUpTest extends LindaTestCase
         ]);
 
         $this->assertSame('this_month', $period?->key);
+    }
+
+    public function test_a_follow_up_on_a_past_only_topic_never_reads_the_future(): void
+    {
+        $this->samplePack();
+
+        foreach ([
+            // The matcher reads this one as the sample topic, whose period may be to come.
+            'field visits next month' => ['2026-11-01', '2026-11-16'],
+            'field visits in December' => ['2025-12-01', '2025-12-31'],
+            // The matcher can't read these: only their period words are used.
+            'What will the cooperative take in next month?' => ['2026-11-01', '2026-11-16'],
+            'What will the cooperative take in during December?' => ['2025-12-01', '2025-12-31'],
+        ] as $question => $dates) {
+            [$period] = LindaFollowUp::carry(LindaIntent::CollectionSummary, null, 'main', true, [
+                ['question' => $question, 'intent' => 'collection_summary'],
+            ]);
+
+            $this->assertSame($dates, [$period?->from->toDateString(), $period?->to->toDateString()], $question);
+        }
+    }
+
+    public function test_a_follow_up_on_a_topic_that_takes_the_future_keeps_it_and_defaults_to_the_whole_month(): void
+    {
+        $this->samplePack();
+
+        foreach (['field visits next month' => '2026-12-31', 'field visits' => '2026-11-30', 'Anything about field visits soonest?' => '2026-11-30'] as $question => $to) {
+            [$period] = LindaFollowUp::carry(LindaIntent::SavingsMaturities, null, 'main', true, [
+                ['question' => $question, 'intent' => 'savings_maturities'],
+            ]);
+
+            $this->assertSame($to, $period?->to->toDateString(), $question);
+        }
+    }
+
+    public function test_a_choice_is_never_carried_over_a_change_of_subject(): void
+    {
+        $this->samplePack();
+        $asked = ['question' => 'field visits by method next month', 'intent' => 'savings_maturities'];
+
+        $this->assertSame('method', LindaFollowUp::carry(LindaIntent::SavingsMaturities, null, 'main', true, [$asked])[2]);
+        $this->assertNull(LindaFollowUp::carry(LindaIntent::SavingsMaturities, null, 'main', true, [
+            $asked,
+            ['question' => 'how about collections?', 'intent' => 'collection_summary'],
+        ])[2]);
+        $this->assertNull(LindaFollowUp::carry(LindaIntent::CollectionSummary, null, 'main', true, [$asked])[2]);
     }
 }

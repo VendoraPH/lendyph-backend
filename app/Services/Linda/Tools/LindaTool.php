@@ -23,6 +23,8 @@ final readonly class LindaTool
      * @param  bool  $inOpenQuestions  whether an open question's facts pack may read its summary figures
      * @param  list<string>  $phrases  a pack tool's question phrases for the free matcher, in cleaned text (LindaText::clean()); the longest one found wins, and no two tools share one
      * @param  ?string  $help  a pack tool's words in the help lists ("loan applications"), shown while its pack is on and its module isn't hidden
+     * @param  bool  $takesFuture  it answers periods still to come too: this week, month, quarter and year then run to their ends, and a month or date with no year is the next one
+     * @param  array<string, list<string>>  $choices  the closed list a question may pick one of, each with its phrases (['date' => ['by date']]); build() reads it as $this->choice
      */
     public function __construct(
         public LindaIntent $intent,
@@ -36,5 +38,32 @@ final readonly class LindaTool
         public bool $inOpenQuestions = false,
         public array $phrases = [],
         public ?string $help = null,
+        public bool $takesFuture = false,
+        public array $choices = [],
     ) {}
+
+    /** $value as one of the tool's own choices, or null: nothing outside the list is ever used. */
+    public function choice(?string $value): ?string
+    {
+        $value = strtolower(trim((string) $value));
+
+        return isset($this->choices[$value]) ? $value : null;
+    }
+
+    /** The one choice a cleaned question names; null when it names none, or more than one. */
+    public function choiceIn(#[\SensitiveParameter] string $clean): ?string
+    {
+        $named = array_keys(array_filter(
+            $this->choices,
+            fn (array $phrases): bool => array_any($phrases, fn (string $phrase): bool => str_contains(" {$clean} ", " {$phrase} ")),
+        ));
+
+        return count($named) === 1 ? $named[0] : null;
+    }
+
+    /** @return list<string> the phrases of every choice */
+    public function choicePhrases(): array
+    {
+        return array_merge(...array_values($this->choices));
+    }
 }

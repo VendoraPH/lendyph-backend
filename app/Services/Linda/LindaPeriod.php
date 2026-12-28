@@ -19,6 +19,13 @@ use InvalidArgumentException;
  * period that hasn't started, an impossible date and a span over 10 years
  * are refused.
  *
+ * With $future on (a tool that says so, LindaTool::$takesFuture) it also
+ * reads the periods still to come, up to one year ahead: "next month", "in
+ * the next 30 days", a coming month or date. The current week, month,
+ * quarter and year then run to their ends, "by March" runs from today to that
+ * month's end, and one with no year is the next that hasn't ended, unless a
+ * word says it has passed. Off, nothing of this is read.
+ *
  * Every "today" is the Manila date (`config('app.timezone')`), never UTC's.
  */
 final class LindaPeriod
@@ -37,6 +44,26 @@ final class LindaPeriod
 
     /** Why a period is refused: an impossible date, or an end before the start. */
     public const REFUSED_INVALID = 'invalid';
+
+    /** Why a coming period is refused: it ends more than one year ahead. */
+    public const REFUSED_TOO_FAR = 'too_far';
+
+    /** The most days "in the next N days" may ask for. */
+    private const MAX_NEXT_DAYS = 366;
+
+    /**
+     * Phrases for each period still to come, in cleaned text, read only with
+     * $future on. A leading "sa" goes with them.
+     *
+     * @var array<string, list<string>>
+     */
+    private const NEXT_PHRASES = [
+        'tomorrow' => ['tomorrow', 'bukas', 'ugma'],
+        'next_week' => ['next week', 'susunod na linggo', 'susunod na week', 'sunod nga semana', 'sunod semana', 'sunod nga simana', 'sunod simana', 'sunod week'],
+        'next_month' => ['next month', 'susunod na buwan', 'susunod na month', 'sunod nga bulan', 'sunod bulan', 'sunod month'],
+        'next_quarter' => ['next quarter', 'susunod na quarter', 'sunod nga quarter', 'sunod quarter'],
+        'next_year' => ['next year', 'susunod na taon', 'susunod na year', 'sunod nga tuig', 'sunod tuig', 'sunod year'],
+    ];
 
     /**
      * Phrases for each named period, in cleaned text (LindaText::clean()):
@@ -125,6 +152,9 @@ final class LindaPeriod
         'araw', 'linggo', 'buwan', 'taon', 'adlaw', 'semana', 'simana', 'bulan', 'tuig',
     ];
 
+    /** Words that say a period has passed, so with $future on its month is never read as the next one. */
+    private const PAST_WORDS = ['matured', 'last', 'did', 'was', 'were', 'noong', 'nung', 'niadtong', 'sadtong'];
+
     private function __construct(
         public readonly CarbonImmutable $from,
         public readonly CarbonImmutable $to,
@@ -145,15 +175,15 @@ final class LindaPeriod
     }
 
     /**
-     * A named period, as of today.
+     * A named period, as of today; with $future, a self::NEXT_PHRASES key too.
      *
-     * @throws InvalidArgumentException for a key not in self::KEYS
+     * @throws InvalidArgumentException for a key it doesn't know
      */
-    public static function named(string $key): self
+    public static function named(string $key, bool $future = false): self
     {
         $today = self::today();
 
-        [$from, $to] = match ($key) {
+        [$from, $to] = ($future ? self::coming($key, $today) : null) ?? match ($key) {
             'today' => [$today, $today],
             'yesterday' => [$today->subDay(), $today->subDay()],
             'this_week' => [$today->startOfWeek(CarbonInterface::MONDAY), $today],
@@ -176,6 +206,45 @@ final class LindaPeriod
     }
 
     /**
+     * The periods $future reads differently: the coming ones, and the current
+     * ones to their ends.
+     *
+     * @return array{CarbonImmutable, CarbonImmutable}|null
+     */
+    private static function coming(string $key, CarbonImmutable $today): ?array
+    {
+        $week = $today->startOfWeek(CarbonInterface::MONDAY);
+        $month = $today->startOfMonth();
+        $quarter = $today->startOfQuarter();
+        $year = $today->startOfYear();
+
+        return match ($key) {
+            'tomorrow' => [$today->addDay(), $today->addDay()],
+            'this_week' => [$week, $week->addDays(6)],
+            'next_week' => [$week->addDays(7), $week->addDays(13)],
+            'this_month' => [$month, $month->addMonth()->subDay()],
+            'next_month' => [$month->addMonth(), $month->addMonths(2)->subDay()],
+            'this_quarter' => [$quarter, $quarter->addMonths(3)->subDay()],
+            'next_quarter' => [$quarter->addMonths(3), $quarter->addMonths(6)->subDay()],
+            'this_year' => [$year, $year->addYear()->subDay()],
+            'next_year' => [$year->addYear(), $year->addYears(2)->subDay()],
+            default => null,
+        };
+    }
+
+    /** "In the next N days": today and the N days after it. */
+    private static function nextDays(int $days): self|string
+    {
+        if ($days < 1 || $days > self::MAX_NEXT_DAYS) {
+            return $days < 1 ? self::REFUSED_INVALID : self::REFUSED_TOO_FAR;
+        }
+
+        $today = self::today();
+
+        return new self($today, $today->addDays($days), self::label($today, $today->addDays($days)));
+    }
+
+    /**
      * The period between two calendar dates, both inclusive. Only the dates
      * are read, not the times or timezones they carry.
      *
@@ -195,9 +264,9 @@ final class LindaPeriod
      * or null when the text is anything more or less than one period, or the
      * period is refused.
      */
-    public static function parse(string $text): ?self
+    public static function parse(string $text, bool $future = false): ?self
     {
-        $found = self::extract(LindaText::clean($text));
+        $found = self::extract(LindaText::clean($text), $future);
 
         return $found['rest'] === '' && ! $found['refused'] ? $found['period'] : null;
     }
@@ -206,9 +275,9 @@ final class LindaPeriod
      * Why the period a whole text names is refused (self::REFUSED_*), or null
      * when the text names no period, more than one, or one that is accepted.
      */
-    public static function refusal(string $text): ?string
+    public static function refusal(string $text, bool $future = false): ?string
     {
-        $found = self::extract(LindaText::clean($text));
+        $found = self::extract(LindaText::clean($text), $future);
 
         return $found['rest'] === '' ? $found['reason'] : null;
     }
@@ -219,13 +288,15 @@ final class LindaPeriod
      * `rest` is the question with the period's words taken out. `refused` is
      * true when the question names a period that can't be answered (not
      * started yet, impossible, or over 10 years); `period` is then null and
-     * `reason` says why (self::REFUSED_*).
+     * `reason` says why (self::REFUSED_*). With $future, a month or date with
+     * no year beside a word for the past is refused with no reason, and `rest`
+     * keeps its words: which year is meant can't be told.
      *
      * @return array{period: ?self, rest: string, refused: bool, reason: ?string}
      */
-    public static function extract(string $clean): array
+    public static function extract(string $clean, bool $future = false): array
     {
-        foreach (self::patterns() as [$pattern, $resolve]) {
+        foreach (self::patterns($future) as [$pattern, $resolve]) {
             if (preg_match($pattern, $clean, $found, PREG_OFFSET_CAPTURE) !== 1) {
                 continue;
             }
@@ -238,6 +309,11 @@ final class LindaPeriod
             }
 
             $rest = trim(preg_replace('/\s+/', ' ', substr_replace($clean, ' ', $found[0][1], strlen($found[0][0]))) ?? '');
+
+            if ($future && self::namesNoYear($groups) && array_intersect(self::PAST_WORDS, LindaText::words($clean)) !== []) {
+                return ['period' => null, 'rest' => $clean, 'refused' => true, 'reason' => null];
+            }
+
             $period = $resolve($groups);
 
             return $period instanceof self
@@ -246,6 +322,16 @@ final class LindaPeriod
         }
 
         return ['period' => null, 'rest' => $clean, 'refused' => false, 'reason' => null];
+    }
+
+    /**
+     * Whether a pattern's groups are a month, date or quarter with no year.
+     *
+     * @param  array<string, string>  $groups
+     */
+    private static function namesNoYear(array $groups): bool
+    {
+        return array_intersect_key($groups, array_flip(['y', 'y0', 'y1', 'y2', 'iso1', 'named', 'n1', 'n2', 'n3'])) === [];
     }
 
     /**
@@ -280,7 +366,7 @@ final class LindaPeriod
      *
      * @return list<array{string, callable(array<string, string>): (self|string)}>
      */
-    private static function patterns(): array
+    private static function patterns(bool $future): array
     {
         $month = '(?:'.implode('|', array_keys(self::MONTHS)).'|may)';
         $bareMonth = '(?:'.implode('|', array_keys(self::MONTHS)).')';
@@ -294,7 +380,7 @@ final class LindaPeriod
 
         $range = fn (array $g): self|string => self::rangeOrNull($g, fn () => self::range(
             self::monthNumber($g['m1'] ?? $g['m2']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null,
-            self::monthNumber($g['m2'] ?? $g['m1']), (int) $g['d2'], isset($g['y2']) ? (int) $g['y2'] : null,
+            self::monthNumber($g['m2'] ?? $g['m1']), (int) $g['d2'], isset($g['y2']) ? (int) $g['y2'] : null, $future,
         ));
 
         // A quarter: "q3", "q3 2026", "2026 q3", "quarter 3", "third quarter
@@ -305,21 +391,26 @@ final class LindaPeriod
         $ofYear = "(?:\s+(?:of\s+|ng\s+|sa\s+|in\s+)?(?:(?:the\s+)?year\s+|taong\s+|tuig\s+)?(?<y>{$year}))?";
         $quarter = fn (array $g): self|string => self::quarter(
             (int) ($g['qa'] ?? $g['qb'] ?? $g['qc'] ?? $ordinals[$g['ord']]),
-            isset($g['y0']) || isset($g['y']) ? (int) ($g['y0'] ?? $g['y']) : null,
+            isset($g['y0']) || isset($g['y']) ? (int) ($g['y0'] ?? $g['y']) : null, $future,
         );
 
         $named = [];
-        foreach (self::NAMED_PHRASES as $key => $phrases) {
+        foreach ($future ? self::NAMED_PHRASES + self::NEXT_PHRASES : self::NAMED_PHRASES as $key => $phrases) {
             foreach ($phrases as $phrase) {
                 $named[$phrase] = $key;
             }
         }
         uksort($named, fn (string $a, string $b) => strlen($b) <=> strlen($a));
+        $sa = $future ? '(?:sa\s+)?' : '';
 
         return [
+            ...($future ? [[
+                $edge('(?:(?:(?:in|within|over|for)\s+)?(?:the\s+)?next\s+(?<n1>\d+)\s+days?|(?:sa\s+)?(?:susunod\s+na\s+(?<n2>\d+)\s+(?:na\s+)?araw|sunod\s+(?:nga\s+)?(?<n3>\d+)\s+(?:ka\s+)?adlaw))'),
+                fn (array $g): self|string => self::nextDays((int) ($g['n1'] ?? $g['n2'] ?? $g['n3'])),
+            ]] : []),
             [
                 $edge($from."(?<iso1>{$iso}){$to}(?<iso2>{$iso})"),
-                fn (array $g): self|string => self::rangeOrNull($g, fn () => self::isoRange($g['iso1'], $g['iso2'])),
+                fn (array $g): self|string => self::rangeOrNull($g, fn () => self::isoRange($g['iso1'], $g['iso2'], $future)),
             ],
             [
                 $edge($from."(?<m1>{$month})\s+(?<d1>{$day})(?:\s+(?<y1>{$year}))?{$to}(?:(?<m2>{$month})\s+)?(?<d2>{$day})(?:\s+(?<y2>{$year}))?"),
@@ -331,31 +422,37 @@ final class LindaPeriod
             ],
             [
                 $edge("{$on}(?<iso1>{$iso})"),
-                fn (array $g): self|string => self::isoRange($g['iso1'], $g['iso1']),
+                fn (array $g): self|string => self::isoRange($g['iso1'], $g['iso1'], $future),
             ],
             [
                 $edge("{$on}(?<m1>{$month})\s+(?<d1>{$day})(?:\s+(?<y1>{$year}))?"),
-                fn (array $g): self|string => self::singleDay(self::monthNumber($g['m1']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null),
+                fn (array $g): self|string => self::singleDay(self::monthNumber($g['m1']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null, $future),
             ],
             [
                 $edge("{$on}(?<d1>{$day})\s+(?<m1>{$month})(?:\s+(?<y1>{$year}))?"),
-                fn (array $g): self|string => self::singleDay(self::monthNumber($g['m1']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null),
+                fn (array $g): self|string => self::singleDay(self::monthNumber($g['m1']), (int) $g['d1'], isset($g['y1']) ? (int) $g['y1'] : null, $future),
             ],
+            // "By March 5" is that day, read above; "by March" runs to its end.
+            ...($future ? [[
+                $edge("by\s+(?<m1>{$month})(?:\s+(?<y1>{$year}))?"),
+                fn (array $g): self|string => self::byMonth(self::monthNumber($g['m1']), isset($g['y1']) ? (int) $g['y1'] : null),
+            ]] : []),
             [
                 $edge("(?<m1>{$month})\s+(?<y1>{$year})"),
-                fn (array $g): self|string => self::month(self::monthNumber($g['m1']), (int) $g['y1']),
+                fn (array $g): self|string => self::month(self::monthNumber($g['m1']), (int) $g['y1'], $future),
             ],
             [
                 $edge("{$on}(?:(?<y0>{$year})\s+q(?<qa>[1-4])|(?:the\s+)?(?:q(?<qb>[1-4])|quarter\s+(?<qc>[1-4])|(?<ord>{$ordinal})\s+quarter){$ofYear})"),
                 $quarter,
             ],
             [
-                $edge('(?<named>'.implode('|', array_map(fn (string $phrase) => preg_quote($phrase, '/'), array_keys($named))).')'),
-                fn (array $g): self|string => self::named($named[$g['named']]),
+                $edge($sa.'(?<named>'.implode('|', array_map(fn (string $phrase) => preg_quote($phrase, '/'), array_keys($named))).')'),
+                // "Month to date" ends today, whatever $future.
+                fn (array $g): self|string => self::named($named[$g['named']], $future && preg_match('/to date$|^ytd$/', $g['named']) !== 1),
             ],
             [
                 $edge("(?:(?:in|noong|nung|during|niadtong)\s+(?<m1>may)|(?<m2>{$bareMonth}))"),
-                fn (array $g): self|string => self::month(self::monthNumber($g['m1'] ?? $g['m2']), null),
+                fn (array $g): self|string => self::month(self::monthNumber($g['m1'] ?? $g['m2']), null, $future),
             ],
         ];
     }
@@ -386,7 +483,7 @@ final class LindaPeriod
      * end in an earlier month runs into the next year ("December 20 to
      * January 5"); an earlier day in the same month is reversed and refused.
      */
-    private static function range(int $fromMonth, int $fromDay, ?int $fromYear, int $toMonth, int $toDay, ?int $toYear): self|string
+    private static function range(int $fromMonth, int $fromDay, ?int $fromYear, int $toMonth, int $toDay, ?int $toYear, bool $future): self|string
     {
         $endsBeforeStart = $toMonth < $fromMonth;
 
@@ -395,7 +492,7 @@ final class LindaPeriod
         }
 
         if ($fromYear === null && $toYear === null) {
-            $fromYear = self::latestStartedYear($fromMonth, $fromDay);
+            $fromYear = $future ? self::comingYear($toMonth, $toDay) - ($endsBeforeStart ? 1 : 0) : self::latestStartedYear($fromMonth, $fromDay);
         }
 
         if ($fromYear === null) {
@@ -407,33 +504,41 @@ final class LindaPeriod
         $from = self::date($fromYear, $fromMonth, $fromDay);
         $to = self::date($toYear, $toMonth, $toDay);
 
-        return $from === null || $to === null ? self::REFUSED_INVALID : self::checked($from, $to);
+        return $from === null || $to === null ? self::REFUSED_INVALID : self::checked($from, $to, $future);
     }
 
-    private static function isoRange(string $from, string $to): self|string
+    private static function isoRange(string $from, string $to, bool $future): self|string
     {
         $fromDate = self::date(...array_map('intval', explode('-', $from)));
         $toDate = self::date(...array_map('intval', explode('-', $to)));
 
-        return $fromDate === null || $toDate === null ? self::REFUSED_INVALID : self::checked($fromDate, $toDate);
+        return $fromDate === null || $toDate === null ? self::REFUSED_INVALID : self::checked($fromDate, $toDate, $future);
     }
 
-    private static function singleDay(int $month, int $day, ?int $year): self|string
+    private static function singleDay(int $month, int $day, ?int $year, bool $future): self|string
     {
-        $date = self::date($year ?? self::latestStartedYear($month, $day), $month, $day);
+        $date = self::date($year ?? ($future ? self::comingYear($month, $day) : self::latestStartedYear($month, $day)), $month, $day);
 
-        return $date === null ? self::REFUSED_INVALID : self::checked($date, $date);
+        return $date === null ? self::REFUSED_INVALID : self::checked($date, $date, $future);
     }
 
     /**
      * A whole month. Without a year it is the latest one that has started,
      * and the current month runs to today.
      */
-    private static function month(int $month, ?int $year): self|string
+    private static function month(int $month, ?int $year, bool $future): self|string
     {
-        $from = self::date($year ?? self::latestStartedYear($month, 1), $month, 1);
+        $from = self::date($year ?? ($future ? self::comingYear($month, 31) : self::latestStartedYear($month, 1)), $month, 1);
 
-        return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->endOfMonth());
+        return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->endOfMonth(), $future);
+    }
+
+    /** "By March", read only with $future: today to the end of that month, the next one when it has no year. */
+    private static function byMonth(int $month, ?int $year): self|string
+    {
+        $first = self::date($year ?? self::comingYear($month, 31), $month, 1);
+
+        return $first === null ? self::REFUSED_INVALID : self::checked(self::today(), $first->endOfMonth(), true);
     }
 
     /**
@@ -441,19 +546,19 @@ final class LindaPeriod
      * Without a year it is the latest one that has started, and the current
      * quarter runs to today.
      */
-    private static function quarter(int $quarter, ?int $year): self|string
+    private static function quarter(int $quarter, ?int $year, bool $future): self|string
     {
         $firstMonth = ($quarter - 1) * 3 + 1;
-        $from = self::date($year ?? self::latestStartedYear($firstMonth, 1), $firstMonth, 1);
+        $from = self::date($year ?? ($future ? self::comingYear($firstMonth + 2, 31) : self::latestStartedYear($firstMonth, 1)), $firstMonth, 1);
 
-        return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->addMonthsNoOverflow(2)->endOfMonth());
+        return $from === null ? self::REFUSED_INVALID : self::checked($from, $from->addMonthsNoOverflow(2)->endOfMonth(), $future);
     }
 
     /**
      * The period between two calendar dates (see self::between()), or why it
      * is refused (self::REFUSED_*).
      */
-    private static function checked(CarbonInterface $from, CarbonInterface $to): self|string
+    private static function checked(CarbonInterface $from, CarbonInterface $to, bool $future = false): self|string
     {
         $timezone = self::timezone();
         $today = self::today();
@@ -464,11 +569,15 @@ final class LindaPeriod
             return self::REFUSED_INVALID;
         }
 
-        if ($from->gt($today)) {
+        if ($future && $to->gt($today->addYearNoOverflow())) {
+            return self::REFUSED_TOO_FAR;
+        }
+
+        if (! $future && $from->gt($today)) {
             return self::REFUSED_FUTURE;
         }
 
-        if ($to->gt($today)) {
+        if (! $future && $to->gt($today)) {
             $to = $today;
         }
 
@@ -486,6 +595,14 @@ final class LindaPeriod
         $thisYear = $today->year;
 
         return $month * 100 + $day > $today->month * 100 + $today->day ? $thisYear - 1 : $thisYear;
+    }
+
+    /** This year, unless that date has passed, then next year. */
+    private static function comingYear(int $month, int $day): int
+    {
+        $today = self::today();
+
+        return $month * 100 + $day < $today->month * 100 + $today->day ? $today->year + 1 : $today->year;
     }
 
     private static function date(int $year, int $month, int $day): ?CarbonImmutable

@@ -127,14 +127,17 @@ final class FakeModel implements LindaModel, LindaWriter
         }
 
         $clean = LindaText::clean($request->question);
-        [$periodWords, $rest] = self::periodWords($clean);
         $intent = self::intent($clean);
-        $branch = self::branch(self::withoutPhrases($rest, $intent === null ? null : LindaToolRegistry::tool($intent)));
+        $previous = $request->previousIntent();
+        $topic = $intent ?? $previous;
+        [$periodWords, $rest] = self::periodWords($clean, $topic?->takesFuture() === true);
+        $tool = $topic === null ? null : LindaToolRegistry::tool($topic);
+        $branch = self::branch(self::withoutPhrases($rest, $tool));
+        $choice = $tool?->choiceIn($clean);
         $followUp = false;
 
         if ($intent === null) {
-            $previous = $request->previousIntent();
-            $followUp = $previous !== null && $previous !== LindaIntent::UnsupportedQuestion && ($periodWords !== null || $branch !== null);
+            $followUp = $previous !== null && $previous !== LindaIntent::UnsupportedQuestion && ($periodWords !== null || $branch !== null || $choice !== null);
             $intent = $followUp ? $previous : LindaIntent::UnsupportedQuestion;
         }
 
@@ -142,7 +145,7 @@ final class FakeModel implements LindaModel, LindaWriter
             return LindaUnderstanding::fromAnswer($intent, null, null, false, $usage);
         }
 
-        return LindaUnderstanding::fromAnswer($intent, $periodWords, $branch, $followUp, $usage, $intent === LindaIntent::OpenQuestion ? self::topics($clean) : []);
+        return LindaUnderstanding::fromAnswer($intent, $periodWords, $branch, $followUp, $usage, $intent === LindaIntent::OpenQuestion ? self::topics($clean) : [], $choice);
     }
 
     /**
@@ -161,7 +164,9 @@ final class FakeModel implements LindaModel, LindaWriter
     /** The question without a pack tool's own words, so none is read as a branch ("bisita sa field"). */
     private static function withoutPhrases(string $clean, ?LindaTool $tool): string
     {
-        return trim(array_reduce($tool->phrases ?? [], fn (string $rest, string $phrase): string => str_replace(" {$phrase} ", ' ', $rest), " {$clean} "));
+        $phrases = $tool === null ? [] : [...$tool->phrases, ...$tool->choicePhrases()];
+
+        return trim(array_reduce($phrases, fn (string $rest, string $phrase): string => str_replace(" {$phrase} ", ' ', $rest), " {$clean} "));
     }
 
     public function write(#[\SensitiveParameter] LindaWriteRequest $request): LindaWriting
@@ -230,9 +235,9 @@ final class FakeModel implements LindaModel, LindaWriter
      *
      * @return array{?string, string}
      */
-    private static function periodWords(string $clean): array
+    private static function periodWords(string $clean, bool $future): array
     {
-        $found = LindaPeriod::extract($clean);
+        $found = LindaPeriod::extract($clean, $future);
 
         if ($found['period'] === null && ! $found['refused']) {
             return [null, $clean];
