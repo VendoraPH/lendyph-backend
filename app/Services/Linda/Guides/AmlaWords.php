@@ -49,7 +49,7 @@ final class AmlaWords
         'alerts? (?:on|about|against|kay|kang|ni)|(?:does|has) .*alerts?|flagged|(?:na|gi) ?flag',
     ];
 
-    private const SOMETHING_ELSE = 'credit|risk|scor\pL*|sms|texts?|emails?|remind\pL*';
+    private const SOMETHING_ELSE = 'credit|risk|scor\pL*|texts?|emails?|remind\pL*';
 
     /** The question's words, cleaned, with its AMLA words in one spelling; hidden characters and accents don't split or hide one. */
     public static function read(#[\SensitiveParameter] string $question): string

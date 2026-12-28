@@ -26,7 +26,7 @@ final class AmlaRules
             'asked' => [self::WHAT, ['COVERED', 'ctr']],
             'may_hold' => self::MEANING,
             'text' => 'A covered transaction is one of more than ₱500,000.00 in cash or something equal to cash. '
-                .'Casinos and real estate have their own amounts. '
+                .'Casinos, real estate, and dealers in jewelry, precious metals or precious stones have their own amounts. '
                 .'A business covered by the Anti-Money Laundering Act (RA 9160) reports it to the Anti-Money Laundering Council (AMLC) in a covered transaction report (CTR).',
         ],
         'suspicious' => [
