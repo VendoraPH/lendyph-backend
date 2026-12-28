@@ -5,8 +5,9 @@
  * held in code so a later slice can't step around it:
  * - AMLA code never writes the main audit trail (no Auditable, AuditLog or
  *   AuditLogService), so nobody holding `audit_logs:view` is tipped off;
- * - AMLA never reaches the member portal, Linda, reminders, SMS, email or
- *   staff notices, and none of those name AMLA;
+ * - AMLA never reaches the member portal, reminders, SMS, email or staff
+ *   notices, and none of those name AMLA; Linda names it only in the fixed
+ *   texts of LINDA_AMLA_TEXTS, which read no AMLA record;
  * - AMLA code reads no environment (config/amla.php is the one place) and
  *   writes no application log;
  * - every AMLA model is kept forever (AmlaKeptForever), and nothing under
@@ -221,11 +222,33 @@ const AMLA_TABLE_MIGRATIONS = [
     'database/migrations/2026_11_24_100000_amla_b8_follow_ups.php',
 ];
 
+/** Linda's fixed AMLA texts. LindaAmlaReadsNoRecordArchTest keeps every AMLA record out of their reach. */
+const LINDA_AMLA_TEXTS = [
+    'app/Services/Linda/Guides/AmlaRules.php',
+    'app/Services/Linda/Guides/AmlaWords.php',
+    'app/Services/Linda/Guides/LindaAmla.php',
+    'app/Services/Linda/Guides/PrepareCtrGuide.php',
+    'app/Services/Linda/Guides/PrepareStrGuide.php',
+    'app/Services/Linda/Guides/ReviewAlertGuide.php',
+    'app/Services/Linda/Guides/ScreenMemberGuide.php',
+    'app/Services/Linda/Tools/Packs/AmlaPack.php',
+];
+
+/** What leads to those texts: the only AMLA names each of these files may hold. */
+const LINDA_AMLA_NAMES = [
+    'app/Services/Linda/LindaAssistant.php' => '/\$amla\b|\bLindaAmla\b/',
+    'app/Services/Linda/Tools/Packs/LindaPacks.php' => '/\'amla\' => AmlaPack::class/',
+];
+
 it('keeps AMLA out of the main audit trail, outbound channels, notices, logs and the environment', function () use ($amlaFiles, $codeOf, $relative, $channelOffences) {
     $found = [];
 
     foreach ($amlaFiles() as $path) {
         foreach ($channelOffences($codeOf($path)) as $what) {
+            if ($what === 'Linda' && in_array($relative($path), LINDA_AMLA_TEXTS, true)) {
+                continue;
+            }
+
             $found[] = $relative($path).' uses '.$what;
         }
     }
@@ -271,7 +294,13 @@ it('keeps AMLA out of the portal, Linda, reminders and staff notices', function 
     $found = [];
 
     foreach ($filesMatching(['app', 'routes'], '/portal|linda|reminder|sms|notification|notice/i') as $path) {
-        if (preg_match('/\bAmla\w*|\bamla[_:]\w*/i', $codeOf($path)) === 1) {
+        if (in_array($relative($path), LINDA_AMLA_TEXTS, true)) {
+            continue;
+        }
+
+        $code = preg_replace(LINDA_AMLA_NAMES[$relative($path)] ?? '/(?!)/', '', $codeOf($path));
+
+        if (preg_match('/\bAmla\w*|\bamla[_:]\w*/i', $code) === 1) {
             $found[] = $relative($path);
         }
     }
