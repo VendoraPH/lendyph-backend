@@ -9,6 +9,7 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
 use App\Services\ReportService;
 
 /**
@@ -32,19 +33,16 @@ final class LoanSummaryAnswer extends Answer
 
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::LoanSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('loans:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'loan figures';
+        return new LindaTool(
+            intent: LindaIntent::LoanSummary,
+            module: 'loans',
+            permissions: ['loans:view'],
+            subject: 'loan figures',
+            promptLine: 'How many loans are active or outstanding, as of now. "How many active loans do we have?", "Ilan ang outstanding loans natin?", "Pila ka active loans nato?"',
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

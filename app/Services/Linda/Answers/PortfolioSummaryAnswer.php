@@ -12,6 +12,7 @@ use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaText;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
 use App\Services\ReportService;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Facades\DB;
@@ -44,19 +45,16 @@ final class PortfolioSummaryAnswer extends Answer
 
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::PortfolioSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'portfolio figures';
+        return new LindaTool(
+            intent: LindaIntent::PortfolioSummary,
+            module: 'reports',
+            permissions: ['reports:view'],
+            subject: 'portfolio figures',
+            promptLine: 'The loan portfolio: its size, portfolio at risk (PAR), by product. "What is our PAR 30?", "portfolio by product", "Pila ang PAR nato?"',
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

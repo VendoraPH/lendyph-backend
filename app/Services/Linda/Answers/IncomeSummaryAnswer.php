@@ -9,6 +9,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\ReportService;
 
 /**
@@ -21,19 +23,17 @@ final class IncomeSummaryAnswer extends Answer
 {
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::IncomeSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'income figures';
+        return new LindaTool(
+            intent: LindaIntent::IncomeSummary,
+            module: 'accounting',
+            permissions: ['reports:view'],
+            subject: 'income figures',
+            promptLine: 'Income earned: interest, fees, penalties, revenue. "How much interest did we earn?", "Magkano ang kita natin last month?", "Pila ang ganansya nato niaging bulan?"',
+            period: LindaToolPeriod::ThisMonth,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

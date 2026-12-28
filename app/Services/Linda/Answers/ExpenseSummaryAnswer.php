@@ -10,6 +10,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 
 /**
  * "What are our expenses this month?": the Expenses & Payables list's
@@ -23,19 +25,17 @@ use App\Services\Linda\LindaWording as W;
  */
 final class ExpenseSummaryAnswer extends Answer
 {
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::ExpenseSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('expenses:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'expense figures';
+        return new LindaTool(
+            intent: LindaIntent::ExpenseSummary,
+            module: 'accounting',
+            permissions: ['expenses:view'],
+            subject: 'expense figures',
+            promptLine: 'Expenses and spending. "What were our expenses in October?", "Magkano ang gastos ngayong taon?", "Pila ang gigasto karong bulana?"',
+            period: LindaToolPeriod::ThisMonth,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

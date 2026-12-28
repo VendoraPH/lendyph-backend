@@ -57,7 +57,7 @@ final class LindaUnderstanding
         foreach ($intent === LindaIntent::OpenQuestion ? $topics : [] as $topic) {
             $found = is_string($topic) ? LindaIntent::tryFrom(strtolower(trim($topic))) : null;
 
-            if ($found !== null && in_array($found, LindaFacts::TOPICS, true) && ! in_array($found, $picked, true)) {
+            if ($found !== null && in_array($found, LindaFacts::topics(), true) && ! in_array($found, $picked, true)) {
                 $picked[] = $found;
             }
         }

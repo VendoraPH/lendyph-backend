@@ -11,6 +11,7 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
 use App\Services\ReportService;
 
 /**
@@ -30,19 +31,16 @@ final class OverdueAccountsAnswer extends Answer
         private readonly ContactVisibility $visibility,
     ) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::OverdueAccounts;
-    }
-
-    public function allows(User $user): bool
-    {
-        return self::holdsAll($user, ['reports:view', 'loans:view']);
-    }
-
-    protected function subject(): string
-    {
-        return 'overdue figures';
+        return new LindaTool(
+            intent: LindaIntent::OverdueAccounts,
+            module: 'loans',
+            permissions: ['reports:view', 'loans:view'],
+            subject: 'overdue figures',
+            promptLine: 'Members or loans that are overdue, past due, late or delayed, as of now. "Who is past due?", "Sino ang may atraso?", "Kinsa ang naay atraso?", "Kinsa ang wala pa nakabayad?"',
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

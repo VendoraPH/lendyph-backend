@@ -10,6 +10,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\Reminders\Api\ReminderDashboard;
 use App\Services\Reminders\Api\ReminderFormat;
 use Illuminate\Support\Collection;
@@ -37,19 +39,16 @@ final class ReminderSummaryAnswer extends Answer
 
     public function __construct(private readonly ReminderDashboard $dashboard) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::ReminderSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reminders:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'reminder figures';
+        return new LindaTool(
+            intent: LindaIntent::ReminderSummary,
+            module: 'loans.reminders',
+            permissions: ['reminders:view'],
+            subject: 'reminder figures',
+            promptLine: 'Payment reminders to members by SMS or email: how many were scheduled, sent, only logged, pending or failed on a day or in a period, and whose reminders failed. "How many reminders were sent today?", "Which members have failed reminders?", "Ilan ang naipadalang paalala ngayon?", "Pila ka reminders ang napadala karon?"',
+            period: LindaToolPeriod::Optional,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

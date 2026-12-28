@@ -4,6 +4,7 @@ namespace App\Services\Linda;
 
 use App\Models\User;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaToolRegistry;
 
 /**
  * The facts pack for an open question (round 3, LINDA_OPEN_QUESTIONS), and
@@ -30,28 +31,6 @@ use App\Services\Linda\LindaWording as W;
  */
 class LindaFacts
 {
-    /**
-     * The topics a pack may read, in this order: the classifier picks up to
-     * self::MAX_TOPICS of them for an open question. Performance rows and
-     * lookups are never read.
-     */
-    public const TOPICS = [
-        LindaIntent::GeneralLendingSummary,
-        LindaIntent::CollectionSummary,
-        LindaIntent::CollectionEfficiency,
-        LindaIntent::DisbursementSummary,
-        LindaIntent::LoanSummary,
-        LindaIntent::OverdueAccounts,
-        LindaIntent::PortfolioSummary,
-        LindaIntent::BorrowerSummary,
-        LindaIntent::IncomeSummary,
-        LindaIntent::ExpenseSummary,
-        LindaIntent::SavingsSummary,
-        LindaIntent::ShareCapitalSummary,
-        LindaIntent::CdaSummary,
-        LindaIntent::CreditScoringSummary,
-    ];
-
     /** The most topics one pack reads. */
     public const MAX_TOPICS = 3;
 
@@ -93,9 +72,23 @@ class LindaFacts
     public function __construct(private readonly LindaAnswerer $answerer) {}
 
     /**
+     * The topics a pack may read, in this order: the classifier picks up to
+     * self::MAX_TOPICS of them for an open question. Each tool says whether it
+     * is one (LindaTool::$inOpenQuestions); payment, reminder and performance
+     * rows, and lookups, are never read.
+     *
+     * @return list<LindaIntent>
+     */
+    public static function topics(): array
+    {
+        return LindaToolRegistry::openQuestionTopics();
+    }
+
+    /**
      * The pack, and the links of the topics it read, by topic: the topics
      * the classifier picked ($picked, at most self::MAX_TOPICS), else the
-     * lending summary alone. CDA is left out when a branch is named.
+     * lending summary alone. A tool that covers the whole cooperative (CDA)
+     * is left out when a branch is named.
      *
      * @param  list<LindaIntent>  $picked
      * @return array{facts: array{as_of: string, branches: string, period: string, topics: list<array{topic: string, title: string, figures: list<array{label: string, value: string}>}>}, links: array<string, list<array{label: string, url: string}>>}
@@ -105,11 +98,11 @@ class LindaFacts
         $topics = [];
         $links = [];
         $scope = LindaScope::resolve($user, $branchName);
-        $chosen = array_values(array_filter(self::TOPICS, fn (LindaIntent $intent) => in_array($intent, $picked, true)));
+        $chosen = array_values(array_filter(self::topics(), fn (LindaIntent $intent) => in_array($intent, $picked, true)));
 
         foreach (array_slice($chosen === [] ? self::DEFAULT_TOPICS : $chosen, 0, self::MAX_TOPICS) as $intent) {
-            // CDA covers the whole cooperative, so a named branch must never be credited with it.
-            if ($intent === LindaIntent::CdaSummary && $scope->branchId !== null) {
+            // Whole-cooperative figures (CDA) must never be credited to a named branch.
+            if ($scope->branchId !== null && LindaToolRegistry::tool($intent)?->takesBranch === false) {
                 continue;
             }
 

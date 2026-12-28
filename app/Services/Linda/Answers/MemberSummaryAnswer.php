@@ -11,6 +11,8 @@ use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaText;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\ReportService;
 
 /**
@@ -42,19 +44,19 @@ final class MemberSummaryAnswer extends Answer
 
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    /** Either screen's permission opens it; build() refuses the figures of the other. */
+    public static function tool(): LindaTool
     {
-        return LindaIntent::BorrowerSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('borrowers:view') || $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'member figures';
+        return new LindaTool(
+            intent: LindaIntent::BorrowerSummary,
+            module: 'members',
+            permissions: ['borrowers:view', 'reports:view'],
+            subject: 'member figures',
+            promptLine: 'Counts about members: new, active or repeat members. "How many new members this month?", "Ilan ang members natin?", "Pila ka bag-ong members karong tuiga?"',
+            period: LindaToolPeriod::Optional,
+            anyPermission: true,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

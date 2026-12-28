@@ -9,32 +9,15 @@ use App\Models\User;
 use App\Services\BranchAccess;
 use App\Services\ExistingLoans\ExistingLoanNumbers;
 use App\Services\Linda\Answers\Answer;
-use App\Services\Linda\Answers\BranchPerformanceAnswer;
-use App\Services\Linda\Answers\CdaSummaryAnswer;
-use App\Services\Linda\Answers\CollectionEfficiencyAnswer;
-use App\Services\Linda\Answers\CollectionSummaryAnswer;
-use App\Services\Linda\Answers\CreditScoringSummaryAnswer;
-use App\Services\Linda\Answers\DisbursementSummaryAnswer;
-use App\Services\Linda\Answers\ExpenseSummaryAnswer;
-use App\Services\Linda\Answers\GeneralLendingSummaryAnswer;
 use App\Services\Linda\Answers\HowToAnswer;
-use App\Services\Linda\Answers\IncomeSummaryAnswer;
 use App\Services\Linda\Answers\LoanLookupAnswer;
-use App\Services\Linda\Answers\LoanSummaryAnswer;
 use App\Services\Linda\Answers\LookupAnswer;
 use App\Services\Linda\Answers\MemberLookupAnswer;
 use App\Services\Linda\Answers\MemberRemindersAnswer;
-use App\Services\Linda\Answers\MemberSummaryAnswer;
 use App\Services\Linda\Answers\NotYetAnswer;
-use App\Services\Linda\Answers\OfficerPerformanceAnswer;
-use App\Services\Linda\Answers\OverdueAccountsAnswer;
-use App\Services\Linda\Answers\PaymentsAnswer;
-use App\Services\Linda\Answers\PortfolioSummaryAnswer;
 use App\Services\Linda\Answers\ReceiptLookupAnswer;
-use App\Services\Linda\Answers\ReminderSummaryAnswer;
-use App\Services\Linda\Answers\SavingsSummaryAnswer;
-use App\Services\Linda\Answers\ShareCapitalSummaryAnswer;
 use App\Services\Linda\Answers\UnsupportedAnswer;
+use App\Services\Linda\Tools\LindaToolRegistry;
 
 /**
  * Turns an understood question (intent, period, branch name) into Linda's
@@ -54,28 +37,6 @@ use App\Services\Linda\Answers\UnsupportedAnswer;
  */
 final class LindaAnswerer
 {
-    /** @var array<string, class-string<Answer>> */
-    private const ANSWERS = [
-        'collection_summary' => CollectionSummaryAnswer::class,
-        'disbursement_summary' => DisbursementSummaryAnswer::class,
-        'loan_summary' => LoanSummaryAnswer::class,
-        'overdue_accounts' => OverdueAccountsAnswer::class,
-        'general_lending_summary' => GeneralLendingSummaryAnswer::class,
-        'collection_details' => PaymentsAnswer::class,
-        'collection_efficiency' => CollectionEfficiencyAnswer::class,
-        'branch_performance' => BranchPerformanceAnswer::class,
-        'officer_performance' => OfficerPerformanceAnswer::class,
-        'borrower_summary' => MemberSummaryAnswer::class,
-        'portfolio_summary' => PortfolioSummaryAnswer::class,
-        'income_summary' => IncomeSummaryAnswer::class,
-        'expense_summary' => ExpenseSummaryAnswer::class,
-        'savings_summary' => SavingsSummaryAnswer::class,
-        'share_capital_summary' => ShareCapitalSummaryAnswer::class,
-        'cda_summary' => CdaSummaryAnswer::class,
-        'reminder_summary' => ReminderSummaryAnswer::class,
-        'credit_scoring_summary' => CreditScoringSummaryAnswer::class,
-    ];
-
     /** The record numbers a lookup reads: receipts, loans (LN-, LA-, and EXST- for a registered existing loan) and members. */
     private const LOOKUP_PREFIXES = [Repayment::RECEIPT_PREFIX, 'LN', Loan::CODE_PREFIX, ExistingLoanNumbers::PREFIX, Borrower::CODE_PREFIX];
 
@@ -107,7 +68,7 @@ final class LindaAnswerer
             return $this->lookup($user, new LindaLookupRequest($lookupKind, $intent));
         }
 
-        $class = self::ANSWERS[$intent->value] ?? null;
+        $class = LindaToolRegistry::classFor($intent);
 
         if ($class === null) {
             return $this->notYet($intent, $user);
