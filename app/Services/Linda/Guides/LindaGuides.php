@@ -3,6 +3,7 @@
 namespace App\Services\Linda\Guides;
 
 use App\Services\Linda\LindaText;
+use App\Services\Linda\Tools\Packs\LindaPacks;
 
 /**
  * Finds the guide a question asks for. As in LindaMenu, every word must be
@@ -36,8 +37,19 @@ final class LindaGuides
         'og', 'ug', 'nga', 'nako', 'nato', 'namo', 'ta', 'usa', 'ka', 'bag', 'ong',
     ];
 
+    /** Whether the `guides` pack is on (LINDA_PACKS). */
+    public static function areOn(): bool
+    {
+        return isset(app(LindaPacks::class)->active()['guides']);
+    }
+
+    /** The guide a question asks for, or null when none does or the pack is off. */
     public static function find(#[\SensitiveParameter] string $question): ?LindaGuide
     {
+        if (! self::areOn()) {
+            return null;
+        }
+
         $words = LindaText::words(LindaText::clean($question));
 
         while ($words !== [] && in_array($words[0], self::GREETINGS, true)) {
