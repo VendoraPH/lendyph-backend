@@ -209,6 +209,41 @@ class LindaGuidesTest extends LindaAnswersTestCase
         $this->assertCount($before === null ? 1 : 0, $this->fake->requests);
     }
 
+    /** @param  list<string>  $questions */
+    #[DataProvider('guides')]
+    public function test_a_guide_is_found_on_the_server_without_the_model(array $place, string $route, array $needs, string $module, ?string $before, array $questions): void
+    {
+        $staff = $this->headOffice(['linda:use', ...$needs]);
+
+        foreach (['fake', 'none'] as $driver) {
+            config()->set('linda.driver', $driver);
+
+            foreach ($questions as $question) {
+                $this->assertStringStartsWith('1. Go to ', $this->chat($staff, $question)['answer'], "{$driver}: {$question}");
+            }
+        }
+
+        $this->assertCount(0, $this->fake->requests);
+    }
+
+    public function test_how_to_release_a_loan_gets_the_steps_and_the_amounts_released_stay_a_figure(): void
+    {
+        $staff = $this->headOffice(['linda:use', 'loans:view', 'reports:view']);
+
+        $this->assertStringStartsWith("1. Go to Loans → All Loans in the side menu.\n", $this->chat($staff, 'How do I release a loan?')['answer']);
+        $this->assertSame('disbursement_summary', $this->chat($staff, 'How much did we release this month?')['intent']);
+    }
+
+    public function test_the_help_list_names_the_guides_only_while_they_are_on(): void
+    {
+        $on = $this->chat($this->admin, 'What can you do?')['answer'];
+        config()->set('linda.packs', []);
+        $off = $this->chat($this->admin, 'What can you do?')['answer'];
+
+        $this->assertStringContainsString(', finding a page, and step-by-step guides. ', $on);
+        $this->assertStringContainsString(', and finding a page. ', $off);
+    }
+
     /** @return array<string, array{0: string}> */
     public static function nearMisses(): array
     {
@@ -234,7 +269,10 @@ class LindaGuidesTest extends LindaAnswersTestCase
         config()->set('linda.packs', []);
         $off = $this->howTo($this->admin, $question);
 
+        // Only the help list differs: it names the guides while they are on.
+        $before = str_replace(', and finding a page.', ', finding a page, and step-by-step guides.', $off->answer);
+
         $this->assertStringStartsNotWith('1. ', $on->answer);
-        $this->assertSame([$off->answer, $off->outcome, $off->links], [$on->answer, $on->outcome, $on->links]);
+        $this->assertSame([$before, $off->outcome, $off->links], [$on->answer, $on->outcome, $on->links]);
     }
 }

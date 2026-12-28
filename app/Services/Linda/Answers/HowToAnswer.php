@@ -10,7 +10,6 @@ use App\Services\Linda\LindaMenu;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaVisibility;
 use App\Services\Linda\LindaWording;
-use App\Services\Linda\Tools\Packs\LindaPacks;
 
 /**
  * "How do I add a member?", "Where is the trial balance?": where the page is
@@ -27,7 +26,7 @@ final class HowToAnswer
     public function answer(User $user, #[\SensitiveParameter] ?string $question): LindaReply
     {
         $visibility = app(LindaVisibility::class);
-        $guide = $question !== null && isset(app(LindaPacks::class)->active()['guides']) ? LindaGuides::find($question) : null;
+        $guide = $question === null ? null : LindaGuides::find($question);
 
         if ($guide !== null) {
             return $this->guided($user, $guide, $visibility);

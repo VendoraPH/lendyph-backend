@@ -3,6 +3,7 @@
 namespace App\Services\Linda;
 
 use App\Services\Accounting\Money;
+use App\Services\Linda\Guides\LindaGuides;
 use App\Services\Linda\Tools\LindaTool;
 use App\Services\Linda\Tools\LindaToolRegistry;
 use Carbon\CarbonImmutable;
@@ -269,7 +270,8 @@ final class LindaWording
     /**
      * The help list: every topic Linda answers, her lookups and finding a
      * page, never naming a module hidden in Menu Visibility. "I can help with
-     * collections, …, a member, a loan or a receipt, and finding a page."
+     * collections, …, a member, a loan or a receipt, and finding a page." While
+     * the `guides` pack is on, it ends with the step-by-step guides.
      *
      * @param  list<string>  $hidden
      */
@@ -279,7 +281,12 @@ final class LindaWording
         $lookups = array_column(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)), 0);
 
         return 'I can help with '
-            .self::listed([...$topics, ...($lookups === [] ? [] : [self::listed($lookups, ' or ')]), 'finding a page'], ', and ').'.';
+            .self::listed([
+                ...$topics,
+                ...($lookups === [] ? [] : [self::listed($lookups, ' or ')]),
+                'finding a page',
+                ...(LindaGuides::areOn() ? ['step-by-step guides'] : []),
+            ], ', and ').'.';
     }
 
     /**
