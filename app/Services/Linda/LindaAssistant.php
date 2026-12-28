@@ -8,6 +8,7 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use App\Services\BranchAccess;
 use App\Services\Diagnostics\ErrorDigest;
+use App\Services\Linda\Guides\LindaGuides;
 use App\Services\Linda\Model\LindaModelFactory;
 use App\Services\Linda\Model\LindaModelRequest;
 use App\Services\Linda\Model\LindaModelUnavailable;
@@ -37,6 +38,8 @@ use Throwable;
  *    from Main"); the rest of the question is read again without it.
  *    A "How do I…" or "Where is…" question whose every word names a page in
  *    the menu is answered from the menu (LindaMenu), also on the server.
+ *    While the `guides` pack is on, a question one of the guides covers
+ *    (LindaGuides) gets its steps before the matcher is asked.
  * 2. Right after a lookup turn ("Which member?"), a short reply (a record
  *    number, or a name) is that lookup's target (LindaLookup::reply()).
  * 3. With no match and the none driver, the reply lists what Linda can
@@ -114,6 +117,14 @@ final class LindaAssistant
             $log->source = LindaQuestion::SOURCE_MATCHER;
 
             return $this->finish($log, $started, new LindaReply(LindaIntent::HowTo->value, LindaWording::capabilities($this->visibility->hidden()), 'answered', answerFunction: 'LindaHelp'));
+        }
+
+        // A guide comes before the figures: "How do I release a loan?" asks for
+        // the steps, where the matcher reads the amounts released.
+        if (LindaGuides::find($question) !== null) {
+            $log->source = LindaQuestion::SOURCE_MATCHER;
+
+            return $this->answered($log, $started, $user, LindaIntent::HowTo, null, null, $question);
         }
 
         $match = LindaMatcher::match($question, $history->previousIntent);

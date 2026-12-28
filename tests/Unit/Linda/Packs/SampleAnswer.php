@@ -28,7 +28,7 @@ final class SampleAnswer extends Answer
             promptLine: 'Field visits (a made-up topic for tests), planned or done. "How many field visits are planned next month?", "Ilan ang bisita sa field?", "Pila ang duaw sa field?"',
             period: LindaToolPeriod::ThisMonth,
             inOpenQuestions: true,
-            phrases: ['field visits', 'field visit', 'bisita sa field', 'duaw sa field', 'planned'],
+            phrases: ['field visits', 'field visit', 'bisita sa field', 'duaw sa field', 'planned', 'pila ang total collections', 'pila ang total collection', 'magkano ang total collections', 'ana sa field'],
             help: 'field visits',
             takesFuture: true,
             choices: [
