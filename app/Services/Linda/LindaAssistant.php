@@ -129,9 +129,9 @@ final class LindaAssistant
 
         if ($match !== null) {
             $log->source = LindaQuestion::SOURCE_MATCHER;
-            [$period, $branchName] = LindaFollowUp::carry($match->intent, $match->period, $match->branchName, $match->followUp, $history->earlier, $user);
+            [$period, $branchName, $choice] = LindaFollowUp::carry($match->intent, $match->period, $match->branchName, $match->followUp, $history->earlier, $user, $match->choice);
 
-            return $this->answered($log, $started, $user, $match->intent, $period, $this->asTyped($branchName, $question, $history), $question);
+            return $this->answered($log, $started, $user, $match->intent, $period, $this->asTyped($branchName, $question, $history), $question, $choice);
         }
 
         // "How do I…", "Where is…": a page in the menu, found only when every
@@ -517,7 +517,7 @@ final class LindaAssistant
             $period = $understanding->period;
         }
 
-        [$period, $branchName] = LindaFollowUp::carry($intent, $period, $understanding->branchName, $understanding->followUp, $history->earlier, $user);
+        [$period, $branchName, $choice] = LindaFollowUp::carry($intent, $period, $understanding->branchName, $understanding->followUp, $history->earlier, $user, $understanding->choice);
 
         // A follow-up on an open question: the writer never sees the earlier
         // question's text, so it can't answer it again for another period or
@@ -532,7 +532,7 @@ final class LindaAssistant
                 : $this->finish($log, $started, $this->answerer->notYet($intent, $user));
         }
 
-        return $this->answered($log, $started, $user, $intent, $period, $this->asTyped($branchName, $question, $history), $question);
+        return $this->answered($log, $started, $user, $intent, $period, $this->asTyped($branchName, $question, $history), $question, $choice);
     }
 
     /** A branch name as staff typed it, from this question or an earlier one, for the reply. */
@@ -546,7 +546,7 @@ final class LindaAssistant
     /**
      * @throws LindaHttpError data_unavailable
      */
-    private function answered(LindaQuestion $log, int $started, User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] string $question): LindaReply
+    private function answered(LindaQuestion $log, int $started, User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] string $question, ?string $choice = null): LindaReply
     {
         $log->fill([
             'intent' => $intent->value,
@@ -555,7 +555,7 @@ final class LindaAssistant
         ]);
 
         try {
-            $reply = $this->answerer->answer($user, $intent, $period, $branchName, $question);
+            $reply = $this->answerer->answer($user, $intent, $period, $branchName, $question, $choice);
 
             if ($branchName !== null && $reply->outcome === 'answered') {
                 $log->branch_id = LindaScope::resolve($user, $branchName)->branchId;

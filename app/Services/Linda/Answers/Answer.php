@@ -18,6 +18,9 @@ use App\Services\Linda\Tools\LindaTool;
  */
 abstract class Answer
 {
+    /** The choice the question named (LindaTool::$choices), for build(); null when it named none. */
+    protected ?string $choice = null;
+
     /**
      * What this tool is, needs and covers. Static, and the same on every call,
      * so the registry reads it without building the answer.
@@ -43,6 +46,14 @@ abstract class Answer
         }
 
         return $tool->permissions !== [] && self::holdsAll($user, $tool->permissions);
+    }
+
+    /** Take the question's choice, only when it is one the tool declares. */
+    final public function choose(?string $choice): static
+    {
+        $this->choice = static::tool()->choice($choice);
+
+        return $this;
     }
 
     /**

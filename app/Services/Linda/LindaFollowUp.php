@@ -3,6 +3,7 @@
 namespace App\Services\Linda;
 
 use App\Models\User;
+use App\Services\Linda\Tools\LindaToolRegistry;
 
 /**
  * What a follow-up keeps from the conversation (money review M1), one rule
@@ -39,25 +40,34 @@ final class LindaFollowUp
 {
     /**
      * @param  list<array{question: string, intent: ?string}>  $earlier  oldest first
-     * @return array{0: ?LindaPeriod, 1: ?string}
+     * @param  ?string  $choice  the question's own choice; a follow-up without one keeps the earlier one of the same subject
+     * @return array{0: ?LindaPeriod, 1: ?string, 2: ?string} the period, the branch and the choice
      */
-    public static function carry(LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, bool $followUp, #[\SensitiveParameter] array $earlier, ?User $user = null): array
+    public static function carry(LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, bool $followUp, #[\SensitiveParameter] array $earlier, ?User $user = null, ?string $choice = null): array
     {
         if ($followUp) {
+            $tool = LindaToolRegistry::tool($intent);
+            $choiceOpen = $choice === null && $tool !== null && $tool->choices !== [];
             $earlier = array_values(array_filter($earlier, fn (array $entry): bool => LindaIntent::tryFrom((string) $entry['intent'])?->isLookup() !== true));
             $periodOpen = $period === null;
             $branchOpen = $branchName === null;
 
-            for ($i = count($earlier) - 1; $i >= 0 && ($periodOpen || $branchOpen); $i--) {
+            for ($i = count($earlier) - 1; $i >= 0 && ($periodOpen || $branchOpen || $choiceOpen); $i--) {
                 $entry = $earlier[$i];
                 $sameSubject = $entry['intent'] === $intent->value;
                 $before = $i > 0 ? LindaIntent::tryFrom((string) $earlier[$i - 1]['intent']) : null;
                 $match = LindaMatcher::match($entry['question'], $before);
 
                 // A change of subject ends the period search: an older
-                // question's period never skips over it.
+                // question's period never skips over it. Nor does its choice.
                 if (! $sameSubject) {
                     $periodOpen = false;
+                    $choiceOpen = false;
+                }
+
+                if ($choiceOpen) {
+                    $choice = $tool->choiceIn(LindaText::clean($entry['question']));
+                    $choiceOpen = $choice === null;
                 }
 
                 if ($branchOpen && ($found = self::branchOf($match, $entry['question'], $user)) !== null) {
@@ -67,7 +77,7 @@ final class LindaFollowUp
 
                 if ($match === null) {
                     if ($periodOpen) {
-                        $period = LindaPeriod::extract(LindaText::clean($entry['question']))['period'];
+                        $period = LindaPeriod::extract(LindaText::clean($entry['question']), $intent->takesFuture())['period'];
                     }
 
                     break;
@@ -85,14 +95,14 @@ final class LindaFollowUp
         }
 
         if (! $intent->takesPeriod()) {
-            return [null, $branchName];
+            return [null, $branchName, $choice];
         }
 
         if ($period === null && $intent->defaultsToThisMonth()) {
-            $period = LindaPeriod::named('this_month');
+            $period = LindaPeriod::named('this_month', $intent->takesFuture());
         }
 
-        return [$period, $branchName];
+        return [$period, $branchName, $choice];
     }
 
     /** The branch an earlier question names, by the rule in the class comment. */

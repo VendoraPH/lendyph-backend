@@ -6,13 +6,16 @@ use App\Models\User;
 use App\Services\Linda\Answers\Answer;
 use App\Services\Linda\Answers\CollectionSummaryAnswer;
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\LindaLinks;
 use App\Services\Linda\LindaMatcher;
 use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaText;
 use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\Linda\Tools\LindaToolRegistry;
+use App\Services\Linda\Tools\Packs\LindaPack;
 use App\Services\Linda\Tools\Packs\LindaPacks;
 use App\Services\MenuVisibility\MenuModules;
 use Error;
@@ -20,6 +23,7 @@ use Illuminate\Support\Arr;
 use ReflectionClass;
 use Spatie\Permission\Models\Permission;
 use Tests\Unit\Linda\Packs\SampleAnswer;
+use Tests\Unit\Linda\Packs\SamplePack;
 
 /**
  * Every tool is whole: its class is registered, it has a LindaIntent case of
@@ -64,6 +68,15 @@ class LindaToolRegistryTest extends LindaTopicTestCase
         $this->assertSame([], array_values(array_diff($topics, self::RESERVED)));
     }
 
+    public function test_every_pack_page_is_whole(): void
+    {
+        $this->assertSame([], self::pageProblems(app(LindaPacks::class)->all()));
+        $this->assertSame(
+            ['daily_collection is one of Linda\'s own pages', 'open_page names no permission', 'typo_page names an unknown permission: loans:veiw', 'typo_page has no path of its own', 'daily_collection is one of Linda\'s own pages'],
+            self::pageProblems(['sample' => SamplePack::class, 'broken' => PackWithBrokenPages::class]),
+        );
+    }
+
     public function test_every_tool_has_its_hand_written_access_row(): void
     {
         $this->assertEqualsCanonicalizing(
@@ -87,7 +100,9 @@ class LindaToolRegistryTest extends LindaTopicTestCase
         $this->assertSame([
             'ToolWithBrokenParts has a phrase that isn\'t cleaned text: Loan  Queue',
             'ToolWithBrokenParts shares the phrase "collections" with the matcher',
-            'ToolWithBrokenParts has a phrase that names a period: applied last month',
+            'ToolWithBrokenParts has a phrase that names a period: applied next month',
+            'ToolWithBrokenParts has a choice called none',
+            'ToolWithBrokenParts takes a future period but no period',
         ], $broken(ToolWithBrokenParts::class));
         $this->assertSame(
             ['ToolWithATakenPhrase shares the phrase "field visits" with SampleAnswer'],
@@ -169,9 +184,11 @@ class LindaToolRegistryTest extends LindaTopicTestCase
 
             $owners[$tool->intent->value] ??= $name;
 
-            foreach ($tool->phrases as $phrase) {
-                if ($phrase === '' || LindaText::clean($phrase) !== $phrase) {
-                    $problems[] = "{$name} has a phrase that isn't cleaned text: {$phrase}";
+            foreach ([$tool->phrases, ...array_values($tool->choices)] as $list) {
+                foreach ($list as $phrase) {
+                    if ($phrase === '' || LindaText::clean($phrase) !== $phrase) {
+                        $problems[] = "{$name} has a phrase that isn't cleaned text: {$phrase}";
+                    }
                 }
             }
 
@@ -183,11 +200,20 @@ class LindaToolRegistryTest extends LindaTopicTestCase
                 $phraseOwners[$phrase] ??= $name;
 
                 // The period is taken out first, so such a phrase would never be found.
-                $period = LindaPeriod::extract($phrase);
+                $period = LindaPeriod::extract($phrase, true);
 
                 if ($period['refused'] || $period['period'] !== null) {
                     $problems[] = "{$name} has a phrase that names a period: {$phrase}";
                 }
+            }
+
+            // "none" is the answer format's own word for no choice.
+            if (isset($tool->choices['none'])) {
+                $problems[] = "{$name} has a choice called none";
+            }
+
+            if ($tool->takesFuture && $tool->period === LindaToolPeriod::None) {
+                $problems[] = "{$name} takes a future period but no period";
             }
         }
 
@@ -206,6 +232,57 @@ class LindaToolRegistryTest extends LindaTopicTestCase
         }
 
         return $phrases;
+    }
+
+    /**
+     * What is missing from each pack's pages, in words.
+     *
+     * @param  array<string, class-string<LindaPack>>  $packs
+     * @return list<string>
+     */
+    private static function pageProblems(array $packs): array
+    {
+        $problems = [];
+        $own = (new ReflectionClass(LindaLinks::class))->getConstant('PAGES');
+        $taken = array_fill_keys(array_keys($own), true);
+
+        foreach ($packs as $pack) {
+            foreach ($pack::pages() as $key => $page) {
+                if (isset($taken[$key])) {
+                    $problems[] = isset($own[$key]) ? "{$key} is one of Linda's own pages" : "{$key} is in two packs";
+                }
+
+                $taken[$key] = true;
+
+                if ($page['needs'] === []) {
+                    $problems[] = "{$key} names no permission";
+                }
+
+                foreach ($page['needs'] as $permission) {
+                    if (! Permission::where('name', $permission)->exists()) {
+                        $problems[] = "{$key} names an unknown permission: {$permission}";
+                    }
+                }
+
+                if (preg_match('#^/[a-z]#', $page['url']) !== 1) {
+                    $problems[] = "{$key} has no path of its own";
+                }
+            }
+        }
+
+        return $problems;
+    }
+}
+
+final class PackWithBrokenPages extends LindaPack
+{
+    public static function pages(): array
+    {
+        return [
+            'open_page' => ['label' => 'Open', 'url' => '/loans', 'needs' => []],
+            'typo_page' => ['label' => 'Open', 'url' => 'https://example.com', 'needs' => ['loans:veiw']],
+            'daily_collection' => ['label' => 'Open', 'url' => '/loans', 'needs' => ['loans:view']],
+        ];
     }
 }
 
@@ -231,7 +308,7 @@ final class ToolWithBrokenParts extends BrokenTool
     {
         return new LindaTool(
             LindaIntent::LoanApplications, 'loans', ['loans:view'], 'figures', 'A line.',
-            phrases: ['Loan  Queue', 'collections', 'applied last month'],
+            phrases: ['Loan  Queue', 'collections', 'applied next month'], takesFuture: true, choices: ['none' => ['either way']],
         );
     }
 }

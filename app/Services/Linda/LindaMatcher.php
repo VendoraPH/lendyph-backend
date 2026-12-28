@@ -19,8 +19,8 @@ use App\Services\Linda\Tools\LindaToolRegistry;
  * GCash", "interest", "weather") and it returns null, so the question goes
  * to the model or gets the help text.
  *
- * A pack's tool brings its own subject phrases (LindaTool), read only while
- * its pack is on.
+ * A pack's tool brings its own subject phrases, choices and coming periods
+ * (LindaTool), read only while its pack is on.
  *
  * A branch is returned as the text the user wrote ("san jose"), never looked
  * up here: the caller matches it among the user's own branches.
@@ -356,7 +356,22 @@ final class LindaMatcher
             return null;
         }
 
-        $found = LindaPeriod::extract($clean);
+        // A question on a topic that takes coming periods is read with them;
+        // every other one is read as if there were none.
+        $match = LindaToolRegistry::futureTopics() === [] ? null : self::read($clean, $previous, true);
+
+        if ($match?->intent->takesFuture() === true) {
+            return $match;
+        }
+
+        $match = self::read($clean, $previous, false);
+
+        return $match?->intent->takesFuture() === true ? null : $match;
+    }
+
+    private static function read(#[\SensitiveParameter] string $clean, ?LindaIntent $previous, bool $future): ?LindaMatch
+    {
+        $found = LindaPeriod::extract($clean, $future);
 
         if ($found['refused']) {
             return null;
@@ -369,7 +384,15 @@ final class LindaMatcher
         $words = self::takeTrainingOfficers($words);
         [$words, $performance] = self::takePerformance($words);
         [$words, $branchName] = self::takeBranch($words);
+        $named = implode(' ', $words);
         [$words, $subjects] = self::takeSubjects($words, $performance);
+
+        $canFollow = $previous !== null && $previous !== LindaIntent::UnsupportedQuestion && ! $previous->isLookup();
+        $topic = $subjects === [] && $canFollow ? $previous : (count($subjects) === 1 ? $subjects[0] : null);
+        $tool = $topic === null ? null : LindaToolRegistry::tool($topic);
+        // Read before the subject is taken out: its phrase may hold the choice ("collections by method").
+        $choice = $tool?->choiceIn($named);
+        $words = self::withoutPhrases($words, $tool?->choicePhrases() ?? []);
 
         // Ranking words ("most", "pinakadaghan") are understood only when
         // they rank branches or officers, and a topic's own words only in a
@@ -387,15 +410,13 @@ final class LindaMatcher
             }
         }
 
-        $canFollow = $previous !== null && $previous !== LindaIntent::UnsupportedQuestion && ! $previous->isLookup();
-
         if ($subjects === []) {
-            // A follow-up on its own must bring something new: a period or a branch.
-            if (! $canFollow || ($period === null && $branchName === null)) {
+            // A follow-up on its own must bring something new: a period, a branch or a choice.
+            if (! $canFollow || ($period === null && $branchName === null && $choice === null)) {
                 return null;
             }
 
-            return new LindaMatch($previous, $period, $branchName, true);
+            return new LindaMatch($previous, $period, $branchName, true, $choice);
         }
 
         if (count($subjects) > 1) {
@@ -415,10 +436,10 @@ final class LindaMatcher
         // A follow-up without its own period keeps the earlier one, which the
         // caller holds; a fresh question takes its intent's default.
         if ($period === null && ! $followUp && $intent->defaultsToThisMonth()) {
-            $period = LindaPeriod::named('this_month');
+            $period = LindaPeriod::named('this_month', $future);
         }
 
-        return new LindaMatch($intent, $period, $branchName, $followUp);
+        return new LindaMatch($intent, $period, $branchName, $followUp, $choice);
     }
 
     /**
@@ -797,13 +818,42 @@ final class LindaMatcher
             }
         }
 
-        foreach ([...self::FOLLOW_UP_PHRASES, ...array_keys(self::packPhrases())] as $phrase) {
+        foreach (self::FOLLOW_UP_PHRASES as $phrase) {
             if (in_array($word, explode(' ', $phrase), true)) {
                 return false;
             }
         }
 
+        foreach (LindaToolRegistry::packTools() as $tool) {
+            foreach ([...$tool->phrases, ...$tool->choicePhrases()] as $phrase) {
+                if (in_array($word, explode(' ', $phrase), true)) {
+                    return false;
+                }
+            }
+        }
+
         return true;
+    }
+
+    /**
+     * Take every one of $phrases out of the words, longest first.
+     *
+     * @param  list<string>  $words
+     * @param  list<string>  $phrases
+     * @return list<string>
+     */
+    private static function withoutPhrases(array $words, array $phrases): array
+    {
+        usort($phrases, fn (string $a, string $b) => strlen($b) <=> strlen($a));
+
+        foreach ($phrases as $phrase) {
+            $parts = explode(' ', $phrase);
+            while (($at = self::find($words, $parts)) !== null) {
+                $words = self::without($words, $at, count($parts));
+            }
+        }
+
+        return $words;
     }
 
     /**

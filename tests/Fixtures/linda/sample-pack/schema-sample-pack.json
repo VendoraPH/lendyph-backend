@@ -48,13 +48,23 @@
         "follow_up": {
             "type": "boolean",
             "description": "Whether the question follows on from the latest earlier question."
+        },
+        "choice": {
+            "type": "string",
+            "enum": [
+                "date",
+                "method",
+                "none"
+            ],
+            "description": "How the question asks to break the figures down, only for savings_maturities (date or method); \"none\" when it names no way, and for any other intent."
         }
     },
     "required": [
         "intent",
         "period",
         "branch",
-        "follow_up"
+        "follow_up",
+        "choice"
     ],
     "additionalProperties": false
 }

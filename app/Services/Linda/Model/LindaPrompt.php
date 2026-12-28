@@ -32,6 +32,7 @@ final class LindaPrompt
 
     public static function system(): string
     {
+        $future = LindaToolRegistry::futureTopics();
         $intents = [];
         foreach (LindaIntent::offered() as $intent) {
             $intents[] = '- '.$intent->value.': '.(LindaToolRegistry::tool($intent)?->promptLine ?? self::OTHER_INTENTS[$intent->value]);
@@ -49,6 +50,7 @@ final class LindaPrompt
             '- Copy the period the question names in plain English, translating Filipino words: "today", "yesterday", "this week", "last week", "this month", "last month", "this quarter", "this year", a month ("October", with its year when the question gives one), a date ("November 3") or a range ("November 1 to 5"). Keep any year exactly as written.',
             '- Filipino: "kahapon" is "yesterday", "ngayon" or "ngayong araw" is "today", "ngayong linggo" is "this week", "noong isang linggo" or "nakaraang linggo" is "last week", "ngayong buwan" is "this month", "noong isang buwan" or "nakaraang buwan" is "last month", "ngayong taon" is "this year".',
             '- Bisaya: "gahapon" is "yesterday", "karon" or "karong adlawa" is "today", "karong semanaha" is "this week", "niaging semana" or "miaging semana" is "last week", "karong bulana" is "this month", "niaging bulan" or "miaging bulan" is "last month", "karong tuiga" is "this year", "karong quarter" is "this quarter". "gikan sa" is "from", "hangtod sa" is "to", and "niadtong" before a date is "on". Month names are the same in Filipino and Bisaya ("Oktubre" is "October").',
+            ...($future === [] ? [] : ['- Only for '.implode(', ', $future).', the period may still be to come: "tomorrow", "next week", "next month", "next quarter", "next year", "next 30 days" (with the question\'s own number), a coming month, date or range. "bukas" and "ugma" are "tomorrow", "sa susunod na buwan" and "sunod bulan" are "next month", "sa susunod na 30 araw" and "sunod 30 ka adlaw" are "next 30 days".']),
             '- Never work out dates yourself and never add a year the question doesn\'t give. If the question names no period, the period is null. If it names one you can\'t write in these forms, copy its words as they are.',
             '',
             'Branch:',
@@ -78,6 +80,8 @@ final class LindaPrompt
      */
     public static function schema(): array
     {
+        $choices = LindaToolRegistry::choices();
+
         return [
             'type' => 'object',
             'properties' => [
@@ -103,8 +107,15 @@ final class LindaPrompt
                     'items' => ['type' => 'string', 'enum' => array_map(fn (LindaIntent $intent) => $intent->value, LindaFacts::topics())],
                     'description' => 'For open_question only: the topics, at most 3, whose figures the answer needs; an empty list for any other intent.',
                 ]] : []),
+                ...($choices === [] ? [] : ['choice' => [
+                    'type' => 'string',
+                    'enum' => [...array_values(array_unique(array_merge(...array_values($choices)))), 'none'],
+                    'description' => 'How the question asks to break the figures down, only for '
+                        .implode('; ', array_map(fn (string $topic, array $values) => $topic.' ('.implode(' or ', $values).')', array_keys($choices), $choices))
+                        .'; "none" when it names no way, and for any other intent.',
+                ]]),
             ],
-            'required' => ['intent', 'period', 'branch', 'follow_up', ...(LindaIntent::openQuestionsOn() ? ['topics'] : [])],
+            'required' => ['intent', 'period', 'branch', 'follow_up', ...(LindaIntent::openQuestionsOn() ? ['topics'] : []), ...($choices === [] ? [] : ['choice'])],
             'additionalProperties' => false,
         ];
     }

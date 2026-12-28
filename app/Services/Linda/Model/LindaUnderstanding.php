@@ -6,6 +6,7 @@ use App\Services\Linda\LindaFacts;
 use App\Services\Linda\LindaIntent;
 use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaText;
+use App\Services\Linda\Tools\LindaToolRegistry;
 
 /**
  * What a model understood in a question.
@@ -41,17 +42,20 @@ final class LindaUnderstanding
         public readonly LindaUsage $usage,
         /** @var list<LindaIntent> the topics an open question's facts pack reads */
         public readonly array $topics = [],
+        /** One of the topic's own choices (LindaTool::$choices), when it named one. */
+        public readonly ?string $choice = null,
     ) {}
 
     /**
      * From a model's answer: the intent, the period words, the branch name,
      * the follow-up flag and, for an open question, the topics its answer
      * needs (only the facts pack's own topics are kept, at most
-     * LindaFacts::MAX_TOPICS, in order; anything else is dropped).
+     * LindaFacts::MAX_TOPICS, in order; anything else is dropped). A choice
+     * the topic's tool doesn't declare is dropped too.
      *
      * @param  list<mixed>  $topics
      */
-    public static function fromAnswer(LindaIntent $intent, ?string $periodWords, ?string $branch, bool $followUp, LindaUsage $usage, array $topics = []): self
+    public static function fromAnswer(LindaIntent $intent, ?string $periodWords, ?string $branch, bool $followUp, LindaUsage $usage, array $topics = [], ?string $choice = null): self
     {
         $picked = [];
         foreach ($intent === LindaIntent::OpenQuestion ? $topics : [] as $topic) {
@@ -63,7 +67,7 @@ final class LindaUnderstanding
         }
 
         $periodWords = $periodWords === null || trim($periodWords) === '' ? null : trim($periodWords);
-        [$period, $refusal] = $periodWords === null ? [null, null] : self::readPeriod($periodWords);
+        [$period, $refusal] = $periodWords === null ? [null, null] : self::readPeriod($periodWords, $intent->takesFuture());
 
         return new self(
             $intent,
@@ -76,6 +80,7 @@ final class LindaUnderstanding
             false,
             $usage,
             array_slice($picked, 0, LindaFacts::MAX_TOPICS),
+            LindaToolRegistry::tool($intent)?->choice($choice),
         );
     }
 
@@ -88,15 +93,15 @@ final class LindaUnderstanding
     /**
      * @return array{?LindaPeriod, ?string} the period, or why it is refused
      */
-    private static function readPeriod(string $words): array
+    private static function readPeriod(string $words, bool $future): array
     {
-        $period = LindaPeriod::parse($words);
+        $period = LindaPeriod::parse($words, $future);
 
         if ($period !== null) {
             return [$period, null];
         }
 
-        $found = LindaPeriod::extract(LindaText::clean($words));
+        $found = LindaPeriod::extract(LindaText::clean($words), $future);
         $rest = array_diff(LindaText::words($found['rest']), self::PERIOD_FILLERS);
 
         if ($rest !== []) {

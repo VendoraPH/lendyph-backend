@@ -25,6 +25,7 @@ use Psr\Http\Client\ClientInterface;
 use Psr\Http\Message\RequestInterface;
 use Psr\Http\Message\ResponseInterface;
 use Tests\Unit\Linda\LindaTestCase;
+use Tests\Unit\Linda\Packs\WithSamplePack;
 use Throwable;
 
 /**
@@ -35,6 +36,7 @@ use Throwable;
 class AnthropicModelTest extends LindaTestCase
 {
     use LindaConfig;
+    use WithSamplePack;
 
     /** Text the stubbed API puts in its error bodies; it must never reach a log or an exception. */
     private const SDK_TEXT = 'upstream-error-text-that-must-not-leak';
@@ -298,8 +300,25 @@ class AnthropicModelTest extends LindaTestCase
     public function test_a_topic_whose_pack_is_off_reads_as_unsupported(): void
     {
         foreach (['loan_applications', 'savings_maturities', 'payment_breakdown', 'loan_setting_changes'] as $topic) {
-            $understanding = $this->model($this->reply($this->answer($topic, 'last month', null)))->understand($this->request());
+            $understanding = $this->model($this->reply($this->answer($topic, 'next month', null)))->understand($this->request());
             $this->assertSame(LindaIntent::UnsupportedQuestion, $understanding->intent);
+        }
+    }
+
+    public function test_a_choice_is_read_only_while_a_tool_with_choices_is_on(): void
+    {
+        $with = fn (mixed $choice, string $intent = 'savings_maturities'): string => (string) json_encode([...$this->answer($intent, 'next month', null), 'choice' => $choice]);
+
+        $this->samplePack(false);
+        $this->assertUnavailable('bad_output', fn () => $this->model($this->reply($with('date')))->understand($this->request()));
+
+        $this->samplePack();
+        $understanding = $this->model($this->reply($with('Date')))->understand($this->request());
+        $this->assertSame(['date', '2026-12-01'], [$understanding->choice, $understanding->period?->from->toDateString()]);
+        $this->assertSame(LindaPrompt::schema(), $this->sentBody(array_key_last($this->sent))['output_config']['format']['schema']);
+
+        foreach ([$with('none'), $with('by member'), $with(7), $with(null), $with('date', 'collection_summary'), $this->answer('savings_maturities', null, null)] as $output) {
+            $this->assertNull($this->model($this->reply($output))->understand($this->request())->choice);
         }
     }
 

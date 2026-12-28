@@ -25,20 +25,25 @@ final class SampleAnswer extends Answer
             module: 'savings',
             permissions: ['savings:view', 'reports:view'],
             subject: 'field visit figures',
-            promptLine: 'Field visits (a made-up topic for tests), planned or done. "How many field visits are planned this month?", "Ilan ang bisita sa field?", "Pila ang duaw sa field?"',
+            promptLine: 'Field visits (a made-up topic for tests), planned or done. "How many field visits are planned next month?", "Ilan ang bisita sa field?", "Pila ang duaw sa field?"',
             period: LindaToolPeriod::ThisMonth,
             inOpenQuestions: true,
             phrases: ['field visits', 'field visit', 'bisita sa field', 'duaw sa field', 'planned'],
             help: 'field visits',
+            takesFuture: true,
+            choices: [
+                'date' => ['by date', 'kada petsa', 'matag petsa'],
+                'method' => ['by method', 'kada paraan', 'matag paagi'],
+            ],
         );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply
     {
         return $this->reply(
-            'Field visits, '.$period?->label.'.',
+            'Field visits, '.$period?->label.', by '.($this->choice ?? 'nothing').'.',
             [],
-            LindaLinks::forPeriod($user, $period, $scope->branchId, 'daily_collection'),
+            LindaLinks::forPeriod($user, $period, $scope->branchId, 'field_visits', 'field_visit_rules', 'daily_collection'),
         );
     }
 }
