@@ -19,6 +19,7 @@ class LindaPacks
             'payments' => PaymentsPack::class,
             'settings' => SettingsPack::class,
             'guides' => GuidesPack::class,
+            'amla' => AmlaPack::class,
         ];
     }
 

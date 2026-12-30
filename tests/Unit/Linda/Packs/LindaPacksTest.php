@@ -35,7 +35,7 @@ class LindaPacksTest extends LindaTestCase
 
     public function test_the_real_packs_are_these_and_all_are_off(): void
     {
-        $this->assertSame(['loans', 'savings', 'payments', 'settings', 'guides'], array_keys(app(LindaPacks::class)->all()));
+        $this->assertSame(['loans', 'savings', 'payments', 'settings', 'guides', 'amla'], array_keys(app(LindaPacks::class)->all()));
         $this->assertSame([], (require config_path('linda.php'))['packs']);
         $this->assertSame([], app(LindaPacks::class)->active());
         $this->assertCount(18, LindaToolRegistry::classes());
