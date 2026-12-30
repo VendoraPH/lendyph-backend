@@ -2,19 +2,77 @@
 
 namespace App\Http\Requests\Repayment;
 
+use App\Services\Modules\FeatureSwitches;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Http\Exceptions\HttpResponseException;
+use Illuminate\Support\Facades\RateLimiter;
+use Illuminate\Validation\Validator;
 
+/**
+ * A payment void: the reason, and the signed-in person's own password.
+ *
+ * The password is checked whenever it is sent, and required while the switch
+ * is on. Everything here that reads it runs after authorize() and the route's
+ * branch check, so nobody without `payments:void` learns whether it was right.
+ */
 class VoidRepaymentRequest extends FormRequest
 {
+    /** The feature switch that makes the password required (FeatureSwitches), off by default. */
+    public const PASSWORD_SWITCH = 'void_payment_password';
+
+    /** Wrong passwords one person may send in WINDOW_SECONDS before waiting. */
+    public const MAX_WRONG_PASSWORDS = 5;
+
+    public const WINDOW_SECONDS = 60;
+
+    public const PASSWORD_REQUIRED = 'Enter your password to void this payment. If you already did, reload the page and try again.';
+
     public function authorize(): bool
     {
         return $this->user()->can('payments:void');
     }
 
-    public function rules(): array
+    public function rules(FeatureSwitches $switches): array
     {
         return [
             'void_reason' => ['required', 'string', 'max:1000'],
+            'password' => ['bail', $switches->enabled(self::PASSWORD_SWITCH) ? 'required' : 'nullable', 'string', 'current_password'],
         ];
+    }
+
+    public function messages(): array
+    {
+        return ['password.required' => self::PASSWORD_REQUIRED];
+    }
+
+    /**
+     * Every try is counted before the password is checked, so requests sent
+     * together can't slip past the limit, and a right password clears the count.
+     */
+    public function withValidator(Validator $validator): void
+    {
+        if (! is_string($this->input('password'))) {
+            return;
+        }
+
+        $key = 'void-payment-password:'.$this->user()->getKey();
+
+        if (RateLimiter::hit($key, self::WINDOW_SECONDS) > self::MAX_WRONG_PASSWORDS) {
+            throw $this->tooManyWrongPasswords(max(1, RateLimiter::availableIn($key)));
+        }
+
+        $validator->after(function (Validator $validator) use ($key): void {
+            if (! $validator->errors()->has('password')) {
+                RateLimiter::clear($key);
+            }
+        });
+    }
+
+    private function tooManyWrongPasswords(int $seconds): HttpResponseException
+    {
+        return new HttpResponseException(response()->json([
+            'message' => 'Too many wrong passwords. Wait '.$seconds.' '.($seconds === 1 ? 'second' : 'seconds').', then try again.',
+            'retry_after' => $seconds,
+        ], 429, ['Retry-After' => $seconds]));
     }
 }

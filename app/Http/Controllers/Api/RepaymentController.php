@@ -416,13 +416,16 @@ class RepaymentController extends Controller
                 required: ['void_reason'],
                 properties: [
                     new OA\Property(property: 'void_reason', type: 'string', example: 'Duplicate entry'),
+                    new OA\Property(property: 'password', type: 'string', format: 'password', nullable: true, description: 'The signed-in person\'s own password. Checked whenever it is sent, and required while the site\'s `void_payment_password` switch is on (422 on `password` otherwise). Never stored, logged or returned'),
                 ],
             ),
         ),
         responses: [
             new OA\Response(response: 200, description: 'Repayment voided'),
+            new OA\Response(response: 403, description: 'Missing payments:void, whatever the password'),
             new OA\Response(response: 409, description: 'Another request voided this payment, or closed its loan, at the same time, or the write deadlocked; nothing was reversed. Reload and try again'),
             new OA\Response(response: 422, description: 'Already voided, or validation error. Also refused (errors.repayment) when the payment was made before the loan was extended, restructured or given more terms: a period it paid was closed by that adjustment, or one was applied at or after the payment was recorded. Penalty waivers and balance adjustments do not count. Nothing is written; correct the loan with a balance adjustment instead'),
+            new OA\Response(response: 429, description: 'Five wrong passwords from this person within a minute: `message` says how long to wait, `retry_after` is the seconds. A right password clears the count, and a void sent without one is never counted'),
         ],
     )]
     public function void(VoidRepaymentRequest $request, Repayment $repayment, BranchWriteGuard $branches): JsonResponse

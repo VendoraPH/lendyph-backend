@@ -6,8 +6,8 @@ use Illuminate\Database\Eloquent\Model;
 
 /**
  * A runtime feature switch (contract §1, feature.*). A key with no row takes
- * its feature's default: on, except member_valid_id_optional and
- * share_capital_import_journals.
+ * its feature's default: on, except member_valid_id_optional,
+ * share_capital_import_journals and void_payment_password.
  * Written only by App\Services\Modules\FeatureSwitches.
  *
  * @property int $id
