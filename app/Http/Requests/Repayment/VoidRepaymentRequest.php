@@ -34,8 +34,7 @@ class VoidRepaymentRequest extends FormRequest
 
     /**
      * A sent password is `required` whatever the switch says: the framework
-     * skips every other rule for a text made only of blanks. The last rule is
-     * reached only once `current_password` has passed.
+     * skips every other rule for a text made only of blanks.
      */
     public function rules(FeatureSwitches $switches): array
     {
@@ -43,7 +42,7 @@ class VoidRepaymentRequest extends FormRequest
 
         return [
             'void_reason' => ['required', 'string', 'max:1000'],
-            'password' => ['bail', $required ? 'required' : 'nullable', 'string', 'current_password', fn () => RateLimiter::clear($this->triesKey())],
+            'password' => ['bail', $required ? 'required' : 'nullable', 'string', 'current_password'],
         ];
     }
 
@@ -55,6 +54,8 @@ class VoidRepaymentRequest extends FormRequest
     /**
      * Every try is counted before the password is checked, so requests sent
      * together can't slip past the limit, and a right password clears the count.
+     * That happens after the rules: a rule is handed the password itself, and
+     * a failure inside it would log it.
      */
     public function withValidator(Validator $validator): void
     {
@@ -65,6 +66,12 @@ class VoidRepaymentRequest extends FormRequest
         if (RateLimiter::hit($this->triesKey(), self::WINDOW_SECONDS) > self::MAX_WRONG_PASSWORDS) {
             throw $this->tooManyWrongPasswords(max(1, RateLimiter::availableIn($this->triesKey())));
         }
+
+        $validator->after(function (Validator $validator): void {
+            if (! $validator->errors()->has('password')) {
+                RateLimiter::clear($this->triesKey());
+            }
+        });
     }
 
     /** An empty text arrives as null, so it reads as no password sent. */
