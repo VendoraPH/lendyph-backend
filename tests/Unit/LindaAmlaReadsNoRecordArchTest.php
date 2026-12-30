@@ -2,9 +2,9 @@
 
 /**
  * Linda speaks of AMLA only in fixed texts, so none of the files that hold
- * them can reach an AMLA record: no AMLA model, nothing under
- * App\Services\Amla, no AMLA table and no database call. Nor do they write an
- * audit trail or a log, send anything or read the environment.
+ * them can reach an AMLA record. They import and call only what $allowed
+ * lists: no model but the user, no service, no database, configuration or
+ * file. Nor do they write an audit trail or a log, or send anything.
  *
  * Every file under app/Services/Linda whose name or code names AMLA must be
  * listed here, so a new one can't go unnoticed. The scan reads tokens, so
@@ -43,6 +43,74 @@ $codeOf = function (string $file) use ($root): string {
     }
 
     return $code;
+};
+
+/** @var list<string> everything the fixed texts may import, call, create or read from an object: their own files, the reply and plain text functions */
+$allowed = [
+    'use App\Models\User', 'use App\Services\Linda\LindaIntent', 'use App\Services\Linda\LindaReply', 'use App\Services\Linda\LindaText',
+    'use App\Services\Linda\LindaVisibility', 'use App\Services\Linda\Tools\Packs\LindaPacks',
+    'extends LindaGuide', 'extends LindaPack', '\SensitiveParameter',
+    'AmlaRules::asked()', 'AmlaRules::text()', 'AmlaRules::withoutFillers()', 'AmlaWords::read()', 'AmlaWords::speakOfAmla()',
+    'ReviewAlertGuide::class', 'PrepareCtrGuide::class', 'PrepareStrGuide::class', 'ScreenMemberGuide::class', 'new $class', '$guide::PAGE',
+    '->answers()', '->canOpen()', '->text()',
+    'app(LindaPacks :: class)', 'LindaPacks::class', '->active()', '->visibility', '->hidesPage()', '->turnedOff()', '->can()',
+    'new LindaReply', 'LindaIntent::HowTo', '->value', 'LindaText::clean()', 'LindaText::fold()', 'LindaText::words()',
+    'array_all()', 'array_diff()', 'array_intersect()', 'array_shift()', 'implode()', 'in_array()', 'preg_match()', 'preg_replace()',
+];
+
+/**
+ * Everything the code imports, extends, calls, creates or reads from an
+ * object or another class, a call through a variable or a string included.
+ * Calls to self are left out: the code they run is in the same file.
+ *
+ * @return list<string>
+ */
+$usesOf = function (string $code): array {
+    $skipped = [T_WHITESPACE, T_COMMENT, T_DOC_COMMENT, T_OPEN_TAG];
+    $tokens = array_values(array_filter(
+        token_get_all(str_starts_with(ltrim($code), '<?php') ? $code : '<?php '.$code),
+        fn (array|string $token): bool => ! is_array($token) || ! in_array($token[0], $skipped, true),
+    ));
+    $text = fn (int $at): string => is_array($tokens[$at] ?? '') ? $tokens[$at][1] : ($tokens[$at] ?? '');
+    $is = fn (int $at, int ...$kinds): bool => is_array($tokens[$at] ?? '') && in_array($tokens[$at][0], $kinds, true);
+    $until = function (int $at, string $end) use ($tokens, $text): string {
+        for ($found = []; $at < count($tokens) && $text($at) !== $end; $at++) {
+            $found[] = $text($at);
+        }
+
+        return implode(' ', $found);
+    };
+    $found = [];
+
+    for ($at = 0; $at < count($tokens); $at++) {
+        $before = $text($at - 1);
+        $call = $text($at + 2) === '(' ? '()' : '';
+
+        if ($is($at, T_NAMESPACE)) {
+            $at++;
+        } elseif ($is($at, T_USE) && $text($at + 1) !== '(') {
+            $found[] = $until($at, ';');
+            $at += substr_count(end($found), ' ');
+        } elseif ($is($at, T_NEW, T_EXTENDS, T_IMPLEMENTS)) {
+            $found[] = $text($at).' '.$text($at + 1);
+        } elseif ($is($at, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR)) {
+            $found[] = '->'.$text($at + 1).$call;
+        } elseif ($is($at, T_DOUBLE_COLON) && ($is($at + 1, T_VARIABLE) || ! ($before === 'self' || ($before === 'static' && $call === '')))) {
+            $found[] = $before.'::'.$text($at + 1).$call;
+        } elseif ($is($at, T_INCLUDE, T_INCLUDE_ONCE, T_REQUIRE, T_REQUIRE_ONCE, T_EVAL) || $text($at) === '`') {
+            $found[] = $text($at);
+        } elseif ($is($at, T_NAME_FULLY_QUALIFIED, T_NAME_QUALIFIED, T_NAME_RELATIVE)) {
+            $found[] = $text($at);
+        } elseif ($text($at) === '(' && ! $is($at - 2, T_OBJECT_OPERATOR, T_NULLSAFE_OBJECT_OPERATOR, T_DOUBLE_COLON, T_FUNCTION, T_NEW)) {
+            if ($before === 'app') {
+                $found[] = 'app('.$until($at + 1, ')').')';
+            } elseif ($is($at - 1, T_STRING, T_VARIABLE, T_CONSTANT_ENCAPSED_STRING) || in_array($before, [')', ']', '}', '"'], true)) {
+                $found[] = $before.'()';
+            }
+        }
+    }
+
+    return array_values(array_unique($found));
 };
 
 /** @return list<string> the ways the code could reach an AMLA record */
@@ -136,6 +204,39 @@ it('knows every Linda file that names AMLA', function () use ($root, $texts, $sh
 
     expect($found)->toEqualCanonicalizing([...$texts, ...array_keys($shared)]);
 });
+
+it('lets the fixed texts import and call only what is listed', function () use ($texts, $codeOf, $usesOf, $allowed) {
+    $found = array_merge(...array_map(fn (string $file): array => $usesOf($codeOf($file)), $texts));
+
+    expect(array_values(array_unique($found)))->toEqualCanonicalizing($allowed);
+});
+
+it('catches whatever is not listed', function (string $code, string $use) use ($usesOf, $allowed) {
+    expect(array_values(array_diff($usesOf($code), $allowed)))->toContain($use);
+})->with([
+    'model import' => ['use App\Models\AmlaAlert;', 'use App\Models\AmlaAlert'],
+    'model in a group' => ['use App\Models\{User, AmlaCase};', 'use App\Models \ { User , AmlaCase }'],
+    'model by full name' => ['\App\Models\AmlaScreeningMatch::count();', '\App\Models\AmlaScreeningMatch::count()'],
+    'relation' => ['$user->amlaAlerts()->exists();', '->amlaAlerts()'],
+    'relation as a property' => ['$user->amlaAlerts;', '->amlaAlerts'],
+    'relation named by a variable' => ['$user->$relation();', '->$relation()'],
+    'service that reads one' => ['app(MemberProfile::class)->of($member);', 'app(MemberProfile :: class)'],
+    'service by its name' => ["app('App\\Services\\Amla'.\$rest);", "app('App\\Services\\Amla' . \$rest)"],
+    'service injected' => ['$this->cases->find(1);', '->cases'],
+    'configuration' => ["config('amla.monitoring');", 'config()'],
+    'class name in two parts' => ["\$class = 'App\\Models\\Am'.'laAlert'; \$class::query();", '$class::query()'],
+    'class created from a name' => ["new ('App\\Models\\Am'.'laAlert');", 'new ('],
+    'function named by a variable' => ['$read($member);', '$read()'],
+    'function named by a string' => ["'cache'('alerts');", "'cache'()"],
+    'member query' => ['Borrower::query()->count();', 'Borrower::query()'],
+    'database' => ["DB::table('borrowers')->count();", 'DB::table()'],
+    'command' => ["Artisan::call('amla:screen');", 'Artisan::call()'],
+    'cache' => ["Cache::get('alerts');", 'Cache::get()'],
+    'cache helper' => ["cache('alerts');", 'cache()'],
+    'file' => ["file_get_contents('alerts.csv');", 'file_get_contents()'],
+    'included file' => ["require 'alerts.php';", 'require'],
+    'trait' => ['class A { use ReadsAlerts; }', 'use ReadsAlerts'],
+]);
 
 it('keeps every AMLA record out of reach of the fixed texts', function () use ($texts, $shared, $codeOf, $reaches) {
     $found = [];

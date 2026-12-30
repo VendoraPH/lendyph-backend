@@ -68,7 +68,7 @@ final class AmlaRules
     ];
 
     /** Words that change nothing about which rule or guide is asked for. */
-    public const FILLERS = [
+    private const FILLERS = [
         'a', 'an', 'the', 'is', 'are', 'of', 'for', 'to', 'in', 'on', 'i', 'we', 'you', 'do', 'can', 'should', 'please', 'pls',
         'po', 'ba', 'ang', 'ng', 'mga', 'sa', 'na', 'ay', 'ko', 'natin', 'namin', 'mag', 'pag', 'nga', 'og', 'ug', 'nako', 'nato', 'namo',
     ];
@@ -84,12 +84,35 @@ final class AmlaRules
         foreach (self::TOPICS as $name => $topic) {
             $allAsked = array_all($topic['asked'], fn (array $group): bool => array_intersect($words, $group) !== []);
 
-            if ($allAsked && array_diff($words, self::FILLERS, $topic['may_hold'], ...$topic['asked']) === []) {
+            if ($allAsked && array_diff(self::withoutFillers($words), $topic['may_hold'], ...$topic['asked']) === []) {
                 return $name;
             }
         }
 
         return null;
+    }
+
+    /**
+     * The words that matter. Right after "for", "of" or "on" a filler is a
+     * surname (Ang, Ng, An, Ko), so it stays; an article there doesn't count.
+     *
+     * @param  list<string>  $words
+     * @return list<string>
+     */
+    public static function withoutFillers(#[\SensitiveParameter] array $words): array
+    {
+        $kept = [];
+
+        foreach ($words as $at => $word) {
+            $afterLead = $at > 0 && in_array($words[$at - 1], ['for', 'of', 'on', 'para', 'kay', 'kang', 'ni', 'si'], true);
+            $article = in_array($word, ['a', 'the'], true) || ($word === 'an' && in_array($words[$at + 1] ?? '', ['str', 'amla', 'alert'], true));
+
+            if (($afterLead && ! $article) || ! in_array($word, self::FILLERS, true)) {
+                $kept[] = $word;
+            }
+        }
+
+        return $kept;
     }
 
     public static function text(string $name): string

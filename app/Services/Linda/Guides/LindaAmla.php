@@ -73,7 +73,7 @@ final class LindaAmla
             return null;
         }
 
-        $words = array_values(array_diff($words, AmlaRules::FILLERS));
+        $words = AmlaRules::withoutFillers($words);
 
         foreach (self::GUIDES as $class) {
             $guide = new $class;
