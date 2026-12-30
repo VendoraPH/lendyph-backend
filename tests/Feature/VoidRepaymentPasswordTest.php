@@ -257,7 +257,11 @@ afterEach(function () {
     ini_restore('zend.exception_string_param_max_len');
 });
 
-/** Every log line from here on, an exception written out with its trace and the values in it. */
+/**
+ * Every log line from here on, an exception written out with its trace and the
+ * values in it. The trace is taken where the exception is made, so a test makes
+ * it inside the call that fails.
+ */
 function captureLog(): ArrayObject
 {
     ini_set('zend.exception_ignore_args', '0');
@@ -293,7 +297,7 @@ it('gives the void itself the reason and the person alone, so a failure reports 
         ->shouldReceive('voidRepayment')
         ->once()
         ->withArgs(fn (...$given) => count($given) === 3 && $given[1] === 'Keyed twice' && $given[2]->is($this->voider))
-        ->andThrow(new RuntimeException('The void failed'));
+        ->andReturnUsing(fn () => throw new RuntimeException('The void failed'));
 
     $answer = tryVoid(['password' => VOIDER_PASSWORD])->assertStatus(500)->getContent();
 
@@ -304,7 +308,7 @@ it('gives the void itself the reason and the person alone, so a failure reports 
 it('reports no password when clearing the count fails', function () {
     $logged = captureLog();
     $limiter = Mockery::mock(RateLimiter::getFacadeRoot());
-    $limiter->shouldReceive('clear')->once()->andThrow(new RuntimeException('The count stayed'));
+    $limiter->shouldReceive('clear')->once()->andReturnUsing(fn () => throw new RuntimeException('The count stayed'));
     RateLimiter::swap($limiter);
 
     $answer = tryVoid(['password' => VOIDER_PASSWORD])->assertStatus(500)->getContent();
