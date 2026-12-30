@@ -18,6 +18,8 @@ use App\Models\User;
 use App\Services\RepaymentService;
 use Illuminate\Log\Events\MessageLogged;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Hash;
+use Illuminate\Support\Facades\RateLimiter;
 use Illuminate\Testing\TestResponse;
 use Tests\TestCase;
 use Tests\Traits\SetupLendyPH;
@@ -112,11 +114,24 @@ it('refuses a void with no password while the switch is on', function (array $se
     expect(voidableState())->toEqual($before);
 })->with(['left out' => [[]], 'null' => [['password' => null]], 'empty' => [['password' => '']]]);
 
-it('asks for no password while the switch is off', function () {
-    tryVoid()->assertOk();
+it('asks for no password while the switch is off', function (array $sent) {
+    tryVoid($sent)->assertOk();
 
     expect($this->repayment->fresh()->status)->toBe('voided');
-});
+})->with(['left out' => [[]], 'null' => [['password' => null]], 'empty' => [['password' => '']]]);
+
+it('refuses a password made only of blanks and changes nothing', function (bool $required, string $blank) {
+    if ($required) {
+        requireVoidPassword();
+    }
+    $before = voidableState();
+
+    tryVoid(['password' => $blank])
+        ->assertUnprocessable()
+        ->assertJsonPath('errors', ['password' => ['Enter your password to void this payment. If you already did, reload the page and try again.']]);
+
+    expect(voidableState())->toEqual($before);
+})->with(['switch off' => false, 'switch on' => true])->with(['spaces' => '   ', 'a tab and a new line' => "\t\n"]);
 
 it('refuses a password that is not text', function () {
     tryVoid(['password' => ['a' => 'b']])->assertUnprocessable()->assertJsonValidationErrors('password');
@@ -168,6 +183,32 @@ it('starts the count again after a right password', function () {
         tryVoid(['password' => 'wrong'])->assertUnprocessable();
     }
     tryVoid(['password' => 'wrong'])->assertStatus(429);
+});
+
+it('counts a blank password as a try and never as a right one', function () {
+    foreach (range(1, 4) as $try) {
+        tryVoid(['password' => 'wrong'])->assertUnprocessable();
+    }
+
+    // No reason either, so nothing is voided whatever the password's answer.
+    tryVoid(['password' => '   ', 'void_reason' => ''])->assertUnprocessable();
+
+    tryVoid(['password' => 'wrong'])->assertStatus(429);
+    tryVoid(['password' => 'wrong'])->assertStatus(429);
+});
+
+it('counts a try before the password is checked', function () {
+    $counted = [];
+    Hash::shouldReceive('check')->twice()->andReturnUsing(function () use (&$counted) {
+        $counted[] = RateLimiter::attempts('void-payment-password:'.$this->voider->id);
+
+        return false;
+    });
+
+    tryVoid(['password' => 'wrong'])->assertUnprocessable();
+    tryVoid(['password' => 'wrong'])->assertUnprocessable();
+
+    expect($counted)->toBe([1, 2]);
 });
 
 it('counts no void sent without a password', function () {
