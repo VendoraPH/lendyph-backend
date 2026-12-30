@@ -32,11 +32,18 @@ class VoidRepaymentRequest extends FormRequest
         return $this->user()->can('payments:void');
     }
 
+    /**
+     * A sent password is `required` whatever the switch says: the framework
+     * skips every other rule for a text made only of blanks. The last rule is
+     * reached only once `current_password` has passed.
+     */
     public function rules(FeatureSwitches $switches): array
     {
+        $required = $this->sendsPassword() || $switches->enabled(self::PASSWORD_SWITCH);
+
         return [
             'void_reason' => ['required', 'string', 'max:1000'],
-            'password' => ['bail', $switches->enabled(self::PASSWORD_SWITCH) ? 'required' : 'nullable', 'string', 'current_password'],
+            'password' => ['bail', $required ? 'required' : 'nullable', 'string', 'current_password', fn () => RateLimiter::clear($this->triesKey())],
         ];
     }
 
@@ -51,21 +58,24 @@ class VoidRepaymentRequest extends FormRequest
      */
     public function withValidator(Validator $validator): void
     {
-        if (! is_string($this->input('password'))) {
+        if (! $this->sendsPassword()) {
             return;
         }
 
-        $key = 'void-payment-password:'.$this->user()->getKey();
-
-        if (RateLimiter::hit($key, self::WINDOW_SECONDS) > self::MAX_WRONG_PASSWORDS) {
-            throw $this->tooManyWrongPasswords(max(1, RateLimiter::availableIn($key)));
+        if (RateLimiter::hit($this->triesKey(), self::WINDOW_SECONDS) > self::MAX_WRONG_PASSWORDS) {
+            throw $this->tooManyWrongPasswords(max(1, RateLimiter::availableIn($this->triesKey())));
         }
+    }
 
-        $validator->after(function (Validator $validator) use ($key): void {
-            if (! $validator->errors()->has('password')) {
-                RateLimiter::clear($key);
-            }
-        });
+    /** An empty text arrives as null, so it reads as no password sent. */
+    private function sendsPassword(): bool
+    {
+        return is_string($this->input('password'));
+    }
+
+    private function triesKey(): string
+    {
+        return 'void-payment-password:'.$this->user()->getKey();
     }
 
     private function tooManyWrongPasswords(int $seconds): HttpResponseException
