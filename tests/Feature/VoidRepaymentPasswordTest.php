@@ -252,9 +252,17 @@ it("keeps today's answer for a payment that can't be voided", function () {
     tryVoid(['password' => VOIDER_PASSWORD])->assertUnprocessable()->assertJsonStructure(['errors' => ['branch']]);
 });
 
-/** Every log line from here on, an exception written out with its trace. */
+afterEach(function () {
+    ini_restore('zend.exception_ignore_args');
+    ini_restore('zend.exception_string_param_max_len');
+});
+
+/** Every log line from here on, an exception written out with its trace and the values in it. */
 function captureLog(): ArrayObject
 {
+    ini_set('zend.exception_ignore_args', '0');
+    ini_set('zend.exception_string_param_max_len', '15');
+
     $logged = new ArrayObject;
     Event::listen(fn (MessageLogged $event) => $logged->append($event->message.print_r(
         array_map(fn ($value) => $value instanceof Throwable ? (string) $value : $value, $event->context), true,
@@ -290,5 +298,17 @@ it('gives the void itself the reason and the person alone, so a failure reports 
     $answer = tryVoid(['password' => VOIDER_PASSWORD])->assertStatus(500)->getContent();
 
     expect(implode("\n", (array) $logged))->toContain('The void failed')->not->toContain(VOIDER_PASSWORD)
+        ->and($answer)->not->toContain(VOIDER_PASSWORD);
+});
+
+it('reports no password when clearing the count fails', function () {
+    $logged = captureLog();
+    $limiter = Mockery::mock(RateLimiter::getFacadeRoot());
+    $limiter->shouldReceive('clear')->once()->andThrow(new RuntimeException('The count stayed'));
+    RateLimiter::swap($limiter);
+
+    $answer = tryVoid(['password' => VOIDER_PASSWORD])->assertStatus(500)->getContent();
+
+    expect(implode("\n", (array) $logged))->toContain('The count stayed')->not->toContain(VOIDER_PASSWORD)
         ->and($answer)->not->toContain(VOIDER_PASSWORD);
 });
