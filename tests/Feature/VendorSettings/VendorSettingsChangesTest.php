@@ -88,6 +88,17 @@ class VendorSettingsChangesTest extends TestCase
         $this->assertTrue(app(FeatureSwitches::class)->enabled('share_capital_import_journals'));
     }
 
+    public function test_the_password_on_a_payment_void_reads_off_and_vendora_crm_switches_it_on(): void
+    {
+        $setting = $this->settingsByKey($this->crm('GET'))['feature.void_payment_password'] ?? null;
+        $this->assertSame(['Void a payment: ask for the password', false], [$setting['label'] ?? null, $setting['value'] ?? null]);
+
+        $response = $this->change([['key' => 'feature.void_payment_password', 'value' => true]])->assertOk();
+
+        $this->assertTrue($this->settingsByKey($response)['feature.void_payment_password']['value']);
+        $this->assertTrue(app(FeatureSwitches::class)->enabled('void_payment_password'));
+    }
+
     public function test_changes_are_made_as_the_primary_super_admin(): void
     {
         $this->change([['key' => 'menu.gcash', 'value' => false], ['key' => 'feature.fee_formulas', 'value' => false]])->assertOk();
