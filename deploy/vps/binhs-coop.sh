@@ -151,6 +151,8 @@ else
   # Staging only: open questions (Arvin, 2026-11-17, "yes please do"; round 3 #327, #330).
   # The model writes from a pack of summary figures only, every number checked against it.
   export LINDA_OPEN_QUESTIONS=true
+  # Staging only: her added topics (LLMP-229, release 1). `amla` joins once its wording is approved.
+  export LINDA_PACKS=loans,savings,payments,settings,guides
   # Staging only: AMLA monitoring (Phase 6 plan §8, Arvin 2026-11-19 "Yes GO!"): events, detection
   # and screening collect from now, into AMLA tables only. No outbound channels; screens stay behind their flag.
   export AMLA_MONITORING_ENABLED=true
