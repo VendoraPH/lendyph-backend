@@ -13,6 +13,7 @@ use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Database\Eloquent\Relations\BelongsTo;
 use Illuminate\Database\Eloquent\Relations\HasMany;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
@@ -23,19 +24,26 @@ use Illuminate\Support\Str;
  * Amounts are INTEGER CENTAVOS throughout — see the migration for why.
  *
  * @property int $id
+ * @property string $state
  * @property string $date
+ * @property string|null $title
  * @property string $payee
- * @property int $expense_account_id
+ * @property int|null $category_id
+ * @property int|null $expense_account_id
  * @property int $amount
  * @property int $amount_paid
  * @property int|null $payment_account_id
  * @property int|null $branch_id
  * @property string|null $reference
+ * @property string|null $payment_reference
  * @property string|null $description
  * @property string|null $due_date
  * @property string $settlement_status
  * @property int|null $journal_id
  * @property int|null $created_by
+ * @property Carbon|null $voided_at
+ * @property int|null $voided_by
+ * @property string|null $void_reason
  */
 class AccountingExpense extends Model
 {
@@ -50,8 +58,23 @@ class AccountingExpense extends Model
 
     protected $table = 'accounting_expenses';
 
+    /** `state`: recorded, with its journal. Every expense recorded before the column. */
+    public const STATE_POSTED = 'posted';
+
+    /** `state`: prepared, not recorded yet. In no figure. */
+    public const STATE_DRAFT = 'draft';
+
     /**
-     * The five statuses `ExpenseStatus` in src/types/accounting.ts carries.
+     * `state`: kept for the record because the opening balances already hold
+     * it. It counts here and its unpaid part is owed, but it never has a
+     * journal, so nothing that reads the books sees it.
+     */
+    public const STATE_IN_OPENING_BALANCES = 'in_opening_balances';
+
+    /**
+     * The five statuses `ExpenseStatus` in src/types/accounting.ts carries. A
+     * draft's own `draft` is left out: the list neither filters by it nor
+     * counts it yet.
      *
      * `overdue` and `reversed` are in this list and NOT in the column's enum on
      * purpose: both are derived on read by {@see self::status()}. See
@@ -79,14 +102,18 @@ class AccountingExpense extends Model
     ];
 
     protected $fillable = [
+        'state',
         'date',
+        'title',
         'payee',
+        'category_id',
         'expense_account_id',
         'amount',
         'amount_paid',
         'payment_account_id',
         'branch_id',
         'reference',
+        'payment_reference',
         'description',
         'due_date',
         'settlement_status',
@@ -95,6 +122,9 @@ class AccountingExpense extends Model
         // (ReconciliationActions::recordAsExpense()); null otherwise.
         'reconciliation_line_id',
         'created_by',
+        'voided_at',
+        'voided_by',
+        'void_reason',
     ];
 
     protected function casts(): array
@@ -112,13 +142,21 @@ class AccountingExpense extends Model
             // frontend's `sumCentavos` had to be hardened against once already.
             'amount' => 'integer',
             'amount_paid' => 'integer',
+            'category_id' => 'integer',
             'expense_account_id' => 'integer',
             'payment_account_id' => 'integer',
             'branch_id' => 'integer',
             'reconciliation_line_id' => 'integer',
             'journal_id' => 'integer',
             'created_by' => 'integer',
+            'voided_at' => 'datetime',
+            'voided_by' => 'integer',
         ];
+    }
+
+    public function category(): BelongsTo
+    {
+        return $this->belongsTo(AccountingExpenseCategory::class, 'category_id');
     }
 
     public function expenseAccount(): BelongsTo
@@ -161,7 +199,7 @@ class AccountingExpense extends Model
      * the twin of the Reversed rule below):
      *
      * - paid on the spot: the amount, since the expense's own journal is the
-     *   payment; nothing once that journal stands reversed;
+     *   payment; nothing once the expense doesn't count (self::isCounted());
      * - owed: the payments whose journal stands (AccountingExpensePayment::
      *   isReversed()). A payment reversed from Expenses & Payables, or by hand
      *   on the Journals screen before that was refused, no longer counts.
@@ -178,7 +216,7 @@ class AccountingExpense extends Model
     public function paidAmount(): int
     {
         if ($this->wasPaidOnTheSpot()) {
-            return $this->isReversed() ? 0 : $this->amount;
+            return $this->isCounted() ? $this->amount : 0;
         }
 
         return (int) $this->standingPayments()->sum('amount');
@@ -229,30 +267,44 @@ class AccountingExpense extends Model
 
     /**
      * What the Expenses list shows as still owed, in centavos: the outstanding
-     * amount, or nothing while the expense's journal stands reversed, because
-     * the reversal undid the payable an accrual took on. The same figure as
-     * the list's `meta.totals.amount_due`, which leaves reversed expenses out.
+     * amount, or nothing while the expense doesn't count: a draft owes nothing
+     * yet, and a reversal undid the payable an accrual took on. The same
+     * figure as the list's `meta.totals.amount_due`, which leaves those out.
      */
     public function amountDue(): int
     {
-        return $this->isReversed() ? 0 : $this->outstanding();
+        return $this->isCounted() ? $this->outstanding() : 0;
+    }
+
+    /** Prepared and not recorded yet. */
+    public function isDraft(): bool
+    {
+        return $this->state === self::STATE_DRAFT;
     }
 
     /**
-     * Whether the expense's journal stands reversed on the Journals screen.
-     * The reversal undid the cost, and an accrual's payable, in the books,
-     * while the row and its settlement column stay as they were. Reversing
-     * that reversal puts the cost back, so the expense counts again, and so on
-     * along the chain (AccountingJournal::endsReversed()). An expense with no
-     * journal isn't reversed.
+     * Whether the expense is in the figures: neither a draft nor reversed.
+     * {@see self::scopeCounted()} is its SQL twin.
+     */
+    public function isCounted(): bool
+    {
+        return ! $this->isDraft() && ! $this->isReversed();
+    }
+
+    /**
+     * Whether the expense was taken back: voided, which is for one with no
+     * journal, or its journal stands reversed. The reversal undid the cost, and
+     * an accrual's payable, in the books, while the row and its settlement
+     * column stay as they were. Reversing that reversal puts the cost back, so
+     * the expense counts again, and so on along the chain
+     * (AccountingJournal::endsReversed()).
      *
-     * {@see self::scopeCounted()} and {@see self::scopeReversed()} are its SQL
-     * twins. Reads the `journal` relation and its reversals; a list
-     * eager-loads self::STATUS_RELATIONS.
+     * {@see self::scopeReversed()} is its SQL twin. Reads the `journal`
+     * relation and its reversals; a list eager-loads self::STATUS_RELATIONS.
      */
     public function isReversed(): bool
     {
-        return AccountingJournal::endsReversed(
+        return $this->voided_at !== null || AccountingJournal::endsReversed(
             $this->journal_id === null ? null : $this->journal,
             static fn (AccountingJournal $journal): ?AccountingJournal => $journal->reversedBy,
         );
@@ -278,9 +330,10 @@ class AccountingExpense extends Model
      * `reversed` comes first: an expense whose journal stands reversed cost
      * nothing and owes nothing in the books, so it counts in no total, count
      * or other status (finish run round 4). Once that reversal is itself
-     * reversed it reads its settlement again. The others read what has been
-     * paid and still stands (self::paidAmount(), round 5). The branch closure
-     * checklist reads the same rules.
+     * reversed it reads its settlement again. A voided one reads `reversed`
+     * too, and a draft reads `draft` whatever is filled in. The others read
+     * what has been paid and still stands (self::paidAmount(), round 5). The
+     * branch closure checklist reads the same rules.
      *
      * {@see self::scopeWithStatus()} is the SQL twin of this ladder, and
      * AccountingExpenseListTest, ReversedExpenseTest and StandingPaymentsTest
@@ -290,6 +343,10 @@ class AccountingExpense extends Model
     {
         if ($this->isReversed()) {
             return 'reversed';
+        }
+
+        if ($this->isDraft()) {
+            return self::STATE_DRAFT;
         }
 
         $paid = $this->paidAmount();
@@ -356,8 +413,8 @@ class AccountingExpense extends Model
     /**
      * The Expenses & Payables list's `meta.totals`: `{count, amount,
      * amount_paid, amount_due}` over every expense $matching selects that
-     * counts ({@see self::scopeCounted()}), in one aggregate. An expense whose
-     * journal stands reversed counts in none of them, under the Reversed
+     * counts ({@see self::scopeCounted()}), in one aggregate. A draft counts in
+     * none of them, and neither does a reversed expense, under the Reversed
      * filter too. Integer centavos; `amount_paid` is what has been paid and
      * still stands ({@see self::paidSql()}) and `amount_due` the amount less
      * it, summed in SQL, the same figures as each row's. Linda's expense
@@ -390,33 +447,40 @@ class AccountingExpense extends Model
     }
 
     /**
-     * Expenses that count: every one whose journal doesn't stand reversed (one
-     * with no journal counts). The SQL twin of `! isReversed()`, and the one
-     * rule every figure built from expense records goes through: the list's
-     * totals and status filters, Linda's expense answer and the branch closure
-     * checklist.
+     * Expenses that count: every one that isn't a draft, isn't voided and whose
+     * journal doesn't stand reversed (one with no journal counts). The SQL twin
+     * of {@see self::isCounted()}, and the one rule every figure built from
+     * expense records goes through: the list's totals and status filters,
+     * Linda's expense answer and the branch closure checklist. Profit Sharing
+     * and the statements read journals instead, which a draft, a voided expense
+     * and one in the opening balances never have.
      */
     public function scopeCounted(Builder $query): Builder
     {
         $journal = $this->qualifyColumn('journal_id');
         [$reversed, $bindings] = AccountingJournal::reversedIdsSql();
 
-        return $query->where(fn (Builder $counted): Builder => $counted
-            ->whereNull($journal)
-            ->orWhereRaw("{$journal} not in ({$reversed})", $bindings));
+        return $query
+            ->where($this->qualifyColumn('state'), '<>', self::STATE_DRAFT)
+            ->whereNull($this->qualifyColumn('voided_at'))
+            ->where(fn (Builder $counted): Builder => $counted
+                ->whereNull($journal)
+                ->orWhereRaw("{$journal} not in ({$reversed})", $bindings));
     }
 
-    /** Expenses whose journal stands reversed: the SQL twin of {@see self::isReversed()}. */
+    /** Expenses voided or whose journal stands reversed: the SQL twin of {@see self::isReversed()}. */
     public function scopeReversed(Builder $query): Builder
     {
         [$reversed, $bindings] = AccountingJournal::reversedIdsSql();
 
-        return $query->whereRaw($this->qualifyColumn('journal_id')." in ({$reversed})", $bindings);
+        return $query->where(fn (Builder $takenBack): Builder => $takenBack
+            ->whereNotNull($this->qualifyColumn('voided_at'))
+            ->orWhereRaw($this->qualifyColumn('journal_id')." in ({$reversed})", $bindings));
     }
 
     /**
      * Expenses that count and still owe something: the SQL twin of
-     * `! isReversed() && outstanding() > 0`. The branch closure checklist's
+     * `isCounted() && outstanding() > 0`. The branch closure checklist's
      * unpaid payables, and the Overdue and Partially paid filters.
      */
     public function scopeOwing(Builder $query): Builder
@@ -429,10 +493,10 @@ class AccountingExpense extends Model
     /**
      * The SQL twin of {@see self::paidAmount()}: what has been paid and still
      * stands, in centavos, as an expression over a row of
-     * `accounting_expenses`. The amount of an expense paid on the spot unless
-     * its journal stands reversed; else the payments whose journal doesn't
-     * stand reversed (one with no journal counts). AccountingJournal::
-     * reversedIdsSql() decides both.
+     * `accounting_expenses`. The amount of an expense paid on the spot, or
+     * nothing when it is a draft, voided or its journal stands reversed; else
+     * the payments whose journal doesn't stand reversed (one with no journal
+     * counts). AccountingJournal::reversedIdsSql() decides both.
      *
      * @return array{0: string, 1: list<string>} the expression, and its bindings
      */
@@ -441,7 +505,8 @@ class AccountingExpense extends Model
         [$reversed, $bindings] = AccountingJournal::reversedIdsSql();
 
         $sql = '(CASE WHEN accounting_expenses.payment_account_id IS NOT NULL'
-            ." THEN (CASE WHEN accounting_expenses.journal_id IN ({$reversed}) THEN 0 ELSE accounting_expenses.amount END)"
+            ." THEN (CASE WHEN accounting_expenses.state = '".self::STATE_DRAFT."' OR accounting_expenses.voided_at IS NOT NULL"
+            ." OR accounting_expenses.journal_id IN ({$reversed}) THEN 0 ELSE accounting_expenses.amount END)"
             .' ELSE COALESCE((SELECT SUM(paid.amount) FROM accounting_expense_payments AS paid'
             .' WHERE paid.accounting_expense_id = accounting_expenses.id'
             ." AND (paid.journal_id IS NULL OR paid.journal_id NOT IN ({$reversed}))), 0) END)";
@@ -455,7 +520,7 @@ class AccountingExpense extends Model
      * The SQL twin of {@see self::status()}, and it has to stay a twin: a filter
      * that disagreed with the badge would show a row under "Unpaid" whose badge
      * read "Overdue", and nobody would be able to say which was lying. A
-     * reversed expense is only ever in `reversed`.
+     * reversed expense is only ever in `reversed`, and a draft in `draft`.
      */
     public function scopeWithStatus(Builder $query, string $status): Builder
     {
@@ -468,6 +533,9 @@ class AccountingExpense extends Model
 
         return match ($status) {
             'reversed' => $query->reversed(),
+            self::STATE_DRAFT => $query
+                ->where($this->qualifyColumn('state'), self::STATE_DRAFT)
+                ->whereNull($this->qualifyColumn('voided_at')),
             'paid' => $query->counted()->whereRaw("{$paid} >= {$this->qualifyColumn('amount')}", $bindings),
             'overdue' => $query->owing()->where($isOverdue),
             'partially_paid' => $query->owing()->whereRaw("{$paid} > 0", $bindings)->whereNot($isOverdue),

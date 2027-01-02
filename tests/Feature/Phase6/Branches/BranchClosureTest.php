@@ -295,6 +295,21 @@ class BranchClosureTest extends TestCase
         $this->requestClosure();
     }
 
+    /** Nothing is owed on a draft or a voided expense. One the opening balances hold is really owed. */
+    public function test_a_draft_does_not_hold_the_closure_and_one_in_the_opening_balances_does(): void
+    {
+        $this->seedChartOfAccounts();
+        AccountingExpense::factory()->draft()->create(['branch_id' => $this->quiet->id]);
+        AccountingExpense::factory()->voided()->create(['branch_id' => $this->quiet->id]);
+        $unpaid = fn (): array => collect($this->getJson("/api/branches/{$this->quiet->id}/closure")->assertOk()->json('data.checklist'))->firstWhere('key', 'unpaid_payables');
+
+        $this->assertSame([0, true], [$unpaid()['count'], $unpaid()['clear']]);
+
+        AccountingExpense::factory()->inOpeningBalances()->create(['branch_id' => $this->quiet->id]);
+
+        $this->assertSame([1, false], [$unpaid()['count'], $unpaid()['clear']]);
+    }
+
     /**
      * An accrual whose journal was reversed by hand on the Journals screen
      * keeps its unpaid status, but nothing is owed in the books, so it doesn't

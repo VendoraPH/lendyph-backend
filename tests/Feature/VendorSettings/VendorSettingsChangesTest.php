@@ -88,6 +88,18 @@ class VendorSettingsChangesTest extends TestCase
         $this->assertTrue(app(FeatureSwitches::class)->enabled('share_capital_import_journals'));
     }
 
+    public function test_the_expenses_module_reads_off_and_vendora_crm_switches_it_on(): void
+    {
+        $setting = $this->settingsByKey($this->crm('GET'))['feature.expenses_module'] ?? null;
+        $this->assertSame(['Expenses module', false], [$setting['label'] ?? null, $setting['value'] ?? null]);
+        $this->assertFalse(app(FeatureSwitches::class)->enabled('expenses_module'));
+
+        $response = $this->change([['key' => 'feature.expenses_module', 'value' => true]])->assertOk();
+
+        $this->assertTrue($this->settingsByKey($response)['feature.expenses_module']['value']);
+        $this->assertTrue(app(FeatureSwitches::class)->enabled('expenses_module'));
+    }
+
     public function test_changes_are_made_as_the_primary_super_admin(): void
     {
         $this->change([['key' => 'menu.gcash', 'value' => false], ['key' => 'feature.fee_formulas', 'value' => false]])->assertOk();

@@ -473,8 +473,9 @@ class BranchStatus
      * journal stands reversed owes nothing in the books, so it doesn't count;
      * one with no journal, or whose reversal was itself reversed, does (finish
      * run round 4). What is settled counts only the payments whose journal
-     * stands, so one whose payment was reversed is owed again (round 5). The
-     * Expenses list's rules (AccountingExpense::scopeOwing()).
+     * stands, so one whose payment was reversed is owed again (round 5). A
+     * draft or a voided one doesn't count; one the opening balances hold does.
+     * The Expenses list's rules (AccountingExpense::scopeOwing()).
      */
     private function unpaidPayables(int $branchId): int
     {
