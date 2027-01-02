@@ -3,6 +3,9 @@
 namespace App\Services\Linda;
 
 use App\Services\Accounting\Money;
+use App\Services\Linda\Guides\LindaGuides;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolRegistry;
 use Carbon\CarbonImmutable;
 
 /**
@@ -168,6 +171,15 @@ final class LindaWording
         return implode("\n", array_map(fn (string $question): string => '- '.$question, $shown));
     }
 
+    /** @return list<array{string, string}> the help words of each tool of a pack that is on, with its module */
+    private static function packHelp(): array
+    {
+        return array_values(array_map(
+            fn (LindaTool $tool): array => [(string) $tool->help, $tool->module],
+            array_filter(LindaToolRegistry::packTools(), fn (LindaTool $tool): bool => $tool->help !== null),
+        ));
+    }
+
     /**
      * What Linda can answer, never naming a module hidden in Menu Visibility.
      *
@@ -176,7 +188,7 @@ final class LindaWording
     public static function unmatched(array $hidden = []): string
     {
         $suggested = self::suggestions($hidden);
-        $topics = array_column(array_filter(self::ALSO_ANSWERS, fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
+        $topics = array_column(array_filter([...self::ALSO_ANSWERS, ...self::packHelp()], fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
         $lookups = array_values(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)));
 
         $also = [
@@ -228,12 +240,18 @@ final class LindaWording
     }
 
     /** @param  string  $reason  "future", or "over_10_years" */
-    /** @param  string  $reason  LindaPeriod::REFUSED_FUTURE, REFUSED_TOO_LONG or REFUSED_INVALID */
-    public static function periodRefused(string $reason): string
+    /** @param  string  $reason  one of LindaPeriod::REFUSED_* */
+    public static function periodRefused(string $reason, bool $future = false): string
     {
+        // On a topic that takes the future, dates fail in more ways than a reversed range.
+        if ($future && $reason === LindaPeriod::REFUSED_INVALID) {
+            return 'I couldn\'t work out those dates. Please give the start and end dates.';
+        }
+
         return match ($reason) {
             LindaPeriod::REFUSED_FUTURE => 'That period is in the future, so there are no figures for it yet. Please ask about today or an earlier date.',
             LindaPeriod::REFUSED_INVALID => 'That period doesn\'t work: its start comes after its end. Try something like "October 1 to 15".',
+            LindaPeriod::REFUSED_TOO_FAR => 'I can only look up to one year ahead. Please ask about a nearer period.',
             default => 'That period is longer than 10 years. Please ask about a shorter period.',
         };
     }
@@ -252,17 +270,23 @@ final class LindaWording
     /**
      * The help list: every topic Linda answers, her lookups and finding a
      * page, never naming a module hidden in Menu Visibility. "I can help with
-     * collections, …, a member, a loan or a receipt, and finding a page."
+     * collections, …, a member, a loan or a receipt, and finding a page." While
+     * the `guides` pack is on, it ends with the step-by-step guides.
      *
      * @param  list<string>  $hidden
      */
     public static function helpsWith(array $hidden = []): string
     {
-        $topics = array_column(array_filter(self::HELPS_WITH, fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
+        $topics = array_column(array_filter([...self::HELPS_WITH, ...self::packHelp()], fn (array $topic): bool => ! in_array($topic[1], $hidden, true)), 0);
         $lookups = array_column(array_filter(self::LOOKS_UP, fn (array $lookup): bool => ! in_array($lookup[1], $hidden, true)), 0);
 
         return 'I can help with '
-            .self::listed([...$topics, ...($lookups === [] ? [] : [self::listed($lookups, ' or ')]), 'finding a page'], ', and ').'.';
+            .self::listed([
+                ...$topics,
+                ...($lookups === [] ? [] : [self::listed($lookups, ' or ')]),
+                'finding a page',
+                ...(LindaGuides::areOn() ? ['step-by-step guides'] : []),
+            ], ', and ').'.';
     }
 
     /**

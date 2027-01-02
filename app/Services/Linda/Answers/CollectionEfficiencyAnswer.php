@@ -9,6 +9,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\ReportService;
 
 /**
@@ -22,19 +24,17 @@ final class CollectionEfficiencyAnswer extends Answer
 {
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::CollectionEfficiency;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'collection efficiency figures';
+        return new LindaTool(
+            intent: LindaIntent::CollectionEfficiency,
+            module: 'reports',
+            permissions: ['reports:view'],
+            subject: 'collection efficiency figures',
+            promptLine: 'The collection rate or efficiency, as a percentage of what was due. "What is our collection efficiency?", "collection rate ngayong buwan", "Pila ang porsyento sa koleksyon karong bulana?"',
+            period: LindaToolPeriod::ThisMonth,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

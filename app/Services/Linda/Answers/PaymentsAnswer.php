@@ -11,6 +11,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use Illuminate\Support\Collection;
 
 /**
@@ -28,19 +30,16 @@ final class PaymentsAnswer extends Answer
 {
     public function __construct(private readonly LindaPayments $payments) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::CollectionDetails;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('payments:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'payment details';
+        return new LindaTool(
+            intent: LindaIntent::CollectionDetails,
+            module: 'payments',
+            permissions: ['payments:view'],
+            subject: 'payment details',
+            promptLine: 'A breakdown or list of the collections themselves: by day, by member, by collector or by payment method. "List today\'s payments", "Sino ang nagbayad kahapon?", "Kinsa ang mibayad gahapon?"',
+            period: LindaToolPeriod::ThisMonth,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

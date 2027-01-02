@@ -78,6 +78,6 @@ final readonly class LindaHistory
     {
         $intent = $entry['intent'] ?? null;
 
-        return is_string($intent) ? LindaIntent::tryFrom($intent) : null;
+        return is_string($intent) ? LindaIntent::known($intent) : null;
     }
 }

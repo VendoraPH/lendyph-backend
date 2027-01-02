@@ -90,16 +90,6 @@ abstract class PerformanceAnswer extends Answer
         return [];
     }
 
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'performance figures';
-    }
-
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply
     {
         $period ??= LindaPeriod::named('this_month');

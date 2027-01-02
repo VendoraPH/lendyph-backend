@@ -3,6 +3,8 @@
 namespace App\Services\Linda\Answers;
 
 use App\Services\Linda\LindaIntent;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use Illuminate\Database\Eloquent\Builder;
 
 /**
@@ -19,9 +21,16 @@ final class OfficerPerformanceAnswer extends PerformanceAnswer
 {
     private const MARKERS = 'officer|ao|si|ni|kay|kang|of';
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::OfficerPerformance;
+        return new LindaTool(
+            intent: LindaIntent::OfficerPerformance,
+            module: 'reports',
+            permissions: ['reports:view'],
+            subject: 'performance figures',
+            promptLine: 'How account officers or collectors are doing. "Top collectors this month", "Sino ang pinakamagaling na loan officer?", "Kinsa nga officer ang pinakamaayo karong bulana?"',
+            period: LindaToolPeriod::ThisMonth,
+        );
     }
 
     protected function dimension(): string

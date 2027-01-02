@@ -8,6 +8,8 @@ use App\Models\LoanProduct;
 use App\Models\User;
 use App\Services\BranchAccess;
 use App\Services\Diagnostics\ErrorDigest;
+use App\Services\Linda\Guides\LindaAmla;
+use App\Services\Linda\Guides\LindaGuides;
 use App\Services\Linda\Model\LindaModelFactory;
 use App\Services\Linda\Model\LindaModelRequest;
 use App\Services\Linda\Model\LindaModelUnavailable;
@@ -37,6 +39,10 @@ use Throwable;
  *    from Main"); the rest of the question is read again without it.
  *    A "How do I…" or "Where is…" question whose every word names a page in
  *    the menu is answered from the menu (LindaMenu), also on the server.
+ *    While the `guides` pack is on, a question one of the guides covers
+ *    (LindaGuides) gets its steps before the matcher is asked. While the
+ *    `amla` pack is on, any question that speaks of AMLA ends before both, in
+ *    a fixed text (LindaAmla): it never reaches a lookup or the model.
  * 2. Right after a lookup turn ("Which member?"), a short reply (a record
  *    number, or a name) is that lookup's target (LindaLookup::reply()).
  * 3. With no match and the none driver, the reply lists what Linda can
@@ -116,6 +122,24 @@ final class LindaAssistant
             return $this->finish($log, $started, new LindaReply(LindaIntent::HowTo->value, LindaWording::capabilities($this->visibility->hidden()), 'answered', answerFunction: 'LindaHelp'));
         }
 
+        // AMLA comes before every lookup, figure and the model: such a question
+        // is answered from fixed texts, whoever or whatever it names.
+        $amla = app(LindaAmla::class)->answer($user, $question);
+
+        if ($amla !== null) {
+            $log->source = LindaQuestion::SOURCE_MATCHER;
+
+            return $this->finish($log, $started, $amla);
+        }
+
+        // A guide comes before the figures: "How do I release a loan?" asks for
+        // the steps, where the matcher reads the amounts released.
+        if (LindaGuides::find($question) !== null) {
+            $log->source = LindaQuestion::SOURCE_MATCHER;
+
+            return $this->answered($log, $started, $user, LindaIntent::HowTo, null, null, $question);
+        }
+
         $match = LindaMatcher::match($question, $history->previousIntent);
 
         // A follow-up that only changes an open question's period or branch
@@ -129,9 +153,9 @@ final class LindaAssistant
 
         if ($match !== null) {
             $log->source = LindaQuestion::SOURCE_MATCHER;
-            [$period, $branchName] = LindaFollowUp::carry($match->intent, $match->period, $match->branchName, $match->followUp, $history->earlier, $user);
+            [$period, $branchName, $choice] = LindaFollowUp::carry($match->intent, $match->period, $match->branchName, $match->followUp, $history->earlier, $user, $match->choice);
 
-            return $this->answered($log, $started, $user, $match->intent, $period, $this->asTyped($branchName, $question, $history), $question);
+            return $this->answered($log, $started, $user, $match->intent, $period, $this->asTyped($branchName, $question, $history), $question, $choice);
         }
 
         // "How do I…", "Where is…": a page in the menu, found only when every
@@ -510,14 +534,14 @@ final class LindaAssistant
                 return $this->finish($log, $started, $this->answerer->periodRefused($understanding->periodRefused, $intent));
             }
 
-            if ($understanding->periodUnclear) {
+            if ($understanding->periodUnclearIn($question)) {
                 return $this->finish($log, $started, $this->answerer->unclearPeriod($intent));
             }
 
             $period = $understanding->period;
         }
 
-        [$period, $branchName] = LindaFollowUp::carry($intent, $period, $understanding->branchName, $understanding->followUp, $history->earlier, $user);
+        [$period, $branchName, $choice] = LindaFollowUp::carry($intent, $period, $understanding->branchName, $understanding->followUp, $history->earlier, $user, $understanding->choice);
 
         // A follow-up on an open question: the writer never sees the earlier
         // question's text, so it can't answer it again for another period or
@@ -532,7 +556,7 @@ final class LindaAssistant
                 : $this->finish($log, $started, $this->answerer->notYet($intent, $user));
         }
 
-        return $this->answered($log, $started, $user, $intent, $period, $this->asTyped($branchName, $question, $history), $question);
+        return $this->answered($log, $started, $user, $intent, $period, $this->asTyped($branchName, $question, $history), $question, $choice);
     }
 
     /** A branch name as staff typed it, from this question or an earlier one, for the reply. */
@@ -546,7 +570,7 @@ final class LindaAssistant
     /**
      * @throws LindaHttpError data_unavailable
      */
-    private function answered(LindaQuestion $log, int $started, User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] string $question): LindaReply
+    private function answered(LindaQuestion $log, int $started, User $user, LindaIntent $intent, ?LindaPeriod $period, ?string $branchName, #[\SensitiveParameter] string $question, ?string $choice = null): LindaReply
     {
         $log->fill([
             'intent' => $intent->value,
@@ -555,7 +579,7 @@ final class LindaAssistant
         ]);
 
         try {
-            $reply = $this->answerer->answer($user, $intent, $period, $branchName, $question);
+            $reply = $this->answerer->answer($user, $intent, $period, $branchName, $question, $choice);
 
             if ($branchName !== null && $reply->outcome === 'answered') {
                 $log->branch_id = LindaScope::resolve($user, $branchName)->branchId;

@@ -14,6 +14,7 @@ use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaText;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
 
 /**
  * "How many members are high risk?", "Which members are due for review?",
@@ -67,19 +68,16 @@ final class CreditScoringSummaryAnswer extends Answer
         private readonly ScorecardEditor $scorecard,
     ) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::CreditScoringSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('credit_scoring:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'credit scoring figures';
+        return new LindaTool(
+            intent: LindaIntent::CreditScoringSummary,
+            module: 'credit_scoring',
+            permissions: ['credit_scoring:view'],
+            subject: 'credit scoring figures',
+            promptLine: 'Members\' credit scores as of now, in counts only: how many members are in each risk level (very low to very high risk), how many are due for review, and the score bands. "How many members are high risk?", "Which members are due for review?", "What are the score bands?", "Ilan ang miyembro na high risk?", "Pila ka miyembro ang taas og risk?"',
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

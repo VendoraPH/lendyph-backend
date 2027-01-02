@@ -10,6 +10,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\ReportService;
 
 /**
@@ -25,19 +27,17 @@ final class GeneralLendingSummaryAnswer extends Answer
 {
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::GeneralLendingSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'lending summary';
+        return new LindaTool(
+            intent: LindaIntent::GeneralLendingSummary,
+            module: 'loans',
+            permissions: ['reports:view'],
+            subject: 'lending summary',
+            promptLine: 'An overall summary or overview of the lending operation. "Give me a summary of this month", "Pakibigay ang buod ng operations", "Ipakita ang kinatibuk-an karong bulana"',
+            period: LindaToolPeriod::ThisMonth,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

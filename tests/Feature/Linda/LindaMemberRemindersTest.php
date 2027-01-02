@@ -6,6 +6,7 @@ use App\Models\Branch;
 use App\Models\LindaQuestion;
 use App\Models\Loan;
 use App\Models\User;
+use App\Services\Linda\LindaAssistant;
 use App\Services\Linda\LindaWording;
 use App\Services\Linda\Model\FakeModel;
 use Illuminate\Routing\Middleware\ThrottleRequests;
@@ -152,12 +153,16 @@ class LindaMemberRemindersTest extends TestCase
     {
         $main = $this->staff(['reminders:view', 'borrowers:view', 'loans:view', 'linda:use']);
 
-        $byName = $this->chat($main, 'Did Rosa Lim receive her reminder?');
+        // The route refuses a user limited to one branch, so the assistant is asked directly.
+        $this->actingAs($main);
+        $assistant = app(LindaAssistant::class);
+
+        $byName = $assistant->ask($main, 'Did Rosa Lim receive her reminder?', [])->toArray();
         $this->assertSame(LindaWording::noMemberNamed('Rosa Lim'), $byName['answer']);
         $this->assertSame([], $byName['blocks']);
 
         $code = $this->rosa->borrower->borrower_code;
-        $byCode = $this->chat($main, 'Did '.$code.' get a reminder?');
+        $byCode = $assistant->ask($main, 'Did '.$code.' get a reminder?', [])->toArray();
         $this->assertSame(LindaWording::noMemberWithCode($code), $byCode['answer']);
 
         $this->assertStringNotContainsString($this->rosa->loan_account_number, json_encode([$byName, $byCode]));

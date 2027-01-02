@@ -49,6 +49,10 @@ final class FeatureSwitches
      * after the opening balances posts a journal. It ships off, because a site
      * needs its chart and finalised opening balances first.
      *
+     * void_payment_password: voiding a payment needs the signed-in person's
+     * own password. It ships off until a site switches it on; a password that
+     * is sent is checked either way.
+     *
      * @var array<string, array{label: string, ceiling: string|null, store: 'switch'|'vendor_usage', default?: bool}>
      */
     public const EDITABLE = [
@@ -64,6 +68,7 @@ final class FeatureSwitches
         'billing_amounts' => ['label' => 'Billing: share loan amounts', 'ceiling' => 'vendor_usage.enabled', 'store' => 'vendor_usage'],
         'member_valid_id_optional' => ['label' => 'Valid ID optional for new members', 'ceiling' => null, 'store' => 'switch', 'default' => false],
         'share_capital_import_journals' => ['label' => 'Imported share capital: post to the books', 'ceiling' => null, 'store' => 'switch', 'default' => false],
+        'void_payment_password' => ['label' => 'Void a payment: ask for the password', 'ceiling' => null, 'store' => 'switch', 'default' => false],
     ];
 
     /** Each billing feature's column on the usage feed setting. */

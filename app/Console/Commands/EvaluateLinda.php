@@ -184,10 +184,10 @@ class EvaluateLinda extends Command
             }
 
             $totals['run']++;
-            $actual = ['source' => 'matcher', 'intent' => null, 'period' => null, 'period_state' => null, 'branch' => null, 'follow_up' => false, 'error' => null];
+            $actual = ['source' => 'matcher', 'intent' => null, 'period' => null, 'period_state' => null, 'branch' => null, 'choice' => null, 'follow_up' => false, 'error' => null];
 
             if ($match !== null) {
-                $actual = ['intent' => $match->intent, 'period' => $match->period, 'branch' => $match->branchName, 'follow_up' => $match->followUp] + $actual;
+                $actual = ['intent' => $match->intent, 'period' => $match->period, 'branch' => $match->branchName, 'choice' => $match->choice, 'follow_up' => $match->followUp] + $actual;
             } elseif ($lookup !== null) {
                 $actual = ['source' => 'lookup', 'intent' => $lookup->intent] + $actual;
             } elseif ($named !== null) {
@@ -214,7 +214,7 @@ class EvaluateLinda extends Command
                 }
 
                 if ($understanding instanceof LindaUnderstanding) {
-                    $actual = $this->fromUnderstanding($understanding, $actual);
+                    $actual = $this->fromUnderstanding($understanding, $actual, $case['question']);
                     $totals['refusals'] += $understanding->refused ? 1 : 0;
                     $tokens['input'] += $understanding->usage->inputTokens;
                     $tokens['output'] += $understanding->usage->outputTokens;
@@ -247,7 +247,9 @@ class EvaluateLinda extends Command
                 $leaks[] = $number + 1;
             }
 
-            $passed = $score['intent'] && $score['period'] !== false && $score['branch'] !== false && $target !== false;
+            // A pack tool's case may name the choice it expects (LindaTool::$choices).
+            $chosen = ! array_key_exists('choice', $case) || $case['choice'] === $actual['choice'];
+            $passed = $score['intent'] && $score['period'] !== false && $score['branch'] !== false && $target !== false && $chosen;
             $this->line(sprintf('%s %3d %-7s %s', $passed ? 'PASS' : 'FAIL', $number + 1, $actual['source'], $case['question']));
 
             $language = $case['language'] ?? 'en';
@@ -257,8 +259,8 @@ class EvaluateLinda extends Command
             }
 
             if (! $passed) {
-                $this->line('           expected: '.$this->describeExpected($case));
-                $this->line('           actual:   '.$this->describeActual($actual));
+                $this->line('           expected: '.$this->describeExpected($case).($chosen ? '' : ' · choice '.($case['choice'] ?? self::NOTHING)));
+                $this->line('           actual:   '.$this->describeActual($actual).($chosen ? '' : ' · choice '.($actual['choice'] ?? self::NOTHING)));
             }
         }
 
@@ -337,15 +339,16 @@ class EvaluateLinda extends Command
      * @param  array<string, mixed>  $actual
      * @return array<string, mixed>
      */
-    private function fromUnderstanding(LindaUnderstanding $understanding, array $actual): array
+    private function fromUnderstanding(LindaUnderstanding $understanding, array $actual, string $question): array
     {
         $actual['intent'] = $understanding->intent;
         // Overdue and active loans are as of today: their period words are
         // ignored, never refused or called unclear, as on the endpoint.
         $takesPeriod = $understanding->intent->takesPeriod();
         $actual['period'] = $takesPeriod ? $understanding->period : null;
-        $actual['period_state'] = ! $takesPeriod ? null : ($understanding->periodRefused !== null ? 'refused' : ($understanding->periodUnclear ? 'unclear' : null));
+        $actual['period_state'] = ! $takesPeriod ? null : ($understanding->periodRefused !== null ? 'refused' : ($understanding->periodUnclearIn($question) ? 'unclear' : null));
         $actual['branch'] = $understanding->branchName;
+        $actual['choice'] = $understanding->choice;
         $actual['follow_up'] = $understanding->followUp;
 
         return $actual;
@@ -369,7 +372,7 @@ class EvaluateLinda extends Command
             return $actual;
         }
 
-        [$actual['period'], $actual['branch']] = LindaFollowUp::carry($intent, $actual['period'], $actual['branch'], (bool) $actual['follow_up'], $earlier);
+        [$actual['period'], $actual['branch'], $actual['choice']] = LindaFollowUp::carry($intent, $actual['period'], $actual['branch'], (bool) $actual['follow_up'], $earlier, choice: $actual['choice']);
 
         return $actual;
     }
@@ -394,29 +397,37 @@ class EvaluateLinda extends Command
         $period = match (true) {
             $expected === 'refused', $expected === 'unclear' => $actual['period_state'] === $expected,
             $expected === null => $actual['period'] === null && $actual['period_state'] === null,
-            default => $actual['period'] instanceof LindaPeriod && $this->dates($expected) === [$actual['period']->from->toDateString(), $actual['period']->to->toDateString()],
+            default => $actual['period'] instanceof LindaPeriod && $this->dates($case) === [$actual['period']->from->toDateString(), $actual['period']->to->toDateString()],
         };
 
         return ['intent' => $intent, 'period' => $period, 'branch' => $actual['branch'] === $case['branch']];
     }
 
     /**
-     * An expected period's dates in Manila, read at run time.
+     * The dates a case expects, in Manila, read at run time as its own topic
+     * reads them. Null when they can't be read (a coming period while its pack
+     * is off, a typo), so one case never ends a run that was paid for.
      *
-     * @param  string|array{from: string, to: string}  $expected
-     * @return array{string, string}
+     * @param  array{intent: string, period: string|array{from: string, to: string}}  $case
+     * @return array{string, string}|null
      */
-    private function dates(string|array $expected): array
+    private function dates(array $case): ?array
     {
-        if (is_string($expected)) {
-            $period = LindaPeriod::named($expected);
+        $expected = $case['period'];
 
-            return [$period->from->toDateString(), $period->to->toDateString()];
+        try {
+            if (is_string($expected)) {
+                $period = LindaPeriod::named($expected, LindaIntent::tryFrom($case['intent'])?->takesFuture() === true);
+
+                return [$period->from->toDateString(), $period->to->toDateString()];
+            }
+
+            $today = LindaPeriod::today();
+
+            return [$today->modify($expected['from'])->toDateString(), $today->modify($expected['to'])->toDateString()];
+        } catch (Throwable) {
+            return null;
         }
-
-        $today = LindaPeriod::today();
-
-        return [$today->modify($expected['from'])->toDateString(), $today->modify($expected['to'])->toDateString()];
     }
 
     /**
@@ -427,7 +438,7 @@ class EvaluateLinda extends Command
         $period = match (true) {
             $case['period'] === null => self::NOTHING,
             $case['period'] === 'refused', $case['period'] === 'unclear' => $case['period'],
-            default => implode(' to ', $this->dates($case['period'])),
+            default => implode(' to ', $this->dates($case) ?? [implode(' to ', (array) $case['period']).' can\'t be read on this topic']),
         };
 
         return implode(' · ', [$case['intent'], $period, $case['branch'] ?? self::NOTHING]);

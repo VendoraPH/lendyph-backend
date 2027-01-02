@@ -2,10 +2,13 @@
 
 namespace App\Services\Linda;
 
+use App\Services\Linda\Tools\LindaToolPeriod;
+use App\Services\Linda\Tools\LindaToolRegistry;
 use App\Services\Modules\FeatureSwitches;
 
 /**
- * What a Linda question is about.
+ * What a Linda question is about. A topic answered by a tool takes its module
+ * and period from the tool's own description (LindaToolRegistry).
  *
  * The names of the frontend's `LindaIntent` union (lendyph-frontend
  * src/types/linda.ts), plus round 3's, round 4's (reminders) and the finish
@@ -36,6 +39,10 @@ enum LindaIntent: string
     case CdaSummary = 'cda_summary';
     case ReminderSummary = 'reminder_summary';
     case CreditScoringSummary = 'credit_scoring_summary';
+    case LoanApplications = 'loan_applications';
+    case SavingsMaturities = 'savings_maturities';
+    case PaymentBreakdown = 'payment_breakdown';
+    case LoanSettingChanges = 'loan_setting_changes';
     case HowTo = 'how_to';
     case OpenQuestion = 'open_question';
     case UnsupportedQuestion = 'unsupported_question';
@@ -43,25 +50,45 @@ enum LindaIntent: string
     /**
      * The side-menu module this topic belongs to (Menu Visibility, finish run
      * round 6): while that module is hidden, Linda answers the topic with a
-     * short local answer and no figure or link. Null for how-to, open and
-     * unsupported questions, which have no module of their own.
+     * short local answer and no figure or link. A tool names its own
+     * (LindaTool::$module). Null for how-to, open and unsupported questions,
+     * which have none, and for a reserved topic, which is never answered. No
+     * default: any other topic with no tool must fail, not show a hidden module.
      */
     public function module(): ?string
     {
-        return match ($this) {
-            self::CollectionSummary, self::CollectionDetails, self::TransactionLookup => 'payments',
-            self::LoanSummary, self::LoanDetails, self::OverdueAccounts, self::DisbursementSummary,
-            self::GeneralLendingSummary => 'loans',
-            self::BorrowerLookup, self::BorrowerSummary => 'members',
-            self::IncomeSummary, self::ExpenseSummary => 'accounting',
-            self::BranchPerformance, self::OfficerPerformance, self::CollectionEfficiency, self::PortfolioSummary => 'reports',
-            self::SavingsSummary => 'savings',
-            self::ShareCapitalSummary => 'share_capital',
-            self::CdaSummary => 'cda',
-            self::ReminderSummary => 'loans.reminders',
-            self::CreditScoringSummary => 'credit_scoring',
+        return LindaToolRegistry::tool($this)?->module ?? match ($this) {
+            self::TransactionLookup => 'payments',
+            self::LoanDetails => 'loans',
+            self::BorrowerLookup => 'members',
             self::HowTo, self::OpenQuestion, self::UnsupportedQuestion => null,
+            self::LoanApplications, self::SavingsMaturities, self::PaymentBreakdown, self::LoanSettingChanges => null,
         };
+    }
+
+    /**
+     * Whether this topic is only kept for a pack's tool, which is missing or
+     * off: it is never offered or answered, and naming it is an unsupported
+     * question.
+     */
+    public function isReserved(): bool
+    {
+        return in_array($this, [self::LoanApplications, self::SavingsMaturities, self::PaymentBreakdown, self::LoanSettingChanges], true)
+            && LindaToolRegistry::classFor($this) === null;
+    }
+
+    /** The topic with this name, or null when there is none or it is reserved (isReserved()). */
+    public static function known(string $name): ?self
+    {
+        $intent = self::tryFrom($name);
+
+        return $intent?->isReserved() === true ? null : $intent;
+    }
+
+    /** Whether its tool answers periods still to come (LindaTool::$takesFuture). */
+    public function takesFuture(): bool
+    {
+        return LindaToolRegistry::tool($this)?->takesFuture === true;
     }
 
     /**
@@ -72,16 +99,15 @@ enum LindaIntent: string
      * lookup (a member, a loan or a receipt), which is about one record.
      * Savings take one since round 4 (deposits and withdrawals over it, and the
      * balances at its end); with none, they are as of today. Reminders count a
-     * day or a period, today with none. Credit scoring is as of today.
+     * day or a period, today with none. Credit scoring is as of today. Each tool
+     * says so itself (LindaTool::$period); of the rest, only an open question
+     * takes one.
      */
     public function takesPeriod(): bool
     {
-        return match ($this) {
-            self::OverdueAccounts, self::LoanSummary, self::PortfolioSummary, self::ShareCapitalSummary,
-            self::CdaSummary, self::CreditScoringSummary, self::HowTo, self::UnsupportedQuestion,
-            self::BorrowerLookup, self::LoanDetails, self::TransactionLookup => false,
-            default => true,
-        };
+        $tool = LindaToolRegistry::tool($this);
+
+        return $tool === null ? $this === self::OpenQuestion : $tool->period !== LindaToolPeriod::None;
     }
 
     /**
@@ -122,24 +148,24 @@ enum LindaIntent: string
      */
     public function defaultsToThisMonth(): bool
     {
-        return match ($this) {
-            self::CollectionSummary, self::CollectionDetails, self::DisbursementSummary,
-            self::BranchPerformance, self::OfficerPerformance, self::CollectionEfficiency,
-            self::GeneralLendingSummary, self::IncomeSummary, self::ExpenseSummary, self::OpenQuestion => true,
-            default => false,
-        };
+        $tool = LindaToolRegistry::tool($this);
+
+        return $tool === null ? $this === self::OpenQuestion : $tool->period === LindaToolPeriod::ThisMonth;
     }
 
     /**
-     * The intents a model may return: every one, except open_question while
-     * open questions (LINDA_OPEN_QUESTIONS) are off, so with the switch off
-     * the model is asked exactly as before.
+     * The intents a model may return: every one, except the reserved topics,
+     * and open_question while open questions (LINDA_OPEN_QUESTIONS) are off,
+     * so with both switches off the model is asked exactly as before.
      *
      * @return list<self>
      */
     public static function offered(): array
     {
-        return array_values(array_filter(self::cases(), fn (self $intent) => $intent !== self::OpenQuestion || self::openQuestionsOn()));
+        return array_values(array_filter(
+            self::cases(),
+            fn (self $intent) => ! $intent->isReserved() && ($intent !== self::OpenQuestion || self::openQuestionsOn()),
+        ));
     }
 
     /**

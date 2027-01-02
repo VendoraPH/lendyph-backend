@@ -16,6 +16,8 @@ final class LindaMatch
         public readonly ?LindaPeriod $period,
         public readonly ?string $branchName,
         public readonly bool $followUp,
+        /** One of the topic's own choices (LindaTool::$choices), when it named one. */
+        public readonly ?string $choice = null,
     ) {}
 
     /**

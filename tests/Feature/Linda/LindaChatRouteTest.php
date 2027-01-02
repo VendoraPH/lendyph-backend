@@ -5,6 +5,7 @@ namespace Tests\Feature\Linda;
 use App\Models\Branch;
 use App\Models\Role;
 use App\Models\User;
+use App\Services\BranchAccess;
 use Carbon\CarbonImmutable;
 use Illuminate\Support\Str;
 use Spatie\Permission\PermissionRegistrar;
@@ -37,7 +38,7 @@ class LindaChatRouteTest extends TestCase
     public function test_it_answers_501_linda_off_while_the_switch_is_off_and_the_limiter_never_counts_it(): void
     {
         config()->set('linda.enabled', false);
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         foreach (range(1, 12) as $ignored) {
             $this->actingAs($user)->postJson(self::URL, ['message' => 'How much did we collect this month?'])
@@ -74,7 +75,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_a_question_longer_than_500_characters_is_refused(): void
     {
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         $this->actingAs($user)->postJson(self::URL, ['message' => str_repeat('a', 501)])
             ->assertUnprocessable()
@@ -86,7 +87,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_a_blank_or_missing_question_is_refused(): void
     {
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         $this->actingAs($user)->postJson(self::URL, [])->assertUnprocessable()->assertJsonValidationErrors('message');
         $this->actingAs($user)->postJson(self::URL, ['message' => '   '])->assertUnprocessable()->assertJsonValidationErrors('message');
@@ -95,7 +96,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_history_accepts_blank_or_null_assistant_content(): void
     {
-        $this->actingAs($this->staff(['linda:use']))->postJson(self::URL, [
+        $this->actingAs($this->staff(['linda:use', BranchAccess::VIEW_ALL]))->postJson(self::URL, [
             'message' => 'And last month?',
             'history' => [
                 ['role' => 'user', 'content' => 'How much did we collect this month?'],
@@ -109,7 +110,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_history_is_held_to_its_shape(): void
     {
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         $this->actingAs($user)->postJson(self::URL, [
             'message' => 'Hi',
@@ -134,7 +135,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_the_eleventh_question_in_a_minute_answers_429_rate_limited(): void
     {
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         foreach (range(1, 10) as $ignored) {
             $this->assertNotSame(429, $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])->status());
@@ -153,8 +154,8 @@ class LindaChatRouteTest extends TestCase
 
     public function test_the_minute_limit_is_per_user(): void
     {
-        $first = $this->staff(['linda:use']);
-        $second = $this->staff(['linda:use']);
+        $first = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
+        $second = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         foreach (range(1, 11) as $ignored) {
             $this->actingAs($first)->postJson(self::URL, ['message' => 'Hi']);
@@ -165,7 +166,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_the_hundred_and_first_question_in_a_day_answers_429_daily_limit(): void
     {
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
 
         foreach (range(0, 99) as $asked) {
             if ($asked > 0 && $asked % 10 === 0) {
@@ -185,7 +186,7 @@ class LindaChatRouteTest extends TestCase
 
     public function test_the_day_limit_is_24_hours_from_the_first_question_not_a_calendar_day(): void
     {
-        $user = $this->staff(['linda:use']);
+        $user = $this->staff(['linda:use', BranchAccess::VIEW_ALL]);
         $this->travelTo(CarbonImmutable::parse('2026-11-16 22:00', 'Asia/Manila'));
 
         foreach (range(0, 99) as $asked) {
@@ -201,6 +202,40 @@ class LindaChatRouteTest extends TestCase
 
         $this->travelTo(CarbonImmutable::parse('2026-11-17 22:01', 'Asia/Manila'));
         $this->assertNotSame(429, $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])->status());
+    }
+
+    public function test_a_refusal_for_branches_never_counts_as_a_question(): void
+    {
+        config()->set('linda.limits.per_minute', 2);
+        config()->set('linda.limits.per_day', 3);
+        $user = $this->staff(['linda:use']);
+
+        foreach (range(1, 5) as $ignored) {
+            $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])->assertForbidden();
+        }
+
+        $user->givePermissionTo(BranchAccess::VIEW_ALL);
+        $user = $user->fresh();
+
+        foreach (range(1, 2) as $ignored) {
+            $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])->assertOk();
+        }
+
+        $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])->assertStatus(429)->assertJsonPath('error_code', 'rate_limited');
+    }
+
+    public function test_a_refusal_for_branches_still_counts_toward_the_general_limit(): void
+    {
+        $user = $this->staff(['linda:use']);
+
+        foreach (range(1, 60) as $ignored) {
+            $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])->assertForbidden();
+        }
+
+        $this->actingAs($user)->postJson(self::URL, ['message' => 'Hi'])
+            ->assertStatus(429)
+            ->assertHeader('X-RateLimit-Limit', 60)
+            ->assertJsonMissingPath('error_code');
     }
 
     /** @param list<string> $permissions */

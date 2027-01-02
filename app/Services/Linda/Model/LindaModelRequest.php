@@ -33,7 +33,7 @@ final class LindaModelRequest
         $kept = [];
 
         foreach ($topics as $topic) {
-            $intent = $topic instanceof LindaIntent ? $topic : (is_string($topic) ? LindaIntent::tryFrom($topic) : null);
+            $intent = $topic instanceof LindaIntent ? $topic : (is_string($topic) ? LindaIntent::known($topic) : null);
 
             if ($intent !== null && ! $intent->isLookup()) {
                 $kept[] = $intent->value;

@@ -9,6 +9,7 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
 use App\Services\ShareCapitalMemberService;
 
 /**
@@ -24,19 +25,16 @@ final class ShareCapitalSummaryAnswer extends Answer
 {
     public function __construct(private readonly ShareCapitalMemberService $members) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::ShareCapitalSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('share_capital:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'share capital figures';
+        return new LindaTool(
+            intent: LindaIntent::ShareCapitalSummary,
+            module: 'share_capital',
+            permissions: ['share_capital:view'],
+            subject: 'share capital figures',
+            promptLine: 'Members\' share capital (capital build-up, CBU) as of now: the balance, what was paid in and taken out, and how many members hold it. "How much share capital do we have?", "Magkano ang share capital natin?", "Pila ang kapital sa mga miyembro?"',
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

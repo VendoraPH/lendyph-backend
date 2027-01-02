@@ -3,17 +3,22 @@
 namespace Tests\Unit\Linda;
 
 use App\Services\Linda\LindaIntent;
-use PHPUnit\Framework\TestCase;
 
 /**
  * The backend's intent names are exactly the frontend's `LindaIntent` union
  * (lendyph-frontend src/types/linda.ts), so a reply never carries a name the
  * panel doesn't know.
  *
- * No database and no application boot.
+ * With every pack off, so a pack's own tool never changes these lists.
  */
-class LindaIntentTest extends TestCase
+class LindaIntentTest extends LindaTestCase
 {
+    protected function setUp(): void
+    {
+        parent::setUp();
+        config()->set('linda.packs', []);
+    }
+
     public function test_the_intents_are_exactly_these(): void
     {
         $this->assertSame([
@@ -38,6 +43,10 @@ class LindaIntentTest extends TestCase
             'cda_summary',
             'reminder_summary',
             'credit_scoring_summary',
+            'loan_applications',
+            'savings_maturities',
+            'payment_breakdown',
+            'loan_setting_changes',
             'how_to',
             'open_question',
             'unsupported_question',
@@ -82,6 +91,10 @@ class LindaIntentTest extends TestCase
             LindaIntent::ShareCapitalSummary,
             LindaIntent::CdaSummary,
             LindaIntent::CreditScoringSummary,
+            LindaIntent::LoanApplications,
+            LindaIntent::SavingsMaturities,
+            LindaIntent::PaymentBreakdown,
+            LindaIntent::LoanSettingChanges,
             LindaIntent::HowTo,
             LindaIntent::UnsupportedQuestion,
         ], $timeless);

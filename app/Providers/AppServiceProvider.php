@@ -2,6 +2,7 @@
 
 namespace App\Providers;
 
+use App\Http\Middleware\EnsureLindaSeesAllBranches;
 use App\Http\Middleware\ThrottleRequests;
 use App\Models\CsvImportRun;
 use App\Models\PortalUser;
@@ -675,13 +676,15 @@ class AppServiceProvider extends ServiceProvider
          * user's first question (Limit::perDay, not a calendar day) answers
          * 429 `daily_limit`. The api group's limiter still applies. Nothing is
          * counted while Linda is switched off (EnsureLindaEnabled answers 501
-         * then), so turning it on starts everyone at zero. The route sits behind auth:sanctum, so the
-         * caller is always a staff user here.
+         * then), so turning it on starts everyone at zero, nor for a caller
+         * EnsureLindaSeesAllBranches refuses: a refusal isn't a question. The
+         * route sits behind auth:sanctum, so the caller is always a staff user
+         * here.
          */
         RateLimiter::for('linda', function (Request $request) {
             $user = $request->user();
 
-            if (! config('linda.enabled') || $user === null) {
+            if (! config('linda.enabled') || ! EnsureLindaSeesAllBranches::allows($user)) {
                 return Limit::none();
             }
 

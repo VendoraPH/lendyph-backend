@@ -110,7 +110,7 @@ class LindaAssistantTest extends LindaAnswersTestCase
         $this->releaseTo($this->member($this->far, 'Ben', 'Reyes'), 60000);
         $branchUser = $this->branchUser(['reports:view', 'loans:view', 'borrowers:view', 'linda:use']);
 
-        $this->actingAs($branchUser)->postJson(self::URL, ['message' => 'Which members currently have overdue payments?'])->assertOk();
+        $this->assistantReply($branchUser, 'Which members currently have overdue payments?');
 
         $row = LindaQuestion::query()->latest('id')->firstOrFail();
         $this->assertSame([$ana->borrower_id], $row->member_ids);
@@ -128,9 +128,7 @@ class LindaAssistantTest extends LindaAnswersTestCase
         $this->pay($ben, 900);
         $asker = $this->branchUser(['payments:view', 'linda:use']);
 
-        $this->actingAs($asker)->postJson(self::URL, ['message' => 'Show me the list of payments this month'])
-            ->assertOk()
-            ->assertJsonPath('data.intent', 'collection_details');
+        $this->assertSame('collection_details', $this->assistantReply($asker, 'Show me the list of payments this month')['intent']);
 
         $row = LindaQuestion::query()->latest('id')->firstOrFail();
         $this->assertSame('answered', $row->outcome);
@@ -757,13 +755,11 @@ class LindaAssistantTest extends LindaAnswersTestCase
         Branch::factory()->create(['name' => 'Tandag Branch', 'code' => 'TDG']);
         $branchUser = $this->branchUser(['reports:view', 'loans:view', 'borrowers:view', 'linda:use']);
 
-        $this->actingAs($branchUser)->postJson(self::URL, [
-            'message' => 'how about yesterday?',
-            'history' => [
-                ['role' => 'user', 'content' => 'Magkano po ang na-disburse sa Tandag nitong nakaraang linggo, pakisabi?'],
-                ['role' => 'assistant', 'content' => null, 'intent' => 'disbursement_summary'],
-            ],
-        ])->assertOk()->assertJsonPath('data.intent', 'disbursement_summary');
+        $reply = $this->assistantReply($branchUser, 'how about yesterday?', [
+            ['role' => 'user', 'content' => 'Magkano po ang na-disburse sa Tandag nitong nakaraang linggo, pakisabi?'],
+            ['role' => 'assistant', 'content' => null, 'intent' => 'disbursement_summary'],
+        ]);
+        $this->assertSame('disbursement_summary', $reply['intent']);
 
         // The matcher reads "sa Tandag nitong … pakisabi" as a branch name; none of
         // the user's branches is in the words, so the reply is "not among your

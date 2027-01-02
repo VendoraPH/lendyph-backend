@@ -3,6 +3,7 @@
 namespace App\Services\Linda;
 
 use App\Models\User;
+use App\Services\Linda\Tools\Packs\LindaPacks;
 
 /**
  * The pages a Linda answer may link to: a fixed map, each with the
@@ -104,6 +105,23 @@ final class LindaLinks
     ];
 
     /**
+     * A page by its key: Linda's own, else one of a pack that is on
+     * (LindaPack::pages()), checked the same way.
+     *
+     * @return array{label: string, url: string, needs: list<string>, dated?: bool, by_branch?: bool}|null
+     */
+    private static function page(string $key): ?array
+    {
+        $entry = self::PAGES[$key] ?? null;
+
+        foreach ($entry === null ? app(LindaPacks::class)->active() : [] as $pack) {
+            $entry ??= $pack::pages()[$key] ?? null;
+        }
+
+        return $entry;
+    }
+
+    /**
      * The links for $pages that $user may open, in the order named.
      *
      * @return list<array{label: string, url: string}>
@@ -113,7 +131,7 @@ final class LindaLinks
         $links = [];
 
         foreach ($pages as $page) {
-            $entry = self::PAGES[$page] ?? null;
+            $entry = self::page($page);
 
             if ($entry !== null && self::canOpen($user, $entry['needs']) && ! self::hidden($entry['url'])) {
                 $links[] = ['label' => $entry['label'], 'url' => $entry['url']];
@@ -141,17 +159,17 @@ final class LindaLinks
         $links = [];
 
         foreach ($pages as $page) {
-            $entry = self::PAGES[$page] ?? null;
+            $entry = self::page($page);
 
             if ($entry === null || ! self::canOpen($user, $entry['needs']) || self::hidden($entry['url'])) {
                 continue;
             }
 
             $query = [
-                ...($period !== null && in_array($page, self::DATED_REPORTS, true)
+                ...($period !== null && ($entry['dated'] ?? in_array($page, self::DATED_REPORTS, true))
                     ? ['from' => $period->from->toDateString(), 'to' => $period->to->toDateString()]
                     : []),
-                ...($branchId !== null && in_array($page, self::BRANCH_REPORTS, true) ? ['branch' => $branchId] : []),
+                ...($branchId !== null && ($entry['by_branch'] ?? in_array($page, self::BRANCH_REPORTS, true)) ? ['branch' => $branchId] : []),
             ];
 
             $links[] = ['label' => $entry['label'], 'url' => $entry['url'].($query === [] ? '' : '?'.http_build_query($query))];
@@ -182,7 +200,7 @@ final class LindaLinks
         return $user === null || $page === null ? [] : self::for($user, $page);
     }
 
-    /** @param  list<string>  $permissions */
+    /** @param  list<string>  $permissions  all of them; a page that names none opens for nobody */
     private static function canOpen(User $user, array $permissions): bool
     {
         foreach ($permissions as $permission) {
@@ -191,6 +209,6 @@ final class LindaLinks
             }
         }
 
-        return true;
+        return $permissions !== [];
     }
 }

@@ -9,6 +9,8 @@ use App\Services\Linda\LindaPeriod;
 use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\ReportService;
 
 /**
@@ -21,19 +23,17 @@ final class CollectionSummaryAnswer extends Answer
 {
     public function __construct(private readonly ReportService $reports) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::CollectionSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('reports:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'collection figures';
+        return new LindaTool(
+            intent: LindaIntent::CollectionSummary,
+            module: 'payments',
+            permissions: ['reports:view'],
+            subject: 'collection figures',
+            promptLine: 'How much money was collected or received from members in a period. "How much did we collect last week?", "Magkano ang nakolekta ngayong buwan?", "Pila ang nakolekta karong bulana?", "total collections today"',
+            period: LindaToolPeriod::ThisMonth,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply

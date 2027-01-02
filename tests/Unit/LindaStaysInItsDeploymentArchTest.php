@@ -193,6 +193,25 @@ it('lets only the Anthropic model and its HTTP guard call out', function () use 
     expect($mayCallOut)->toHaveCount(2);
 });
 
+it('is asked only through the chat controller, whose route checks who may ask', function () use ($root, $relative, $codeOf) {
+    $askers = [];
+
+    foreach (['app', 'routes', 'bootstrap'] as $folder) {
+        $iterator = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root.'/'.$folder, FilesystemIterator::SKIP_DOTS));
+
+        foreach ($iterator as $file) {
+            $path = $relative($file->getPathname());
+
+            if ($file->isFile() && str_ends_with($path, '.php') && ! str_starts_with($path, 'app/Services/Linda/')
+                && preg_match('/\bLindaAssistant\b/', $codeOf($file->getPathname())) === 1) {
+                $askers[] = $path;
+            }
+        }
+    }
+
+    expect($askers)->toBe(['app/Http/Controllers/Api/Linda/LindaController.php']);
+});
+
 it('catches every runtime config write, and no config read', function () use ($forbidden) {
     $pattern = $forbidden['a runtime config write'];
 

@@ -12,6 +12,8 @@ use App\Services\Linda\LindaReply;
 use App\Services\Linda\LindaScope;
 use App\Services\Linda\LindaText;
 use App\Services\Linda\LindaWording as W;
+use App\Services\Linda\Tools\LindaTool;
+use App\Services\Linda\Tools\LindaToolPeriod;
 use App\Services\Savings\Dashboard\SavingsDashboard;
 use App\Services\Savings\SavingsMath;
 
@@ -68,19 +70,17 @@ final class SavingsSummaryAnswer extends Answer
 
     public function __construct(private readonly SavingsDashboard $dashboard) {}
 
-    public function intent(): LindaIntent
+    public static function tool(): LindaTool
     {
-        return LindaIntent::SavingsSummary;
-    }
-
-    public function allows(User $user): bool
-    {
-        return $user->can('savings:view');
-    }
-
-    protected function subject(): string
-    {
-        return 'savings figures';
+        return new LindaTool(
+            intent: LindaIntent::SavingsSummary,
+            module: 'savings',
+            permissions: ['savings:view'],
+            subject: 'savings figures',
+            promptLine: 'Savings and deposits: total deposits, savings accounts and time deposits now or at the end of a period, the money deposited and withdrawn in a period and its net growth, time deposits maturing soon, and which branch holds the most savings. "How much savings do we have?", "How much was deposited today?", "Which branch has the highest savings?", "Magkano ang ipon ng mga miyembro?", "Pila ang tinigom nato?"',
+            period: LindaToolPeriod::Optional,
+            inOpenQuestions: true,
+        );
     }
 
     public function build(User $user, LindaScope $scope, ?LindaPeriod $period, #[\SensitiveParameter] ?string $question = null): LindaReply
