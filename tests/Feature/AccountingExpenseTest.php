@@ -134,7 +134,7 @@ class AccountingExpenseTest extends TestCase
     {
         $expense = $this->createExpense([
             'payment_account_id' => null,
-            'due_date' => '2026-12-31',
+            'due_date' => now()->addMonth()->toDateString(),
         ]);
 
         $this->assertSame('unpaid', $expense['status']);
